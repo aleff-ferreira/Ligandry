@@ -1,19 +1,21 @@
 // RESULTS (UX_SPEC 6.3, route /screens/$id/results): virtualised result grid (AC-RESULTS-02), URL-synced search/filter/sort
 // with active filter chip (AC-RESULTS-04), ScoreHistogram with table twin (AC-RESULTS-06), all eight Figure states (HT01),
 // FlexBadge, RigidStamp, and struck-through invalid scores (AC-RESULTS-05). Owner: W8, milestone M1.
-import { useQuery } from '@tanstack/react-query';
-import { Link, useNavigate, useParams } from '@tanstack/react-router';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { Link, useNavigate } from '@tanstack/react-router';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { z } from 'zod';
-import { asAppError, resultSummaryQuery, resultsQuery, runQuery, type Figure as FigureDoc } from '../../shared/api';
+import { asAppError, capNote, resultSummaryQuery, resultsQuery, type Figure as FigureDoc } from '../../shared/api';
 import { EnrichmentCurve, ScatterChart, ScoreLandscape, resultAggregatesQuery, seriesFromStarts, type EnrichmentData, type LandscapeSeries, type ScatterPoint } from '../../shared/charts';
-import { FlexBadge, type FlexSummary } from '../../shared/chem';
-import { additionalUnit, controlKindWord, decodeFilters, decodeSearch, encodeFilters, encodeSearch, formatCount, formatDecimal } from '../../shared/lib';
+import { FlexBadge, engineName, type FlexSummary } from '../../shared/chem';
+import { additionalUnit, decodeFilters, decodeSearch, encodeFilters, encodeSearch, formatCount, formatDecimal, z } from '../../shared/lib';
+import { FlagTag, naTzOfEngines, type NaTzStat } from '../../shared/flags';
 import { copy } from '../../shared/messages';
+import { RunStateNotice, ScreenRoute, useWatchedRun } from '../../shared/run-state';
 import { useBreadcrumb, usePageShortcut, useRunBanner, useSearchFocus } from '../../shared/shell';
 import { flexSummaryOf, type RawFlex } from './flexSummary';
 import { searchBudgetSummary, searchOutcomesOf, type SearchOutcome } from './searchBudget';
+import { useDebouncedValue } from './useDebouncedValue';
 import {
   Banner,
   Button,
@@ -28,6 +30,7 @@ import {
   Tag,
   TextField,
   cn,
+  controlKindWord,
   engineKey,
   type FigureKind,
   type FigureProps,
@@ -35,6 +38,9 @@ import {
 
 /** A scatter of fewer dots than this says nothing a table does not. */
 const MIN_SCATTER_POINTS = 3;
+
+/** How long the search box is still before the server is asked (UX_SPEC 6.3). */
+const SEARCH_DEBOUNCE_MS = 150;
 
 interface ResultCol {
   id: string;
@@ -72,6 +78,8 @@ interface RawRowInput {
   complete?: boolean | null;
   problems?: number;
   control?: "binder" | "nonbinder" | "non_binder" | null;
+  /** A hit under the screen's hit rule, whatever the length of the list (the summary's `hit_names` is a preview of 200). */
+  is_hit?: boolean | null;
   stamp?: string | null;
   invalid?: "ENGINE_DISAGREES" | "FROZEN_MOVED" | "POSE_OUTSIDE_BOX" | null;
   heavy_atoms?: number | null;
@@ -92,6 +100,8 @@ interface RawRowInput {
       status?: string;
       /** "CODE:ligand" strings; the server's heads-ups about how this search ended (searchBudget.ts). */
       notices?: unknown;
+      /** The AutoDock4Zn NA-TZ reading of this result's poses, when its maps carry TZ pseudo-atoms (NaTzFlag.tsx). */
+      na_tz?: NaTzStat | null;
     }
   >;
   flags?: string[];
@@ -102,6 +112,8 @@ interface NormalizedResultRow {
   ligand: string;
   status: string;
   control: string | null;
+  /** What the row says about being a hit; null when it says nothing (an older server): the summary's names stand in. */
+  isHit: boolean | null;
   stamp: string | null;
   invalid: "ENGINE_DISAGREES" | "FROZEN_MOVED" | "POSE_OUTSIDE_BOX" | null;
   heavyAtoms: number | null;
@@ -117,6 +129,8 @@ interface NormalizedResultRow {
   flags: string[];
   /** Which finished searches the engine's evaluation limit ended (searchBudget.ts). */
   searches: SearchOutcome[];
+  /** The NA-TZ reading of the engine cell whose top pose is captured, else of the first cell that has one. */
+  naTz: NaTzStat | null;
 }
 
 const ResultsUrlSchema = z.object({
@@ -199,6 +213,7 @@ function normalizeRow(raw: RawRowInput): NormalizedResultRow {
     ligand: raw.ligand,
     status: derivedStatus,
     control: raw.control ?? null,
+    isHit: typeof raw.is_hit === "boolean" ? raw.is_hit : null,
     stamp: raw.stamp ?? null,
     invalid: derivedInvalid,
     heavyAtoms: typeof raw.heavy_atoms === "number" ? raw.heavy_atoms : null,
@@ -216,13 +231,20 @@ function normalizeRow(raw: RawRowInput): NormalizedResultRow {
     scores,
     flags: raw.flags ?? [],
     searches: searchOutcomesOf(raw.engines),
+    naTz: naTzOfEngines(raw.engines),
   };
 }
 
+/**
+ * The route component. The page keeps its search, filters, picked row and cursor, so it is keyed by the screen: the command
+ * palette's "find screen" moves /screens/A/results to /screens/B/results without remounting the route, and B starts from its own
+ * view (F205).
+ */
 export function ResultsPage() {
-  const { id = "run-finished" } = useParams({ strict: false }) as {
-    id?: string;
-  };
+  return <ScreenRoute>{(id) => <Results key={id} id={id} />}</ScreenRoute>;
+}
+
+function Results({ id }: { id: string }) {
   const navigate = useNavigate();
   const initial = useMemo(() => readInitialUrlState(), []);
   const [q, setQ] = useState(initial.q);
@@ -275,9 +297,17 @@ export function ResultsPage() {
     }
   }, [q, statusFilter, diverseMode, sortBy, scoreRange]);
 
-  const run = useQuery(runQuery(id));
-  const summary = useQuery(resultSummaryQuery(id));
-  const results = useQuery(resultsQuery(id, { q: q.trim() || undefined }));
+  // While the screen runs, the page follows it (5 s); it says so, and says what a stopped or interrupted one holds (F203).
+  const { run, pollMs } = useWatchedRun(id);
+  const summary = useQuery({ ...resultSummaryQuery(id), refetchInterval: pollMs });
+  // The search is the server's (name, SMILES or tag; the table below does not filter it again). It asks when the typing stops, and
+  // the table stays on screen while it does (F213, UX_SPEC 6.3: 150 ms debounce).
+  const serverQ = useDebouncedValue(q.trim(), SEARCH_DEBOUNCE_MS);
+  const results = useQuery({
+    ...resultsQuery(id, { q: serverQ || undefined }),
+    refetchInterval: pollMs,
+    placeholderData: keepPreviousData,
+  });
 
   useBreadcrumb([
     { label: copy("ui.screens.title"), href: "/screens" },
@@ -371,9 +401,7 @@ export function ResultsPage() {
   );
 
   const visibleRows = useMemo(() => {
-    const needle = q.trim().toLowerCase();
     const filtered = normalizedRows.filter((row) => {
-      if (needle && !row.ligand.toLowerCase().includes(needle)) return false;
       if (
         statusFilter === "done" &&
         (row.status !== "done" || row.invalid !== null)
@@ -423,7 +451,6 @@ export function ResultsPage() {
     return filtered;
   }, [
     normalizedRows,
-    q,
     statusFilter,
     diverseMode,
     hasChemotypes,
@@ -437,6 +464,7 @@ export function ResultsPage() {
   }, [q, statusFilter, diverseMode, sortBy, scoreRange.min, scoreRange.max]);
 
   const totalCount = rawData?.total ?? normalizedRows.length;
+  const cappedRows = capNote(results.data, "controls");
 
   const summaryDoc = summary.data as
     | {
@@ -476,6 +504,8 @@ export function ResultsPage() {
         histogram?: { bins: number[]; counts: number[] };
         enrichment?: EnrichmentData | null;
         diversity?: { clusters?: number; clustered?: number } | null;
+        /** The AutoDock4Zn NA-TZ check of the run, present only when its maps carry TZ pseudo-atoms and a result was measured. */
+        na_tz?: { top_captured?: number; retyped_molecules?: number; text?: string } | null;
         per_engine?: Record<string, {
           receptor_mode?: string | null;
           cofactors_excluded?: boolean | null;
@@ -496,7 +526,7 @@ export function ResultsPage() {
     const seen = new Set<string>();
     for (const w of summaryDoc?.cofactor_warnings ?? []) {
       if (!w?.engine || seen.has(w.engine)) continue;
-      if (w.cofactors_excluded || w.waters_excluded || (w.receptor_mode && w.receptor_mode !== "holo")) {
+      if (w.cofactors_excluded || w.waters_excluded || (w.receptor_mode && w.receptor_mode !== "holo" && w.receptor_mode !== "not_used")) {
         seen.add(w.engine);
         out.push({
           engine: w.engine,
@@ -509,7 +539,7 @@ export function ResultsPage() {
     }
     for (const [eng, cell] of Object.entries(summaryDoc?.per_engine ?? {})) {
       if (seen.has(eng)) continue;
-      if (cell?.cofactors_excluded || cell?.waters_excluded || (cell?.receptor_mode && cell.receptor_mode !== "holo")) {
+      if (cell?.cofactors_excluded || cell?.waters_excluded || (cell?.receptor_mode && cell.receptor_mode !== "holo" && cell.receptor_mode !== "not_used")) {
         seen.add(eng);
         out.push({
           engine: eng,
@@ -584,7 +614,7 @@ export function ResultsPage() {
 
   // The chart numbers of the whole run (server-computed bins, one lane per engine). A server without them leaves the one
   // lane the summary's histogram gives, exactly as before.
-  const aggregates = useQuery(resultAggregatesQuery(id));
+  const aggregates = useQuery({ ...resultAggregatesQuery(id), refetchInterval: pollMs });
   const primaryEngine = primaryCol ? engineKey(primaryCol.engine) : null;
   const landscapeSeries = useMemo<LandscapeSeries[]>(() => {
     const colOf = (engine: string): ResultCol | undefined => {
@@ -848,6 +878,8 @@ export function ResultsPage() {
         </div>
       </div>
 
+      <RunStateNotice id={id} run={run.data} />
+
       {isHitGated ? (
         <div data-testid="hit-gated-banner" data-hit-gated="true">
           <Banner kind="heads_up" title={copy("results.grid.hit_gated_title")}>
@@ -893,14 +925,27 @@ export function ResultsPage() {
                 .map((w) => {
                   if (w.excluded) {
                     const list = w.cofactors.length > 0 ? w.cofactors.join(", ") : copy("results.summary.cofactor_waters_word");
-                    return copy("results.summary.cofactor_excluded_item", { engine: w.engine, items: list });
+                    return copy("results.summary.cofactor_excluded_item", { engine: engineName(w.engine), items: list });
                   }
                   return w.receptorMode === "sequence_only"
-                    ? copy("results.summary.cofactor_apo_sequence_only", { engine: w.engine })
-                    : copy("results.summary.cofactor_apo_protein_only", { engine: w.engine });
+                    ? copy("results.summary.cofactor_apo_sequence_only", { engine: engineName(w.engine) })
+                    : copy("results.summary.cofactor_apo_protein_only", { engine: engineName(w.engine) });
                 })
                 .join("; "),
             })}
+          </Banner>
+        </div>
+      ) : null}
+
+      {summaryDoc?.na_tz?.text ? (
+        <div data-na-tz-summary="">
+          <Banner kind={(summaryDoc.na_tz.top_captured ?? 0) > 0 ? "heads_up" : "info"} title={summaryDoc.na_tz.text}>
+            {(summaryDoc.na_tz.retyped_molecules ?? 0) > 0
+              ? copy("results.summary.na_tz_retyped", {
+                  count: summaryDoc.na_tz.retyped_molecules,
+                  n: formatCount(summaryDoc.na_tz.retyped_molecules ?? 0),
+                })
+              : null}
           </Banner>
         </div>
       ) : null}
@@ -1082,11 +1127,18 @@ export function ResultsPage() {
               total: formatCount(totalCount),
             })}
           </p>
+          {/* A screen of more molecules than the page holds: the best are held, and the sort, the filters and the counts here cover only them (F202). */}
+          {cappedRows ? (
+            <p className="text-sm text-ink-3" data-list-capped="">
+              {cappedRows}
+            </p>
+          ) : null}
           <div
             ref={scrollRef}
             tabIndex={0}
             role="region"
             aria-label={copy('ui.results_page.title')}
+            aria-busy={results.isPlaceholderData || undefined}
             className="relative max-h-[68vh] overflow-auto rounded-2 border border-line"
           >
             <table className="w-full border-collapse text-sm">
@@ -1213,7 +1265,7 @@ export function ResultsPage() {
                               })}
                             </Tag>
                           ) : null}
-                          {!isHitGated && validatedHitSet.has(row.ligand) && !row.control ? (
+                          {!isHitGated && (row.isHit ?? validatedHitSet.has(row.ligand)) && !row.control ? (
                             <span data-hit-badge="">
                               <Tag tone="strong">{copy("results.grid.hit_badge")}</Tag>
                             </span>
@@ -1347,11 +1399,9 @@ export function ResultsPage() {
                       })}
                       <td className="py-2 pr-3">
                         <span className="inline-flex flex-wrap gap-1">
-                          {row.flags.map((f: string) => (
-                            <Tag key={f}>
-                              {f === "SUPPLIED_FILE_UNAUDITED" ? copy("results.flag.supplied_torsions") : <span className="mono">{f}</span>}
-                            </Tag>
-                          ))}
+                            {row.flags.map((f: string) => (
+                              <FlagTag key={f} code={f} ligand={row.ligand} naTz={row.naTz} />
+                            ))}
                         </span>
                       </td>
                     </tr>

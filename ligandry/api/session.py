@@ -12,11 +12,18 @@ an answer nor send a non-simple request, and a DNS-rebound page fails on ``Host`
 control key live in this process's memory only. Sessions do too, unless the launcher asked for them to be kept
 (``persist_to``: ``<data>/sessions.json``, mode 0600, API_CONTRACT 4.1), so a restarted server keeps the browser
 signed in instead of needing a fresh link.
+
+The guard also stands in front of two things outside ``/api``: ``/openapi.json`` (the schema answers only to the Host
+check, so a rebound page cannot read it; the developer tooling that fetches it on loopback needs no cookie) and the size of
+a request body (a JSON body above ``MAX_JSON_BYTES`` is refused with 413 before the application reads it; a multipart
+upload keeps the limits of the route that takes it). A refusal for a wrong Host names the request, never the names this
+computer does answer to: that list is for the log, not for a page that rebound its address to ours.
 """
 
 from __future__ import annotations
 
 import hmac
+import logging
 import os
 import re
 import secrets
@@ -24,9 +31,8 @@ import socket
 import subprocess
 import threading
 import time
-from datetime import datetime, timezone
 from http.cookies import CookieError, SimpleCookie
-from typing import Callable, Dict, Optional, Set, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from fastapi import APIRouter, Header, Request, Response
 from pydantic import BaseModel, Field
@@ -36,9 +42,13 @@ from pathlib import Path
 
 from .. import __version__
 from .. import settings as _settings
+from ..messages import text as _text
 from ..paths import read_private_json, write_private_json
+from ..timestamps import iso_z
 from . import capabilities
 from .errors import ApiError, Command, Fix, LigandryError, error_response
+
+log = logging.getLogger("ligandry.api.session")
 
 COOKIE = "ligandry_sid"
 SESSION_MAX_AGE = 30 * 24 * 3600            # SEC-3: 30 days, sliding
@@ -47,6 +57,8 @@ TOKEN_MAX_AGE = 24 * 3600                   # SEC-2: a link is valid until used 
 DEV_TOKEN = "dev"                           # accepted with LIGANDRY_DEV=1 only, from loopback only (10.9)
 MUTATING = {"POST", "PUT", "PATCH", "DELETE"}
 COOKIE_EXEMPT = {"/api/health", "/api/session", "/api/session/links", "/api/messages"}   # SEC-4: the catalogue is read-only and a signed-out page needs its sentences
+HOST_ONLY = {"/openapi.json"}               # outside /api but it describes it: the Host check applies, the cookie does not (dev tooling)
+MAX_JSON_BYTES = 32 << 20                   # the largest JSON body the guard lets through (a proteome FASTA is about 13 MB); uploads are multipart
 LOOPBACK_NAMES = ("127.0.0.1", "localhost", "[::1]")
 LOOPBACK_CLIENTS = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
 _LOOPBACK_ORIGIN = re.compile(r"^http://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$")
@@ -129,7 +141,7 @@ def redeem(token: str, *, loopback: bool) -> Optional[str]:
         lan = _settings.lan_token()
         if token == DEV_TOKEN and dev_mode() and loopback:
             pass
-        elif lan is not None and hmac.compare_digest(token, lan):
+        elif lan is not None and same_secret(token, lan):
             pass                                            # SEC-1: the persistent LAN token, shown once in Settings
         elif token not in _tokens:
             return None
@@ -183,8 +195,14 @@ def set_control_key(key: str) -> None:
     _control_key = key
 
 
+def same_secret(given: str, expected: str) -> bool:
+    """Constant-time comparison of two texts. ``hmac.compare_digest`` refuses a text that is not ASCII (TypeError), and a
+    caller chooses the bytes of a sign-in token or a header, so both sides are compared as UTF-8 (a lone surrogate included)."""
+    return hmac.compare_digest(given.encode("utf-8", "surrogatepass"), expected.encode("utf-8", "surrogatepass"))
+
+
 def check_control(key: str) -> bool:
-    return _control_key is not None and hmac.compare_digest(_control_key, key)
+    return _control_key is not None and same_secret(_control_key, key)
 
 
 def reset() -> None:
@@ -266,7 +284,7 @@ def allowed_hosts(scope: dict) -> Set[str]:
     plus this computer's own names when Settings, Advanced allows other computers to connect (SEC-1)."""
     port = server_port(scope)
     names: Set[str] = set(LOOPBACK_NAMES)
-    if _settings.lan_access_enabled():
+    if lan_enabled():                                       # unreadable settings never widen the list: loopback only
         names |= lan_names()
     hosts = {f"{name}:{port}" for name in names}
     if port == 80:
@@ -289,28 +307,43 @@ def not_signed_in() -> ApiError:
                     effect="Nothing was changed.", fixes=[_fresh_link_fix()], detail=NOT_SIGNED_IN)
 
 
+def _shown(header_value: str) -> str:
+    """A header the refusal quotes back, cut: the answer to a request must not be larger than the request's own name for itself."""
+    return header_value if len(header_value) <= 80 else header_value[:80] + "..."
+
+
+def host_refusal(scope: dict) -> Optional[Tuple[int, ApiError]]:
+    """403 ``E_ORIGIN`` when the ``Host`` is not one of this server's own names (contract 1.1), else None. This answer is
+    given before any cookie is looked at, to whoever asked: it says what the request named and nothing about what the
+    server would have answered to (the names of this computer are not for a page that rebound its address to ours)."""
+    host = _header(scope, "host") or ""
+    hosts = allowed_hosts(scope)
+    if host in hosts:
+        return None
+    log.debug("refused the Host %r; Ligandry answers to %s", host[:200], ", ".join(sorted(hosts)))
+    port = server_port(scope)
+    return 403, ApiError(
+        code="E_ORIGIN", severity="blocker", title=_text("errors.E_ORIGIN.title"),
+        cause=_text("errors.E_ORIGIN.host.cause", host=_shown(host)), effect=_text("errors.E_ORIGIN.effect"),
+        fixes=[Fix(id="own_address", label="Open Ligandry at its own address", kind="link", to=f"http://127.0.0.1:{port}/")],
+        detail="Host not allowed")
+
+
 def refuse(scope: dict) -> Optional[Tuple[int, ApiError]]:
     """The status and error to answer with, or None when the request may reach a router."""
     path, method = scope["path"], scope["method"].upper()
     if path == "/api/health":
         return None
+    wrong_host = host_refusal(scope)
+    if wrong_host is not None:
+        return wrong_host
     host = _header(scope, "host") or ""
-    hosts = allowed_hosts(scope)
-    if host not in hosts:                                   # contract 1.1: Host outside the allow-list is 403 E_ORIGIN
-        port = server_port(scope)
-        return 403, ApiError(
-            code="E_ORIGIN", severity="blocker", title="Ligandry does not answer to this address.",
-            cause=f"The request named '{host}'. Ligandry answers only to {', '.join(sorted(hosts))}.",
-            effect="Nothing was changed.",
-            fixes=[Fix(id="own_address", label="Open Ligandry at its own address", kind="link",
-                       to=f"http://127.0.0.1:{port}/")],
-            detail="Host not allowed")
     if method in MUTATING:
         origin = _header(scope, "origin")
         if origin is not None and not _origin_ok(origin, host):
             return 403, ApiError(code="E_ORIGIN", severity="blocker",
                                  title="Another web page tried to change something in Ligandry.",
-                                 cause=f"The request came from '{origin}', not from Ligandry's own page.",
+                                 cause=f"The request came from '{_shown(origin)}', not from Ligandry's own page.",
                                  effect="Nothing was changed.", detail="Origin not allowed")
         content_type = (_header(scope, "content-type") or "").lower()
         if content_type.startswith("multipart/form-data"):
@@ -340,6 +373,47 @@ def _resend_cookie(send: Callable, sid: str) -> Callable:
     return wrapped
 
 
+def _too_large() -> Tuple[int, ApiError]:
+    return 413, ApiError(code="E_TOO_LARGE", severity="invalid", title=_text("errors.E_TOO_LARGE.json_body.title"),
+                         cause=_text("errors.E_TOO_LARGE.json_body.cause", limit=_size_text(MAX_JSON_BYTES)),
+                         effect=_text("errors.E_TOO_LARGE.json_body.effect"), detail="Request body too large")
+
+
+def _size_text(count: int) -> str:
+    return f"{count >> 20} MB" if count >= 1 << 20 else f"{count:,} bytes"
+
+
+def _carries_a_json_body(scope: dict) -> bool:
+    """A request whose body the guard weighs: any body that is not a multipart upload (an upload is streamed to a file by the route
+    that takes it, under that route's own limit)."""
+    return scope["method"].upper() in MUTATING and not (_header(scope, "content-type") or "").lower().startswith("multipart/")
+
+
+async def _read_within_limit(receive: Callable) -> Optional[List[dict]]:
+    """The body's messages, read as they arrive, or None as soon as more than ``MAX_JSON_BYTES`` have come (nothing past the
+    limit is kept)."""
+    messages: List[dict] = []
+    total = 0
+    while True:
+        message = await receive()
+        messages.append(message)
+        if message["type"] != "http.request":
+            return messages
+        total += len(message.get("body", b""))
+        if total > MAX_JSON_BYTES:
+            return None
+        if not message.get("more_body", False):
+            return messages
+
+
+def _replay(messages: List[dict], receive: Callable) -> Callable:
+    pending = list(messages)
+
+    async def replayed() -> dict:
+        return pending.pop(0) if pending else await receive()
+    return replayed
+
+
 class SessionGuard:
     """Pure ASGI middleware: refuses before any router runs and passes streaming responses through untouched."""
 
@@ -347,10 +421,30 @@ class SessionGuard:
         self.app = app
 
     async def __call__(self, scope: dict, receive: Callable, send: Callable) -> None:
-        if scope["type"] != "http" or not scope["path"].startswith("/api/"):
+        if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        verdict = refuse(scope)
+        path = scope["path"]
+        if path in HOST_ONLY:
+            verdict = host_refusal(scope)
+            if verdict is None:
+                await self.app(scope, receive, send)
+                return
+        elif not path.startswith("/api/"):
+            await self.app(scope, receive, send)
+            return
+        else:
+            verdict = refuse(scope)
+            if verdict is None and _carries_a_json_body(scope):
+                declared = _header(scope, "content-length")
+                if declared is not None and declared.isdigit() and int(declared) > MAX_JSON_BYTES:
+                    verdict = _too_large()                           # said before it is sent: nothing is read
+                elif declared is None or declared.isdigit():
+                    messages = await _read_within_limit(receive)     # a body with no length (chunked) is counted as it comes
+                    if messages is None:
+                        verdict = _too_large()
+                    else:
+                        receive = _replay(messages, receive)
         if verdict is not None:
             status, error = verdict
             await error_response(status, error)(scope, receive, send)
@@ -386,7 +480,7 @@ class LinkOut(BaseModel):
 
 
 def _iso(ts: float) -> str:
-    return datetime.fromtimestamp(ts, timezone.utc).isoformat(timespec="seconds")
+    return iso_z(ts) or ""                                                  # the contract's Timestamp: UTC, milliseconds, Z
 
 
 def link_for(port: int, token: str) -> str:

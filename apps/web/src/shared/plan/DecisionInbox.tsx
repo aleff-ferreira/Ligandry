@@ -13,7 +13,8 @@ export const INBOX_EXPANDED = 3;
 
 export interface DecisionInboxProps {
   decisions: readonly Decision[];
-  onAnswer: (decision: Decision, option: DecisionOption) => void;
+  /** See `DecisionCard`: an answer that is a request returns its promise. */
+  onAnswer: (decision: Decision, option: DecisionOption) => void | Promise<unknown>;
   onAcknowledge?: (decision: Decision, option: DecisionOption) => void;
   engineName?: (id: string) => string;
   policiesHref?: string;

@@ -14,15 +14,18 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ..paths import get_data
 from ..prep.meeko_worker import canonical_json
+from .models import RETIRED_REMAINDER_ANSWERS
 
 _LOCK = threading.RLock()
 _DRAFT_ID = r"^[0-9a-f]{12}$"
 
 
-def _write_json_atomic(path: Path, doc: Any) -> None:
+def _write_json_atomic(path: Path, doc: Any, strict: bool = False) -> None:
+    """Write `doc` to `path` atomically. `strict` refuses NaN and Infinity (ValueError) instead of writing the words, which JSON does not have: the
+    draft a person edits is written that way, so a file that strict readers cannot read is never made."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}.{threading.get_ident()}")
-    payload = json.dumps(doc, default=str).encode("utf-8")
+    payload = json.dumps(doc, default=str, allow_nan=not strict).encode("utf-8")
     with tmp.open("wb") as fh:
         fh.write(payload)
         fh.flush()
@@ -82,6 +85,28 @@ def merge_patch(target: Any, patch: Any) -> Any:
     return out
 
 
+def without_retired_answers(draft: Dict[str, Any]) -> Dict[str, Any]:
+    """A stored draft as the program reads it today: the answer to "molecules a sampled audit did not check" that is not offered any more is not
+    there. An earlier version offered `pause_and_ask` and stored it twice (the radio's field and the answer under `decisions`); a draft that
+    still holds it loads, and the Plan asks the question again and keeps Start closed until the person chooses one of the two that remain.
+
+    Only reading goes through here: a request that writes the retired answer is refused (`Draft`), and the file itself is rewritten without it
+    by the draft's next edit."""
+    answers = draft.get("decisions")
+    answer = answers.get("over_limit_remainder") if isinstance(answers, dict) else None
+    answer_retired = isinstance(answer, dict) and answer.get("option") in RETIRED_REMAINDER_ANSWERS
+    field_retired = draft.get("over_limit_remainder") in RETIRED_REMAINDER_ANSWERS
+    if not (answer_retired or field_retired):
+        return draft
+    out = dict(draft)
+    if answer_retired:                                    # the answer is what the Plan reads: its twin goes with it
+        out["decisions"] = {key: value for key, value in answers.items() if key != "over_limit_remainder"}
+        out.pop("over_limit_remainder", None)
+    elif field_retired:                                   # an answer that is still offered is read as it always was
+        out.pop("over_limit_remainder", None)
+    return out
+
+
 class DraftStore:
     def __init__(self, data_dir: Path):
         self.root = Path(data_dir) / "drafts"
@@ -94,14 +119,14 @@ class DraftStore:
         doc = dict(draft)
         doc.update(id=uuid.uuid4().hex[:12], created=now(), updated=now(), version=1)
         with _LOCK:
-            _write_json_atomic(self._path(doc["id"]), doc)
+            _write_json_atomic(self._path(doc["id"]), doc, strict=True)
         return doc, etag_of(doc)
 
     def get(self, draft_id: str) -> Tuple[Dict[str, Any], str]:
         path = self._path(draft_id)
         if not path.is_file():
             raise NotFound(draft_id)
-        doc = json.loads(path.read_text())
+        doc = without_retired_answers(json.loads(path.read_text()))
         return doc, etag_of(doc)
 
     def _write(self, draft_id: str, doc: Dict[str, Any], if_match: Optional[str]) -> Tuple[Dict[str, Any], str]:
@@ -111,7 +136,7 @@ class DraftStore:
                 raise Conflict(etag)
             doc = dict(doc)
             doc.update(id=draft_id, created=current.get("created"), updated=now(), version=current.get("version", 0) + 1)
-            _write_json_atomic(self._path(draft_id), doc)
+            _write_json_atomic(self._path(draft_id), doc, strict=True)
         return doc, etag_of(doc)
 
     def replace(self, draft_id: str, draft: Dict[str, Any], if_match: Optional[str]) -> Tuple[Dict[str, Any], str]:
@@ -134,7 +159,7 @@ class DraftStore:
             return []
         out = []
         for path in sorted(self.root.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
-            doc = json.loads(path.read_text())
+            doc = without_retired_answers(json.loads(path.read_text()))
             out.append({"id": doc["id"], "name": doc.get("name", ""), "created": doc.get("created"),
                         "updated": doc.get("updated"), "version": doc.get("version", 0), "etag": etag_of(doc)})
         return out
@@ -196,7 +221,7 @@ class PlanStore:
 
     def draft(self, plan_id: str) -> Optional[Dict[str, Any]]:
         path = self._dir(plan_id) / "draft.json"
-        return json.loads(path.read_text()) if path.is_file() else None
+        return without_retired_answers(json.loads(path.read_text())) if path.is_file() else None
 
     def private(self, plan_id: str) -> Dict[str, Any]:
         path = self._dir(plan_id) / "private.json"
@@ -207,3 +232,28 @@ class PlanStore:
             return (self._dir(plan_id) / "plan.json").is_file()
         except NotFound:
             return False
+
+
+def open_decisions_of(draft: Dict[str, Any], data: Path) -> List[Dict[str, Any]]:
+    """The Decisions that still wait for a person in the Plan last computed for a stored draft (`draft.plan.plan_id`).
+
+    A draft holds only the person's answers (`{decision id: {option, at}}`); the Decisions are the Plan's, and the Plan
+    that counts is the one the draft links to, which the wizard recomputes on every edit. A draft that started its screen,
+    has no Plan yet, or whose Plan is gone or unreadable needs nothing. Open means required and not answered, as in
+    `plan.decisions.open_decisions` and the page's own count."""
+    if draft.get("status") == "started":
+        return []
+    link = draft.get("plan")
+    plan_id = link.get("plan_id") if isinstance(link, dict) else None
+    if not plan_id:
+        return []
+    try:
+        plan = PlanStore(data).load(plan_id)
+    except (NotFound, ValueError, OSError):
+        return []
+    return [d for d in plan.get("decisions") or [] if isinstance(d, dict) and d.get("required", True) and not d.get("answered_by")]
+
+
+def open_decision_count(draft: Dict[str, Any], data: Path) -> int:
+    """How many Decisions wait for a person in the Plan last computed for a stored draft (see `open_decisions_of`)."""
+    return len(open_decisions_of(draft, data))

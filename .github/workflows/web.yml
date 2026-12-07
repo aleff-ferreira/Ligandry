@@ -1,8 +1,9 @@
 # CI for the interface (UX_SPEC 13.3, 13.9). Owner: W10.
-# Three jobs: `check` is the gate every stream runs locally (`npm run check`); `e2e` drives the built page against the
-# fake API in the pinned Chromium; `generated` proves nothing generated was hand-edited. The visual baselines of 13.5
-# are not run here yet: they are taken on one machine and reviewed by W2 and the designer before they are committed
-# (see apps/web/INTEGRATION_NOTES.md).
+# Four jobs: `check` is the gate every stream runs locally (`npm run check`); `e2e` drives the built page against the
+# fake API in the pinned Chromium; `e2e-install` does the same for the installer matrix of 13.4 (48 host states and five
+# journeys, which has a Playwright config of its own); `generated` proves nothing generated was hand-edited. The visual
+# baselines of 13.5 are not run here yet: they are taken on one machine and reviewed by W2 and the designer before they
+# are committed (see apps/web/INTEGRATION_NOTES.md).
 name: web
 
 # A push to a branch that has a pull request used to start every job twice (the `push` run and the `pull_request` run of the same commit),
@@ -26,6 +27,10 @@ on:
 concurrency:
   group: web-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Nothing here writes to the repository.
+permissions:
+  contents: read
 
 defaults:
   run:
@@ -72,8 +77,16 @@ jobs:
       # The message catalogue has one source (9.4); the tokens, the API types and the licence list are generated.
       - run: node scripts/gen-messages.mjs --check
       - run: npm run gen:tokens && npm run gen:api && npm run gen:licenses
-      - name: nothing generated was hand-edited
-        run: git diff --exit-code -- ../../apps/web/messages ../../apps/web/src/styles/tokens.css ../../apps/web/src/shared/theme/tokens.ts ../../apps/web/src/generated ../../packages/api-client/schema.d.ts
+      # The whole working tree, not a list of paths: a generated file that is untracked (a new one nobody added) or that the list forgot would
+      # pass `git diff --exit-code`. (src/routeTree.gen.ts is git-ignored on purpose and rebuilt by every typecheck and build.)
+      - name: nothing generated was hand-edited, or is missing from the commit
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            git status --short
+            git --no-pager diff --stat
+            echo "::error::a generated file is not in step with its source: run npm run gen in apps/web and commit what changes"
+            exit 1
+          fi
 
   e2e:
     name: e2e (smoke, honesty, axe, gallery)
@@ -100,4 +113,35 @@ jobs:
         with:
           name: playwright-report
           path: apps/web/playwright-report
+          retention-days: 7
+
+  # The installer matrix (UX_SPEC 13.4): the copy, the buttons and the plan effect of every installer failure state, and the setup journeys. Its config is
+  # e2e/install/playwright.config.ts (the main one's testDir is e2e/specs), so it has its own script and its own job: a failure in one suite does not hide
+  # the other, and each keeps its own report. test/e2e-coverage.test.ts fails when a spec is under no config that a workflow runs.
+  e2e-install:
+    name: e2e (installer matrix)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: apps/web/.nvmrc
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - run: npm ci
+      - run: npx playwright install chromium
+      - name: build the page the specs drive
+        run: npm run build
+      # The config starts the fake API (and the dev server) and stops them again; LIGANDRY_CHROMIUM is unset on purpose, as in `e2e`.
+      # The HTML report of a config in e2e/install would default to a folder beside it, so it is told where to go.
+      - run: npm run test:e2e:install
+        env:
+          CI: '1'
+          PLAYWRIGHT_HTML_REPORT: playwright-report-install
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report-install
+          path: apps/web/playwright-report-install
           retention-days: 7

@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+import real_env
 from ligandry.engines.base import Box
 from ligandry.prep.grid import (BSI_PARAMS, DEFAULT_LIGAND_TYPES, GridSpec, build_grid, ensure_grid, grid_key,
                                 pdbqt_atom_types, supplied_grid_hash, write_gpf)
@@ -155,8 +156,9 @@ def test_missing_tool_message_says_how_to_install(tmp_path):
         find_tool(tmp_path, "autogrid4")
 
 
-# ---- the real AutoGrid4, when this host has it ----------------------------------------------
+# ---- the real AutoGrid4, when this host has it and `LIGANDRY_TEST_REAL=1` asks for it (tests/real_env.py) ----------------------------
 def real(tool):
+    real_env.require()
     try:
         return find_tool(Path.home() / ".ligandry", tool)
     except PrepError:

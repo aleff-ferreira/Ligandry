@@ -10,7 +10,8 @@
 # which starts the detached server and opens the browser. POSIX sh: /bin/sh is dash, which cannot fail a pipeline on
 # an inner command's status, so every download is checked by exit status and the first failure is named.
 #
-# Options: --no-browser --no-wait --port N (passed to setup), --prefix DIR, --allow-root, --allow-unsupported.
+# Options: --no-browser --no-wait --port N (passed to setup), --prefix DIR, --allow-root, --allow-unsupported,
+# --allow-downgrade (replace a newer launcher with this installer's older one; without it the newer one is kept and opened).
 # Environment: LIGANDRY_HOME (prefix), LIGANDRY_WHEEL (a local wheel), LIGANDRY_WHEEL_URL, LIGANDRY_UV_VERSION,
 # LIGANDRY_UV_BASE_URL, LIGANDRY_UV_SHA256, HTTPS_PROXY, NO_PROXY, SSL_CERT_FILE are honoured.
 # Exit codes: 0 ready, 1 failed, 2 usage, 3 system package needed, 4 unsupported system, 5 network, 6 disk, 130 cancelled.
@@ -20,7 +21,7 @@ set -eu
 UV_VERSION="${LIGANDRY_UV_VERSION:-0.13.1}"
 UV_BASE_URL="${LIGANDRY_UV_BASE_URL:-https://github.com/astral-sh/uv/releases/download/$UV_VERSION}"
 UV_SHA256="${LIGANDRY_UV_SHA256:-}"          # optional extra pin; the published .sha256 file is always checked
-LIGANDRY_VERSION="0.3.7"
+LIGANDRY_VERSION="0.3.8"
 LIGANDRY_REPO="${LIGANDRY_REPO:-aleff-ferreira/Ligandry}"
 WHEEL_FILE="ligandry-$LIGANDRY_VERSION-py3-none-any.whl"
 WHEEL_URL_EXPLICIT="${LIGANDRY_WHEEL_URL:-}"
@@ -35,16 +36,18 @@ EMBEDDED_WHEEL_SHA256=""
 
 PREFIX="${LIGANDRY_HOME:-$HOME/.ligandry}"
 SRC="$(cd "$(dirname "$0")" 2>/dev/null && pwd || pwd)"
-ALLOW_ROOT=""; ALLOW_UNSUPPORTED="${LIGANDRY_ALLOW_UNSUPPORTED:-}"; SETUP_ARGS=""
+ALLOW_ROOT=""; ALLOW_UNSUPPORTED="${LIGANDRY_ALLOW_UNSUPPORTED:-}"; ALLOW_DOWNGRADE="${LIGANDRY_ALLOW_DOWNGRADE:-}"; SETUP_ARGS=""
+EXISTING_UPGRADE=""      # the version of an older launcher this run replaces; set by step 2
 
 usage() {
-  echo "usage: install.sh [--no-browser] [--no-wait] [--port N] [--prefix DIR] [--allow-root] [--allow-unsupported]"
+  echo "usage: install.sh [--no-browser] [--no-wait] [--port N] [--prefix DIR] [--allow-root] [--allow-unsupported] [--allow-downgrade]"
 }
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --allow-root) ALLOW_ROOT=1 ;;
     --allow-unsupported) ALLOW_UNSUPPORTED=1 ;;
+    --allow-downgrade) ALLOW_DOWNGRADE=1 ;;
     --no-browser|--no-wait) SETUP_ARGS="$SETUP_ARGS $1" ;;
     --port) [ $# -ge 2 ] || { usage >&2; exit 2; }; shift; SETUP_ARGS="$SETUP_ARGS --port $1" ;;
     --prefix) [ $# -ge 2 ] || { usage >&2; exit 2; }; shift; PREFIX="$1" ;;
@@ -53,6 +56,16 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+
+# One absolute folder from here on: the link in ~/.local/bin, the shortcuts and the server (which starts in the data folder) all name it
+# from other places, where a relative path, or a ~ the shell did not expand, leads somewhere else or nowhere (F120).
+case "$PREFIX" in
+  "~") PREFIX="$HOME" ;;
+  "~/"*) PREFIX="$HOME/${PREFIX#"~/"}" ;;
+  /*) ;;
+  *) PREFIX="$(pwd)/$PREFIX" ;;
+esac
+while [ "${#PREFIX}" -gt 1 ] && [ "${PREFIX%/}" != "$PREFIX" ]; do PREFIX="${PREFIX%/}"; done
 
 # ---- the terminal face (3.4): ASCII marks, NO_COLOR, plain when not a terminal --------------------------------------------
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != "dumb" ]; then
@@ -64,7 +77,26 @@ ok()   { printf '  %s[ok]%s %-16s%s\n' "$GREEN" "$PLAIN" "$1" "$2"; }
 bad()  { printf '  %s[!!]%s %-16s%s\n' "$RED" "$PLAIN" "$1" "$2"; }
 line() { printf '       %s\n' "$1"; }
 die()  { printf '  (exit %s)\n' "$1"; exit "$1"; }
+unchanged() {   # [TEXT]: the closing line of a run that stopped. An older launcher is only replaced once the new one works, so say what is true.
+  if [ -n "$EXISTING_UPGRADE" ]; then line "Your existing Ligandry ($EXISTING_UPGRADE) was left as it was."; else line "${1:-Nothing was installed.}"; fi
+}
 pretty() { case "$1" in "$HOME"|"$HOME"/*) printf '~%s' "${1#"$HOME"}" ;; *) printf '%s' "$1" ;; esac; }
+numeric_release() {   # "v0.4.0rc1" -> "0.4.0": the leading numbers of a version, without a v or a suffix; nothing when there are none
+  printf '%s' "$1" | sed -n 's/^[vV]\{0,1\}\([0-9][0-9]*\(\.[0-9][0-9]*\)*\).*$/\1/p'
+}
+version_newer() {   # A B: success when release A is above release B, number by number (0.3.10 is above 0.3.9); a suffix such as rc1 is ignored
+  a="$(numeric_release "$1")"; b="$(numeric_release "$2")"
+  [ -n "$a" ] && [ -n "$b" ] || return 1
+  a="$a.0.0.0"; b="$b.0.0.0"
+  i=1
+  while [ "$i" -le 4 ]; do
+    x="$(printf '%s' "$a" | cut -d. -f"$i")"; y="$(printf '%s' "$b" | cut -d. -f"$i")"
+    [ "$x" -gt "$y" ] && return 0
+    [ "$x" -lt "$y" ] && return 1
+    i=$((i + 1))
+  done
+  return 1
+}
 human() {   # megabytes -> "444 GB", "3.1 GB" or "512 MB"
   if [ "$1" -ge 10240 ]; then printf '%s GB' "$(($1 / 1024))"
   elif [ "$1" -ge 1024 ]; then printf '%s.%s GB' "$(($1 * 10 / 1024 / 10))" "$(($1 * 10 / 1024 % 10))"
@@ -259,7 +291,7 @@ ok "Disk space" "$(human "$FREE_MB") free"
 
 # ---- 2. Existing installation (S01): read it, change nothing unless upgrading an older launcher ------------------------------
 LAUNCHER="$PREFIX/envs/launcher"
-EXISTING_UPGRADE=""
+LAUNCHER_NEW="$PREFIX/envs/launcher.new"      # the new launcher is built here, checked, and only then swapped in (step 4)
 if [ -f "$PREFIX/state.json" ]; then
   PARTS="$(grep -o '"name"' "$PREFIX/state.json" | wc -l | tr -d ' ')"
   ok "Existing install" "Found an existing Ligandry in $(pretty "$PREFIX"): $PARTS parts. We will only read it unless you ask for changes."
@@ -268,15 +300,25 @@ if [ -f "$PREFIX/state.json" ]; then
     if [ -x "$LAUNCHER/bin/python" ]; then
       EXISTING_VER="$("$LAUNCHER/bin/python" -c 'import ligandry; print(ligandry.__version__)' 2>/dev/null || true)"
     fi
+    KEEP_EXISTING=""
     if [ -z "$EXISTING_VER" ] || [ "$EXISTING_VER" = "$LIGANDRY_VERSION" ]; then
+      KEEP_EXISTING=1
+    elif version_newer "$EXISTING_VER" "$LIGANDRY_VERSION" && [ -z "$ALLOW_DOWNGRADE" ]; then
+      KEEP_EXISTING=1       # an older installer never replaces a newer launcher: parts written by the newer code would be read by the older (F119)
+      line "Ligandry $EXISTING_VER is newer than this installer ($LIGANDRY_VERSION), so it is kept. To go back to $LIGANDRY_VERSION anyway: add --allow-downgrade"
+    fi
+    if [ -n "$KEEP_EXISTING" ]; then
       register_shortcuts
       line "Opening it. To add or repair parts, use the Engines page in the browser."
       # shellcheck disable=SC2086
       LIGANDRY_HOME="$PREFIX" exec "$LAUNCHER/bin/ligandry" open $SETUP_ARGS
     fi
     EXISTING_UPGRADE="$EXISTING_VER"
-    line "Updating launcher from $EXISTING_VER to $LIGANDRY_VERSION; installed parts are untouched."
-    LIGANDRY_HOME="$PREFIX" "$LAUNCHER/bin/ligandry" stop >/dev/null 2>&1 || true
+    if version_newer "$EXISTING_VER" "$LIGANDRY_VERSION"; then
+      line "Replacing launcher $EXISTING_VER with the older $LIGANDRY_VERSION; installed parts are untouched."
+    else
+      line "Updating launcher from $EXISTING_VER to $LIGANDRY_VERSION; installed parts are untouched."
+    fi
   else
     line "Its launcher is missing, so only the launcher is added now; no installed part is changed."
   fi
@@ -303,17 +345,26 @@ mkdir -p "$PREFIX/bin" "$PREFIX/tmp" "$PREFIX/logs" "$PREFIX/cache" 2>/dev/null 
 GH_AUTH_TOKEN="${LIGANDRY_GITHUB_TOKEN:-${GITHUB_TOKEN:-${GH_TOKEN:-}}}"
 PYFETCH="$PREFIX/tmp/fetch.py"
 cat > "$PYFETCH" <<'EOF'
-import os, sys, urllib.error, urllib.request
+import os, sys, urllib.error, urllib.parse, urllib.request
 url, dest = sys.argv[1], sys.argv[2]
 headers = {"User-Agent": "Ligandry-Bootstrap"}
 tok = os.environ.get("LIGANDRY_GH_AUTH_INTERNAL", "")
 if tok and url.startswith(("https://github.com/", "https://api.github.com/", "https://raw.githubusercontent.com/")):
     headers["Authorization"] = "Bearer " + tok
+class StripAuth(urllib.request.HTTPRedirectHandler):   # a release asset redirects to a CDN: the token stays with the host it was meant for
+    def redirect_request(self, req, fp, code, msg, hdrs, newurl):
+        new = super().redirect_request(req, fp, code, msg, hdrs, newurl)
+        if new is not None:
+            old, target = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(newurl)
+            if old.netloc.lower() != target.netloc.lower() or (old.scheme == "https" and target.scheme != "https"):
+                new.remove_header("Authorization")
+        return new
 try:
     req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=60) as r, open(dest, "wb") as f:
+    with urllib.request.build_opener(StripAuth()).open(req, timeout=60) as r, open(dest, "wb") as f:
         f.write(r.read())
-except urllib.error.HTTPError:
+except urllib.error.HTTPError as e:
+    print(e.code)          # the shell decides what the status means: a refusal ends the download, a busy answer is tried again
     sys.exit(22)
 except Exception:
     sys.exit(7)
@@ -323,33 +374,41 @@ CURL_CA=""; WGET_CA=""
 if [ -n "${SSL_CERT_FILE:-}" ] && [ -f "$SSL_CERT_FILE" ]; then   # a company certificate store (3.3: SSL_CERT_FILE honoured)
   CURL_CA="--cacert $SSL_CERT_FILE"; WGET_CA="--ca-certificate=$SSL_CERT_FILE"
 fi
-fetch_once() {   # URL DEST -> 0 ok, 22 the host answered but has no such file, 7 unreachable
+HTTP_CODE=""     # the status the last download was answered with; empty when no complete answer came
+fetch_once() {   # URL DEST -> 0 ok, 22 the host answered and refused (no such file, no access: another try changes nothing), 7 no answer or a busy one
   GH_HDR=""
   case "$1" in
     https://github.com/*|https://api.github.com/*|https://raw.githubusercontent.com/*)
       [ -n "$GH_AUTH_TOKEN" ] && GH_HDR="Authorization: Bearer $GH_AUTH_TOKEN" ;;
   esac
+  HTTP_CODE=""; rc=0
   case "$FETCHER" in
-    curl)
+    curl)   # no -f: with it every status of 400 and above was exit 22, a 503 as 'no such file'; now curl says what the host said (F118)
       if [ -n "$GH_HDR" ]; then
         # shellcheck disable=SC2086
-        curl -fsSL $CURL_CA -H "$GH_HDR" --connect-timeout 15 --max-time 900 -o "$2" "$1" && return 0; rc=$?
+        HTTP_CODE="$(curl -sSL $CURL_CA -H "$GH_HDR" --connect-timeout 15 --max-time 900 -o "$2" -w '%{http_code}' "$1")" || rc=$?
       else
         # shellcheck disable=SC2086
-        curl -fsSL $CURL_CA --connect-timeout 15 --max-time 900 -o "$2" "$1" && return 0; rc=$?
-      fi ;;
-    wget)
-      if [ -n "$GH_HDR" ]; then
-        # shellcheck disable=SC2086
-        wget -q $WGET_CA --header="$GH_HDR" -T 15 -O "$2" "$1" && return 0; rc=$?
-      else
-        # shellcheck disable=SC2086
-        wget -q $WGET_CA -T 15 -O "$2" "$1" && return 0; rc=$?
-      fi ;;
-    *) LIGANDRY_GH_AUTH_INTERNAL="$GH_AUTH_TOKEN" python3 "$PYFETCH" "$1" "$2" && return 0; rc=$? ;;
+        HTTP_CODE="$(curl -sSL $CURL_CA --connect-timeout 15 --max-time 900 -o "$2" -w '%{http_code}' "$1")" || rc=$?
+      fi
+      if [ "$rc" != 0 ] || [ "$HTTP_CODE" = 000 ]; then HTTP_CODE=""; fi ;;
+    wget)   # wget hands a custom header on to whatever host a redirect leads to (a release asset goes to a CDN), so it never carries the token (F121)
+      # shellcheck disable=SC2086
+      wget -nv -S $WGET_CA -T 15 -O "$2" "$1" 2>"$2.hdr" || rc=$?
+      HTTP_CODE="$(sed -n 's|^ *HTTP/[0-9.]* \([0-9][0-9][0-9]\).*|\1|p' "$2.hdr" | tail -n 1)"
+      rm -f "$2.hdr" ;;
+    *) HTTP_CODE="$(LIGANDRY_GH_AUTH_INTERNAL="$GH_AUTH_TOKEN" python3 "$PYFETCH" "$1" "$2")" || rc=$? ;;
+  esac
+  case "$FETCHER:$rc:$HTTP_CODE" in
+    curl:0:2??|wget:0:*|python3:0:*) return 0 ;;
   esac
   rm -f "$2"
-  case "$FETCHER:$rc" in curl:22|wget:8|python3:22) return 22 ;; *) return 7 ;; esac
+  case "$HTTP_CODE" in
+    408|425|429|5??) return 7 ;;      # busy, rate limited, a hiccup: worth another try
+    4??) return 22 ;;                 # the host answered and said no
+  esac
+  [ "$FETCHER:$rc" = "wget:8" ] && return 22      # an error answer wget would not put a status to
+  return 7                            # no complete answer
 }
 fetch() {        # URL DEST: three attempts
   n=1
@@ -374,11 +433,14 @@ download() {     # URL DEST: exits 5 with the copy of 3.4.2 when it fails
         line "  sh ligandry-installer.sh"
         line "Or authenticate GitHub CLI first:  gh auth login" ;;
     esac
+  elif [ -n "$HTTP_CODE" ]; then
+    bad "Internet" "$LAST_HOST answered with an error (HTTP $HTTP_CODE) on all 3 tries: $1"
+    line "That is usually a busy moment on their side. Wait a few minutes, then run the same command again."
   else
     bad "Internet" "could not reach $LAST_HOST (no answer after 3 tries)"
     line "Check the connection, or set a proxy:  export HTTPS_PROXY=http://host:port"
   fi
-  line "Nothing was installed."
+  unchanged
   die 5
 }
 sha256_of() { sha256sum "$1" | cut -d' ' -f1; }
@@ -408,7 +470,7 @@ else
     if [ "$attempt" -ge 2 ]; then
       bad "Package tool" "the downloaded uv does not match its published checksum (from $LAST_HOST)"
       line "The file was deleted, twice. Something between this computer and $LAST_HOST is altering downloads."
-      line "Nothing was installed."
+      unchanged
       die 1
     fi
     attempt=$((attempt + 1))
@@ -426,28 +488,33 @@ else
 fi
 
 # ---- 4. The launcher: Python 3.12 and the Ligandry wheel with the server extra -------------------------------------------------
+# The working launcher is never touched until the new one exists and starts: the new one is built beside it
+# ($PREFIX/envs/launcher.new, relocatable so that its scripts survive the rename), checked, and only then swapped in.
+# Any failure on the way removes launcher.new and leaves what was there as it was (F117).
 export UV_CACHE_DIR="$PREFIX/cache/uv" UV_PYTHON_INSTALL_DIR="$PREFIX/python" UV_NO_PROGRESS=1
 LOG="$PREFIX/logs/bootstrap.log"; : > "$LOG"
 fail_with_log() {
   bad "Ligandry $LIGANDRY_VERSION" "$1"
   line "The last lines of $(pretty "$LOG"):"
   tail -n 20 "$LOG" | sed 's/^/         /'
+  unchanged
   die 1
 }
-rm -rf "$LAUNCHER"
-"$UV" venv --quiet --python "$PYTHON_VERSION" "$LAUNCHER" >>"$LOG" 2>&1 || fail_with_log "could not create the launcher environment (Python $PYTHON_VERSION)"
+trap 'rm -rf "$LAUNCHER_NEW"' EXIT          # whatever ends the run, a half-made launcher does not stay
+rm -rf "$LAUNCHER_NEW"
+"$UV" venv --quiet --relocatable --python "$PYTHON_VERSION" "$LAUNCHER_NEW" >>"$LOG" 2>&1 || fail_with_log "could not create the launcher environment (Python $PYTHON_VERSION)"
 
 if [ -n "${LIGANDRY_WHEEL:-}" ]; then
   WHEEL="$LIGANDRY_WHEEL"
-  [ -f "$WHEEL" ] || { bad "Ligandry $LIGANDRY_VERSION" "LIGANDRY_WHEEL points to a file that does not exist: $WHEEL"; die 2; }
+  [ -f "$WHEEL" ] || { bad "Ligandry $LIGANDRY_VERSION" "LIGANDRY_WHEEL points to a file that does not exist: $WHEEL"; unchanged; die 2; }
 elif [ -n "$EMBEDDED_WHEEL_SHA256" ]; then
   WHEEL="$PREFIX/tmp/$WHEEL_FILE"
-  write_embedded_wheel "$LAUNCHER/bin/python" "$WHEEL" >>"$LOG" 2>&1 || fail_with_log "could not unpack the embedded Ligandry wheel"
+  write_embedded_wheel "$LAUNCHER_NEW/bin/python" "$WHEEL" >>"$LOG" 2>&1 || fail_with_log "could not unpack the embedded Ligandry wheel"
   printf '%s  %s\n' "$EMBEDDED_WHEEL_SHA256" "$WHEEL_FILE" > "$WHEEL.sha256"
   checksum_ok "$WHEEL" "$WHEEL.sha256" || {
     rm -f "$WHEEL" "$WHEEL.sha256"
     bad "Ligandry $LIGANDRY_VERSION" "the embedded Ligandry archive did not match its SHA-256 checksum"
-    line "Download ligandry-installer.sh again from GitHub Releases. Nothing was installed."; die 1; }
+    line "Download ligandry-installer.sh again from GitHub Releases."; unchanged; die 1; }
 elif [ -f "$SRC/pyproject.toml" ] && grep -q '^name = "ligandry"' "$SRC/pyproject.toml"; then
   rm -rf "$PREFIX/tmp/src" "$PREFIX/tmp/wheel"
   mkdir -p "$PREFIX/tmp/src"
@@ -476,7 +543,8 @@ elif [ -f "$SRC/pyproject.toml" ] && grep -q '^name = "ligandry"' "$SRC/pyprojec
       if [ -z "$NODE_WANT" ] || [ "$NODE_WANT" != "$NODE_HAVE" ] || { [ -n "$NODE_SHA256" ] && [ "$NODE_SHA256" != "$NODE_HAVE" ]; }; then
         rm -f "$NODE_TAR" "$NODE_SUMS" "$PREFIX/tmp/src"
         bad "Web build tool" "the downloaded Node.js does not match its published checksum (from $LAST_HOST)"
-        line "The file was deleted. Nothing was installed."
+        line "The file was deleted."
+        unchanged
         die 1
       fi
       rm -rf "$PREFIX/tmp/node-unpack" "$PREFIX/tools/node"
@@ -547,10 +615,10 @@ else
     checksum_ok "$WHEEL" "$WHEEL.sha256" || {
       rm -f "$WHEEL" "$WHEEL.sha256"
       bad "Ligandry $LIGANDRY_VERSION" "the downloaded Ligandry does not match its published checksum (from $LAST_HOST)"
-      line "The file was deleted. Ligandry was not installed."; die 1; }
+      line "The file was deleted."; unchanged "Ligandry was not installed."; die 1; }
   fi
 fi
-"$UV" pip install --quiet --python "$LAUNCHER/bin/python" "ligandry[server] @ file://$WHEEL" >>"$LOG" 2>&1 || fail_with_log "could not install Ligandry into the launcher environment"
+"$UV" pip install --quiet --python "$LAUNCHER_NEW/bin/python" "ligandry[server] @ file://$WHEEL" >>"$LOG" 2>&1 || fail_with_log "could not install Ligandry into the launcher environment"
 
 PYCHECK="$PREFIX/tmp/check.py"
 cat > "$PYCHECK" <<'EOF'
@@ -565,16 +633,34 @@ if 'name="ligandry-placeholder"' in index.read_text(errors="replace")[:4096]:
 print("%d.%d" % sys.version_info[:2])
 EOF
 set +e
-PYV="$("$LAUNCHER/bin/python" "$PYCHECK" 2>>"$LOG")"; rc=$?
+PYV="$("$LAUNCHER_NEW/bin/python" "$PYCHECK" 2>>"$LOG")"; rc=$?
 set -e
 case "$rc" in
   0) ;;
   3) bad "Ligandry $LIGANDRY_VERSION" "this Ligandry package has no web interface"
      line "$PYV"
-     line "Use a release wheel (LIGANDRY_WHEEL_URL=...) or build the interface first (npm run build). Nothing was started."
+     line "Use a release wheel (LIGANDRY_WHEEL_URL=...) or build the interface first (npm run build)."
+     unchanged "Nothing was started."
      die 1 ;;
   *) fail_with_log "Ligandry cannot start in the launcher environment" ;;
 esac
+
+# The new launcher works: only now does the old one stop and give way. Both renames are in one folder, so each is atomic,
+# and a rename that fails puts the old launcher back.
+if [ -n "$EXISTING_UPGRADE" ]; then
+  LIGANDRY_HOME="$PREFIX" "$LAUNCHER/bin/ligandry" stop >/dev/null 2>&1 || true
+fi
+rm -rf "$LAUNCHER.old"
+if [ -e "$LAUNCHER" ] || [ -L "$LAUNCHER" ]; then
+  mv "$LAUNCHER" "$LAUNCHER.old" || { bad "Ligandry $LIGANDRY_VERSION" "the old launcher could not be moved aside in $(pretty "$PREFIX")/envs"; unchanged; die 1; }
+fi
+if ! mv "$LAUNCHER_NEW" "$LAUNCHER"; then
+  [ ! -e "$LAUNCHER.old" ] || mv "$LAUNCHER.old" "$LAUNCHER"
+  bad "Ligandry $LIGANDRY_VERSION" "the new launcher could not be put in place in $(pretty "$PREFIX")/envs"
+  unchanged
+  die 1
+fi
+rm -rf "$LAUNCHER.old"
 ok "Ligandry $LIGANDRY_VERSION" "ready (Python $PYV)"
 
 # ---- 5. Link: ~/.local/bin/ligandry + desktop and applications menu shortcuts --------------------------------------------------

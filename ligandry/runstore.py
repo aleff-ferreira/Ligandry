@@ -19,9 +19,10 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
+from .dbopen import add_missing_columns, enable_wal, open_lock
 from .engines.base import Result
 
-TERMINAL = ("done", "failed", "stopped")
+TERMINAL =("done", "failed", "stopped")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
   id TEXT PRIMARY KEY, name TEXT, status TEXT, config TEXT, created REAL, finished REAL);
@@ -35,6 +36,7 @@ CREATE TABLE IF NOT EXISTS notices (
 CREATE TABLE IF NOT EXISTS rankings (run_id TEXT PRIMARY KEY, spec TEXT, updated REAL);
 CREATE TABLE IF NOT EXISTS exports (
   id TEXT PRIMARY KEY, run_id TEXT, status TEXT, request TEXT, result TEXT, created REAL, finished REAL);
+CREATE TABLE IF NOT EXISTS run_names (run_id TEXT PRIMARY KEY, names TEXT);
 """
 _RUN_COLUMNS = {"plan_id": "TEXT", "plan_hash": "TEXT", "record": "TEXT", "notes": "TEXT", "tags": "TEXT",
                 "paused": "INTEGER DEFAULT 0", "stage": "TEXT", "epoch": "INTEGER DEFAULT 0", "meta": "TEXT",
@@ -44,6 +46,7 @@ _RUN_COLUMNS = {"plan_id": "TEXT", "plan_hash": "TEXT", "record": "TEXT", "notes
 _RESULT_COLUMNS = {"meta": "TEXT", "key": "TEXT", "code": "TEXT", "batch": "INTEGER", "flex": "TEXT", "raw": "TEXT"}
 _JSON_RUN = ("config", "record", "tags", "meta")
 RECONCILE_REASON = "found running with no process when the server started"
+RECONCILE_REASON_QUEUED = "found queued with no process: it was created but never started"
 
 
 def result_key(run_id: str, engine: str, ligand: str) -> str:
@@ -55,6 +58,22 @@ def _loads(text: Optional[str], default: Any) -> Any:
     return json.loads(text) if text else default
 
 
+def worked_seconds(run: Dict[str, Any]) -> Optional[float]:
+    """How long a screen has worked, in seconds, across its sessions.
+
+    What its campaigns measured with a monotonic clock (`meta.active_s`, pauses and the days between sessions left out).
+    A screen from before that was measured left only two wall-clock stamps: when it ended (done, failed or stopped) the
+    time from its first start to its finish is the one figure it has (it counts pauses and a clock step, and is stale for a
+    screen that was continued); an interrupted one has no trustworthy finish. None when there is nothing to say."""
+    measured = (run.get("meta") or {}).get("active_s")
+    if isinstance(measured, (int, float)) and not isinstance(measured, bool):
+        return round(float(measured), 1)
+    started, finished = run.get("started") or (run.get("meta") or {}).get("started"), run.get("finished")
+    if run.get("status") in TERMINAL and started and finished and finished >= started:
+        return round(finished - started, 1)
+    return None
+
+
 class RunStore:
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -62,8 +81,8 @@ class RunStore:
         self._db = sqlite3.connect(path, check_same_thread=False, timeout=5.0)
         self._db.row_factory = sqlite3.Row
         self._lock = threading.RLock()
-        with self._lock:
-            self._db.execute("PRAGMA journal_mode=WAL")
+        with self._lock, open_lock(self.path):              # the openers of one file in this process take turns (dbopen)
+            self._write_ahead_log()
             self._db.execute("PRAGMA synchronous=NORMAL")
             self._db.execute("PRAGMA busy_timeout=5000")
             self._db.executescript(SCHEMA)
@@ -75,15 +94,22 @@ class RunStore:
             newest = self._db.execute("SELECT MAX(created) AS t FROM runs").fetchone()
             self._last_created = float(newest["t"] or 0.0)
 
+    def _write_ahead_log(self) -> None:
+        """WAL, tried again while a racing first opener holds the file (`dbopen.enable_wal`)."""
+        enable_wal(self._db)
+
     def close(self) -> None:
         with self._lock:
             self._db.close()
 
+    def integrity_problems(self, limit: int = 3) -> List[str]:
+        """`PRAGMA quick_check`: an empty list when the file is sound, else the first lines SQLite reports about it."""
+        found = [str(r[0]) for r in self._rows("PRAGMA quick_check")]
+        return [] if found == ["ok"] else found[:limit]
+
     def _ensure_columns(self, table: str, columns: Dict[str, str]) -> None:
-        present = {r["name"] for r in self._db.execute(f"PRAGMA table_info({table})")}
-        for name, decl in columns.items():
-            if name not in present:
-                self._db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+        """Add the columns an older database lacks; a column another opener added meanwhile is not an error (`dbopen`)."""
+        add_missing_columns(self._db, table, columns)
 
     def _exec(self, sql: str, args: tuple = ()) -> sqlite3.Cursor:
         with self._lock:
@@ -115,12 +141,24 @@ class RunStore:
                     replicate_group))
         return run_id
 
+    def set_config(self, run_id: str, config: Dict[str, Any]) -> None:
+        """Replace a run's stored configuration (a screen that has copied the files it reads into its own folder points at the copies)."""
+        self._exec("UPDATE runs SET config=?, updated=? WHERE id=?", (json.dumps(config, default=str), time.time(), run_id))
+
     def set_status(self, run_id: str, status: str, when: Optional[float] = None) -> None:
+        """`finished` is the end of the session that just ended: set at a terminal status and cleared when the screen runs
+        (or waits to run) again, so a continued screen never keeps the finish time of an earlier session. `started` is the
+        first time it ran and stays."""
         now = when if when is not None else time.time()
-        done = now if status in TERMINAL else None
         started = now if status == "running" else None
-        self._exec("UPDATE runs SET status=?, finished=COALESCE(?, finished), started=COALESCE(started, ?), updated=?, "
-                   "interrupted=0 WHERE id=?", (status, done, started, now, run_id))
+        if status in TERMINAL:
+            finished_sql, finished = "finished=?", now
+        elif status in ("running", "queued"):
+            finished_sql, finished = "finished=?", None
+        else:
+            finished_sql, finished = "finished=COALESCE(?, finished)", None
+        self._exec(f"UPDATE runs SET status=?, {finished_sql}, started=COALESCE(started, ?), updated=?, interrupted=0 WHERE id=?",
+                   (status, finished, started, now, run_id))
 
     def set_stage(self, run_id: str, stage: str) -> None:
         self._exec("UPDATE runs SET stage=?, updated=? WHERE id=?", (stage, time.time(), run_id))
@@ -142,9 +180,11 @@ class RunStore:
         """Add the run's observations to its sealed record and (re)compute `record_hash` (canonical JSON, API_CONTRACT
         1.3). With B3's `ligandry.record` installed the contract fields (`effective_seeds`, `timeline`, `failures`,
         receipts summary, `finished_at`) are grown by its `finish` and the hash is its `hash_of`, so the record the
-        runner seals is the one `GET /api/runs/{id}/record` answers with, byte for byte. The plan part never changes."""
+        runner seals is the one `GET /api/runs/{id}/record` answers with, byte for byte. The plan part never changes. What the run
+        observed (the command lines as the engines ran them, the messages of failures) names the server's folders: it is stored
+        redacted (`<ligandry>`, `<home>`, UX_SPEC 11.1 rule 3), so the hash covers the document as it is shown and shipped."""
         from .results import sha256_of
-        run = self.get_run(run_id)
+        run = self.get_run(run_id, with_names=False)
         if run is None:
             return None
         record = dict(run.get("record") or {"schema": 1, "run_id": run_id, "legacy": True})
@@ -158,7 +198,7 @@ class RunStore:
                 record = record_module.finish(record, view, self.results(run_id))
             except Exception:                                        # noqa: BLE001  a record helper never blocks finishing a run
                 pass
-        record["observed"] = observed
+        record["observed"] = record_module.redact(observed) if record_module is not None else observed
         record.pop("record_hash", None)
         digest = record_module.hash_of(record) if record_module is not None and hasattr(record_module, "hash_of") else sha256_of(record)
         record["record_hash"] = digest
@@ -175,10 +215,21 @@ class RunStore:
         return digest
 
     def update_meta(self, run_id: str, **patch: Any) -> Dict[str, Any]:
-        """Merge `patch` into the run's meta document two levels deep, so `engines={id: {...}}` updates one engine."""
+        """Merge `patch` into the run's meta document two levels deep, so `engines={id: {...}}` updates one engine.
+
+        `names` (the safe-name map of every molecule, written once per session and megabytes at 100,000 molecules) is not
+        part of the document that every progress tick reads, merges and writes again: it has a row of its own (`run_names`),
+        and `get_run` puts it back into `meta["names"]` for the readers that want it. A run from before keeps its inline
+        copy until its map is written again."""
+        names = patch.pop("names", None)
         with self._lock:
+            if names is not None:
+                self._db.execute("INSERT OR REPLACE INTO run_names (run_id, names) VALUES (?,?)",
+                                 (run_id, json.dumps(names, default=str)))
             row = self._db.execute("SELECT meta FROM runs WHERE id=?", (run_id,)).fetchone()
             meta = _loads(row["meta"], {}) if row else {}
+            if names is not None:
+                meta.pop("names", None)
             for key, value in patch.items():
                 if isinstance(value, dict) and isinstance(meta.get(key), dict):
                     merged = dict(meta[key])
@@ -203,13 +254,28 @@ class RunStore:
 
     def delete_run(self, run_id: str) -> None:
         with self._lock:
-            for table in ("results", "notices", "rankings", "exports", "runs"):
+            for table in ("results", "notices", "rankings", "exports", "run_names", "runs"):
                 self._db.execute(f"DELETE FROM {table} WHERE {'id' if table == 'runs' else 'run_id'}=?", (run_id,))
             self._db.commit()
 
-    def get_run(self, run_id: str) -> Optional[Dict[str, Any]]:
+    def get_run(self, run_id: str, with_names: bool = True) -> Optional[Dict[str, Any]]:
+        """The run row. `meta["names"]` (the safe-name map) is read back from its own row; callers that only need the rest of
+        the document (the runner's own bookkeeping) pass `with_names=False` and do not pay for decoding it."""
         rows = self._rows("SELECT * FROM runs WHERE id=?", (run_id,))
-        return self._run_dict(rows[0]) if rows else None
+        if not rows:
+            return None
+        run = self._run_dict(rows[0])
+        if with_names:
+            stored = self._rows("SELECT names FROM run_names WHERE run_id=?", (run_id,))
+            if stored:
+                run["meta"]["names"] = _loads(stored[0]["names"], {})
+        return run
+
+    def run_ids_for_plan(self, plan_id: str, statuses: Sequence[str] = ("queued", "running")) -> List[str]:
+        """Ids of the screens started from this plan that are in one of `statuses`, newest first."""
+        marks = ",".join("?" * len(statuses))
+        return [r["id"] for r in self._rows(f"SELECT id FROM runs WHERE plan_id=? AND status IN ({marks}) ORDER BY created DESC",
+                                            (plan_id, *statuses))]
 
     def list_runs(self, status: Optional[str] = None, q: Optional[str] = None, tag: Optional[str] = None,
                   limit: Optional[int] = None, offset: int = 0, starred: Optional[bool] = None) -> List[Dict[str, Any]]:
@@ -256,10 +322,13 @@ class RunStore:
         for row in self._rows("SELECT id, status FROM runs WHERE status IN ('running', 'queued')"):
             if row["id"] not in live:
                 now = time.time()
-                self._exec("UPDATE runs SET status='interrupted', interrupted=1, paused=0, finished=COALESCE(finished, ?), "
+                # `finished` of a screen that was running is stale by definition (a continue clears it, and an older database
+                # may still carry the one of an earlier session): it is stamped with the time the screen was found.
+                self._exec("UPDATE runs SET status='interrupted', interrupted=1, paused=0, finished=?, "
                            "updated=? WHERE id=?", (now, now, row["id"]))
                 self.update_meta(row["id"], reconciled={"at": now, "from": row["status"], "to": "interrupted",
-                                                        "reason": RECONCILE_REASON}, stopping=False)
+                                                        "reason": RECONCILE_REASON_QUEUED if row["status"] == "queued" else RECONCILE_REASON},
+                                 stopping=False)
                 changed.append(row["id"])
         if recover_exports:
             for exp in self._rows("SELECT id FROM exports WHERE status='building'"):
@@ -321,6 +390,38 @@ class RunStore:
             out.setdefault(r["engine"], {"done": 0, "failed": 0, "skipped": 0})[r["status"]] = r["n"]
         return out
 
+    # ---- what the run document needs from the rows, without loading them ----------------------------------------------
+    def invalid_count(self, run_id: str) -> int:
+        """Rows whose score the engine contradicted (`flex.valid` is false), counted in SQL."""
+        row = self._rows("SELECT COUNT(*) AS n FROM results WHERE run_id=? AND json_extract(flex, '$.valid') = 0", (run_id,))[0]
+        return int(row["n"])
+
+    def free_bonds(self, run_id: str) -> List[int]:
+        """The written free-bond count of every row that has one, sorted."""
+        return sorted(int(r["fb"]) for r in self._rows(
+            "SELECT json_extract(flex, '$.free_bonds') AS fb FROM results WHERE run_id=? "
+            "AND json_type(flex, '$.free_bonds') IN ('integer', 'real')", (run_id,)))
+
+    def effective_seeds(self, run_id: str) -> Dict[str, List[int]]:
+        """Engine -> the integer seeds its rows report, in the order the rows (by molecule, then engine) first show them."""
+        out: Dict[str, List[int]] = {}
+        for r in self._rows("SELECT engine, json_extract(meta, '$.seeds') AS seeds FROM results WHERE run_id=? "
+                            "AND json_type(meta, '$.seeds') = 'array' ORDER BY ligand, engine", (run_id,)):
+            for seed in _loads(r["seeds"], []):
+                if isinstance(seed, int) and seed not in out.setdefault(r["engine"], []):
+                    out[r["engine"]].append(seed)
+        return out
+
+    def ligands_with_results(self, run_id: str, engine: str) -> set:
+        """The molecules that have a result row (of any status) for `engine`."""
+        return {r["ligand"] for r in self._rows("SELECT ligand FROM results WHERE run_id=? AND engine=?", (run_id, engine))}
+
+    def first_done(self, run_id: str, engine: str) -> Optional[Dict[str, Any]]:
+        """The first finished row of an engine by molecule name (what labels the score), or None."""
+        rows = self._rows("SELECT * FROM results WHERE run_id=? AND engine=? AND status='done' ORDER BY ligand LIMIT 1",
+                          (run_id, engine))
+        return self._result_dict(rows[0]) if rows else None
+
     def done_pairs(self, run_id: str) -> set:
         return {(r["ligand"], r["engine"]) for r in
                 self._rows("SELECT ligand, engine FROM results WHERE run_id=? AND status='done'", (run_id,))}
@@ -354,9 +455,15 @@ class RunStore:
         return [r["ligand"] for r in self._rows("SELECT DISTINCT ligand FROM results WHERE run_id=? ORDER BY ligand", (run_id,))]
 
     def results_version(self, run_id: str) -> tuple:
-        """(row count, newest update) of a run's results: a cheap key for caching the shaped table."""
-        row = self._rows("SELECT COUNT(*) AS n, MAX(updated) AS t FROM results WHERE run_id=?", (run_id,))[0]
-        return int(row["n"]), row["t"]
+        """(row count, newest update, sum of the updates) of a run's results: a cheap key for caching the shaped table. A result saved again
+        gets a new stamp, which moves the sum even when a wall clock that stepped back keeps it from being the newest."""
+        row = self._rows("SELECT COUNT(*) AS n, MAX(updated) AS t, SUM(updated) AS s FROM results WHERE run_id=?", (run_id,))[0]
+        return int(row["n"]), row["t"], row["s"]
+
+    def notices_version(self, run_id: str) -> tuple:
+        """(count, newest sequence number) of a run's notices: the shaped table lists them, so its cache key has to move with them."""
+        row = self._rows("SELECT COUNT(*) AS n, COALESCE(MAX(seq), 0) AS m FROM notices WHERE run_id=?", (run_id,))[0]
+        return int(row["n"]), int(row["m"])
 
     def result_by_key(self, run_id: str, key: str) -> Optional[Dict[str, Any]]:
         rows = self._rows("SELECT * FROM results WHERE run_id=? AND key=?", (run_id, key))

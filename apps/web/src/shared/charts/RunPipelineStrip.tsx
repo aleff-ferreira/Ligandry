@@ -27,6 +27,9 @@ export interface RunPipelineStageInput {
 
 type StageId = 'queued' | 'prep' | 'docking' | 'ranking' | 'sealed';
 
+/** Diagonal stripes over the failure colour: a failed molecule is not told apart by colour alone. The stripes are the page's own background, so they follow the theme. */
+const FAILED_HATCH = 'repeating-linear-gradient(135deg, transparent 0 3px, var(--bg-1) 3px 5px)';
+
 function computeStages(input: RunPipelineStageInput): Array<{ id: StageId; label: string; state: StateKind }> {
   const { status, stage, paused, recordHash, funnel, engines = [] } = input;
   const isTerminalDone = status === 'done';
@@ -97,6 +100,7 @@ export function RunPipelineStrip(props: RunPipelineStageInput) {
   const skippedPct = funnel ? Math.min(100 - dockedPct, Math.max(0, (funnel.skipped / inputTotal) * 100)) : 0;
   const failedPct = funnel ? Math.min(100 - dockedPct - skippedPct, Math.max(0, (funnel.failed / inputTotal) * 100)) : 0;
   const prepWaitPct = Math.max(0, 100 - dockedPct - skippedPct - failedPct);
+  const waiting = funnel ? Math.max(0, funnel.input - funnel.docked - funnel.failed - funnel.skipped) : 0;
 
   return (
     <section
@@ -150,27 +154,51 @@ export function RunPipelineStrip(props: RunPipelineStageInput) {
           <div className="flex h-2.5 w-full overflow-hidden rounded-pill border border-line bg-inset" role="img" aria-label={copy('ui.run.live.funnel')}>
             {dockedPct > 0 ? (
               <div
-                style={{ width: `${dockedPct}%`, backgroundColor: 'var(--eng-ad)' }}
-                className="h-full"
-                title={`Docked: ${formatCount(funnel.docked)}`}
+                data-funnel-segment="docked"
+                style={{ width: `${dockedPct}%` }}
+                className="h-full bg-ink"
+                title={`${copy('results.live.funnel_docked')}: ${formatCount(funnel.docked)}`}
               />
             ) : null}
             {skippedPct > 0 ? (
               <div
-                style={{ width: `${skippedPct}%`, backgroundColor: 'var(--line-2)' }}
-                className="h-full"
-                title={`Skipped: ${formatCount(funnel.skipped)}`}
+                data-funnel-segment="skipped"
+                style={{ width: `${skippedPct}%` }}
+                className="h-full bg-ink-3"
+                title={`${copy('results.live.funnel_skipped')}: ${formatCount(funnel.skipped)}`}
               />
             ) : null}
             {failedPct > 0 ? (
               <div
-                style={{ width: `${failedPct}%`, backgroundColor: 'var(--danger)' }}
-                className="h-full"
-                title={`Failed: ${formatCount(funnel.failed)}`}
+                data-funnel-segment="failed"
+                style={{ width: `${failedPct}%`, backgroundImage: FAILED_HATCH }}
+                className="h-full bg-crit"
+                title={`${copy('results.live.funnel_failed')}: ${formatCount(funnel.failed)}`}
               />
             ) : null}
-            {prepWaitPct > 0 ? <div style={{ width: `${prepWaitPct}%` }} className="h-full" /> : null}
+            {prepWaitPct > 0 ? (
+              <div data-funnel-segment="waiting" style={{ width: `${prepWaitPct}%` }} className="h-full" title={`${copy('results.live.funnel_waiting')}: ${formatCount(waiting)}`} />
+            ) : null}
           </div>
+          {/* The words that key the colours (the counts are in the line above): a failed molecule is a hatch and a word as well as a colour. */}
+          <p data-funnel-legend="" aria-hidden="true" className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-ink-2">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="inline-block size-2 rounded-1 bg-ink" />
+              {copy('results.live.funnel_docked')}
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="inline-block size-2 rounded-1 bg-crit" style={{ backgroundImage: FAILED_HATCH }} />
+              {copy('results.live.funnel_failed')}
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="inline-block size-2 rounded-1 bg-ink-3" />
+              {copy('results.live.funnel_skipped')}
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="inline-block size-2 rounded-1 bg-inset ring-1 ring-line-2" />
+              {copy('results.live.funnel_waiting')}
+            </span>
+          </p>
         </div>
       ) : null}
     </section>

@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
+from .. import settings
 from ..components import Component, conditions_met
 from ..system import LEAKY_VARS, SystemInfo, detect
 from .download import Downloader, Transfer, ensure_micromamba, ensure_uv
@@ -74,12 +75,14 @@ def subst(value, prefix: Prefix, comp: Component, system: Optional[SystemInfo] =
 
 
 def subprocess_env(prefix: Prefix, extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
-    """A child environment without the caller's Python or conda leaking in, with every cache inside the prefix."""
+    """A child environment without the caller's Python or conda leaking in, with every cache inside the prefix, and the proxy, the no-proxy list
+    and the certificate file of Settings, Network as the standard variables uv, micromamba, git and curl read (only the ones that are set)."""
     env = {k: v for k, v in os.environ.items() if k not in LEAKY_VARS}
     env.update({"TMPDIR": str(prefix.tmp_dir), "UV_CACHE_DIR": str(prefix.cache_dir / "uv"),
                 "MAMBA_ROOT_PREFIX": str(prefix.root / "mamba"), "CONDA_PKGS_DIRS": str(prefix.cache_dir / "conda"),
                 "HF_HOME": str(prefix.cache_dir / "hf"), "PYTHONUNBUFFERED": "1", "GIT_TERMINAL_PROMPT": "0"})
-    env.update(extra or {})
+    env.update(settings.network_environment())
+    env.update(extra or {})                                      # a step's own variables win
     return env
 
 

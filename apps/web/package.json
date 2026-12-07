@@ -1,7 +1,7 @@
 {
   "name": "ligandry-web",
   "private": true,
-  "version": "0.3.7",
+  "version": "0.3.8",
   "type": "module",
   "description": "The Ligandry web interface (builds into ligandry/web, served by the Python server)",
   "engines": {
@@ -37,6 +37,7 @@
     "test:e2e:all": "playwright test --project=mock --project=mock-reduced-motion --project=mock-forced-colors --project=mock-light --project=gallery",
     "test:e2e:gallery": "playwright test --project=gallery",
     "test:e2e:honesty": "playwright test --project=mock --project=mock-reduced-motion e2e/specs/honesty",
+    "test:e2e:install": "playwright test -c e2e/install/playwright.config.ts --project=mock",
     "test:e2e:smoke": "playwright test --project=mock e2e/specs/smoke",
     "test:e2e:visual": "playwright test --project=visual",
     "test:watch": "vitest",
@@ -85,6 +86,7 @@
     "@types/react-dom": "18.3.7",
     "@vitejs/plugin-react": "6.1.2",
     "eslint": "9.39.5",
+    "eslint-import-resolver-node": "0.3.9",
     "eslint-plugin-boundaries": "7.2.0",
     "eslint-plugin-jsx-a11y": "6.10.2",
     "globals": "17.13.0",

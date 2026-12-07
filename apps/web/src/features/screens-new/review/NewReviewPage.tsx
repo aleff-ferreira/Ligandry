@@ -4,9 +4,8 @@
 // Decision is open or the plan went stale, which this page shows inline with the changes (AC-NEW.REVIEW-01, -02). Owner: W6.
 import { useNavigate } from '@tanstack/react-router';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { z } from 'zod';
 import type { Notice } from '../../../shared/api';
-import { formatCount, formatHash, storageGet, storageSet } from '../../../shared/lib';
+import { formatCount, formatHash, storageGet, storageSet, z } from '../../../shared/lib';
 import { copy } from '../../../shared/messages';
 import {
   DecisionInbox,
@@ -75,6 +74,12 @@ export function NewReviewPage() {
     },
     [draft],
   );
+
+  // "I understand" hides a heads-up for this session; the line that says so brings them back, with the fixes they carry.
+  const showAcknowledged = useCallback(() => {
+    setAckSession([]);
+    if (draft) storageSet(ACK_KEY, { ...(storageGet(ACK_KEY, ackSchema, 'session') ?? {}), [draft.id]: [] }, 'session');
+  }, [draft]);
 
   const launch = plan ? buildLaunch({ plan, updating: phase === 'updating', stale: startRun.stale !== null, starting: startRun.starting }) : null;
   const canStart = launch?.state === 'ready' || launch?.state === 'ready_skips';
@@ -213,7 +218,7 @@ export function NewReviewPage() {
             </Section>
 
             <Section id="heads-up" title={copy('plan.review.heads_up')} count={headsUps.length}>
-              <HeadsUps plan={plan} acknowledged={acknowledged} onAcknowledge={acknowledge} onFix={runFix} />
+              <HeadsUps plan={plan} acknowledged={acknowledged} onAcknowledge={acknowledge} onFix={runFix} onShowAcknowledged={showAcknowledged} />
               <GoodToKnow plan={plan} onFix={runFix} />
             </Section>
 

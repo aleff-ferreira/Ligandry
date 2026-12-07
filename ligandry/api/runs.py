@@ -16,33 +16,39 @@ import asyncio
 import hashlib
 import json
 import math
+import os
 import shutil
 import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, Union
 
 from fastapi import APIRouter, Header, Query
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from .. import settings
 from ..engines import REGISTRY, Box, Ligand
+from ..engines import params as engine_params
+from ..engines import rules as engine_rules
 from ..engines.autodock_gpu import count_branches
 from ..results import score_metadata, sha256_of
 from ..runner import Campaign, EngineRun, host_fingerprint
+from ..runstore import worked_seconds
 from . import capabilities
 from . import jobs as jobs_api
 from .errors import ErrorBody, Fix, LigandryError, Subject
 from .events import LogStore, frame_v1, frame_v2, iso, parse_position
 from .libraries import load_ligands
 from . import results as results_api
-from .runstate import (LAUNCH_LOCK, active, campaign, data_dir, events_for, forget, get_run, journal_for, log_for,
-                       new_events, prefix_dir, public_commands, redact, run_dir, store)
+from .runstate import (LAUNCH_LOCK, active, campaign, closing, data_dir, events_for, forget, get_run, journal_for, log_for,
+                       new_events, prefix_dir, public_commands, redact, register, release, run_dir, store)
 
 router = APIRouter(prefix="/api", tags=["runs"])
 KEEPALIVE_S = 15.0
 POLL_S = 0.1
+FINISHING_JOIN_S = 5.0                  # how long a relaunch waits for the thread of a campaign that wrote its terminal status
 LOG_BATCH_LINES = 50
 LOG_BATCH_SECONDS = 0.5
 TERMINAL = ("done", "failed", "stopped")
@@ -50,6 +56,9 @@ RESUMABLE = ("interrupted", "stopped", "failed")
 TRANSIENT_CODES = {"ENGINE_EXIT", "ENGINE_EXCEPTION", "ENGINE_UNHEALTHY", "ENGINE_NOT_INSTALLED", "ENGINE_FAILED",
                    "ADG-DLG-TRUNCATED", "PREP_FAILED_TRANSIENT", "NOT_ATTEMPTED"}
 FUNNEL_KEYS = ("input", "prepared", "prep_failed", "docked", "failed", "skipped", "not_attempted")
+# what the stored configuration keeps for the run and the run document does not show (the names of every molecule of a set run are not something the page
+# the live screen polls has any use for)
+PRIVATE_CONFIG_KEYS = ("overrides", "ligand_dir", "audited_by_plan", "planned_ligand_names")
 ENGINE_STATUSES = ("waiting", "running", "done", "stopped", "failed", "skipped", "not_installed", "prep_failed", "unhealthy")
 GROUP_TITLES = {
     "PREP_FAILED": "Could not build the molecule", "ADG-REFUSED": "Refused by the engine",
@@ -206,7 +215,9 @@ class RunOut(BaseModel):
     finished: Optional[float] = None
     created_at: Optional[str] = None
     started_at: Optional[str] = None
-    finished_at: Optional[str] = None
+    finished_at: Optional[str] = Field(None, description="when the screen last ended; null while it runs (a continued screen has no stale finish time)")
+    elapsed_s: Optional[float] = Field(None, description="seconds the screen has worked, measured by the server with a monotonic clock: "
+                                                         "pauses and the time between sessions are left out; live while it runs")
     updated_at: Optional[str] = None
     plan_id: Optional[str] = None
     plan_hash: Optional[str] = None
@@ -476,10 +487,37 @@ def _refused(code: str, title: str, cause: Optional[str], current: Any = None, p
                          subject=Subject(kind="plan", id=plan_id or code), current=current)
 
 
+def water_kept(choice: Optional[str]) -> bool:
+    """Whether a target's water choice leaves crystal waters in the receptor: `keep` (all) and `selected` (the chosen ones).
+    PDB2PQR runs with `--drop-water` when this is false, so every place that turns a choice into the flag asks here."""
+    return choice in ("keep", "selected")
+
+
 def _ligands_of(body: RunIn) -> List[Ligand]:
     if body.library_id:
         return load_ligands(body.library_id)
     return [Ligand(l.name, l.smiles, Path(l.path) if l.path else None, sequence=l.sequence) for l in body.ligands]
+
+
+def _stored_body(config: Dict[str, Any], run_id: Optional[str] = None) -> RunIn:
+    """The legacy body a stored configuration reads as (restart, retry, follow-up).
+
+    A campaign replicate run stores its molecule set AND an inline copy of the molecules (other readers fall back to the
+    copy), which the one-door rule of `RunIn` refuses. The set is the source of truth, as it is at the plan door, so the
+    copy is left out here. A configuration that is still not a valid body is a 422 with the reason, never a 500."""
+    fields = {k: v for k, v in config.items() if k in RunIn.model_fields}
+    if fields.get("library_id") and fields.get("ligands"):
+        fields.pop("ligands")
+    try:
+        return RunIn(**fields)
+    except ValidationError as exc:
+        first = (exc.errors() or [{}])[0]
+        where = ".".join(str(part) for part in first.get("loc", ()))
+        raise LigandryError(422, "E_RUN_CONFIG_INVALID", "The stored settings of this screen cannot be read, so it cannot start again.",
+                            cause=f"{where + ': ' if where else ''}{first.get('msg', 'the settings are not valid')}",
+                            effect="Nothing was changed.", subject=Subject(kind="run", id=run_id) if run_id else None,
+                            fixes=[Fix(id="duplicate", label="Duplicate with the same choices", kind="navigate",
+                                       to=f"/screens/{run_id}/record")] if run_id else []) from exc
 
 
 def _receptor_from_target(target_id: str) -> Path:
@@ -518,6 +556,15 @@ def legacy_gate(body: RunIn, ligands: List[Ligand]) -> Dict[str, Any]:
     if (body.flexibility or {}).get("mode") == "rigid" and not (body.flexibility or {}).get("ack"):
         raise _refused("RIGID_ACK_REQUIRED", "Docking every molecule as a rigid body needs your acknowledgement.",
                        "`flexibility.mode` is `rigid` and `flexibility.ack` is missing (UX_SPEC 5.4).")
+    for entry in body.engines:                      # what the engine itself would stop at (F076, F079): the planner's blockers, for a body that has no plan
+        context = engine_rules.Context(params=dict(entry.params), workers=entry.workers, cpu_count=os.cpu_count(),
+                                       box_size=body.box.size if body.box else None, online=not settings.work_offline(),
+                                       msa_choice=engine_rules.msa_choice_of(entry.params) if entry.engine_id == "boltz2" else None)
+        by_rule = engine_rules.blockers(entry.engine_id, context)
+        stops = [*engine_params.beyond_the_rules(engine_params.problems(REGISTRY[entry.engine_id], entry.params,
+                                                                        entry.seeds or body.seeds.get(entry.engine_id, [])), by_rule), *by_rule]
+        if stops:
+            raise _refused("PLAN_INVALID", stops[0]["title"], " ".join(f"{s['title']}. {s['cause'] or ''}".strip() for s in stops))
     answered = body.decisions.get("rigid_body_found", {})
     suspects, open_names, skipped = [], [], {}
     for lig in ligands:
@@ -560,27 +607,46 @@ def _plan_store():
     return plan_gate, PlanStore(data_dir()), NotFound
 
 
-def _control_roles(library_id: str, names: List[str]) -> Dict[str, str]:
+def _control_roles(library_id: str, names: List[str], plan_id: Optional[str] = None,
+                   plan: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
     """name -> `control_binder` or `control_nonbinder` for the plan's controls, as the molecule set has them when the run starts.
 
     The plan lists control names only. A molecule set can be edited later, so the run keeps the roles it was started with:
-    a screen never changes what its controls were because someone re-flagged a molecule afterwards.
-    """
+    a screen never changes what its controls were because someone re-flagged a molecule afterwards. A set whose flags cannot
+    be read is not "no roles": it used to answer {} and every control then counted as a binder in the hit gate and the ROC AUC,
+    so the start is refused instead."""
     wanted = set(names)
     if not wanted:
         return {}
     try:
         from . import libraries
-        rows = libraries._store(libraries._dir(library_id)).iter_columns(("name", "role"), where="role IS NOT NULL")
-    except Exception:
-        return {}
+        rows = list(libraries._store(libraries._dir(library_id)).iter_columns(("name", "role"), where="role IS NOT NULL"))
+    except Exception as exc:                                        # noqa: BLE001  whatever the store raises, the flags were not read
+        raise _refused("PLAN_STALE", "The control flags of the molecule set cannot be read.",
+                       "The molecule set's file could not be opened, so which controls are binders and which are not is unknown.",
+                       current={"plan": plan, "diff": _diff_doc(["control flags"])} if plan else {"diff": _diff_doc(["control flags"])},
+                       plan_id=plan_id) from exc
     return {name: role for name, role in rows if name in wanted and role in ("control_binder", "control_nonbinder")}
+
+
+def _record_controls(record: Dict[str, Any], config: Dict[str, Any]) -> Dict[str, Any]:
+    """The controls and the roles the screen starts with join its sealed record, so they are in its hash: the hit gate and the
+    ROC AUC rest on them, and until now the roles lived only in the run's configuration. A control with no role counts as a
+    binder (a list that held binders alone, before roles were kept); the record says which ones that is. A record sealed before
+    has no such block and keeps the hash it had; a screen without controls gets none."""
+    names = sorted(set(config.get("controls") or []))
+    if names:
+        roles = {n: r for n, r in sorted((config.get("control_roles") or {}).items()) if n in names}
+        record["controls"] = {"names": names, "roles": roles, "no_role_counted_as_binder": [n for n in names if n not in roles],
+                              "read_from": "the molecule set when the screen started"}
+    return record
 
 
 def _config_from_plan(plan: Dict[str, Any], private: Dict[str, Any], ledger: List[Dict[str, Any]], body: RunIn) -> Dict[str, Any]:
     """The launchable configuration behind a stored Plan: the receptor file and molecule set it was computed from
     (private facts, never public), every engine's plain effective parameters, planned seeds, the per-engine skips of
     its ledger, the box, the flexibility options and the folder of audited prepared files."""
+    from ..plan.planner import params_of
     plan_id = plan["plan_id"]
     left_out = set(private.get("left_out") or [])
     skips: Dict[str, Dict[str, str]] = {}
@@ -597,7 +663,7 @@ def _config_from_plan(plan: Dict[str, Any], private: Dict[str, Any], ledger: Lis
                                 cause=e.get("reason") or f"The plan lists it as {e['status']}.", effect="Nothing started.",
                                 fixes=[{"id": "repair", "label": "Repair the engine", "kind": "install", "component": e["id"]}],
                                 subject=Subject(kind="engine", id=e["id"]))
-        params = dict(e.get("params") or {})
+        params = params_of(plan, e["id"], dict(e.get("params") or {}))          # with what the Plan's answers stand for (Boltz-2's alignment)
         engine = REGISTRY.get(e["id"])
         device = (e.get("device") or {}).get("index_for_engine")
         if device is not None and engine is not None and engine.device_param:
@@ -619,7 +685,13 @@ def _config_from_plan(plan: Dict[str, Any], private: Dict[str, Any], ledger: Lis
     if not receptor or not Path(receptor).is_file():
         raise _refused("PLAN_STALE", "The protein file this plan was computed from is gone.",
                        "Changed since you looked: protein file.", current={"plan": plan, "diff": _diff_doc(["protein file"])}, plan_id=plan_id)
-    conformer_seed = int(private.get("seed") or ((plan.get("molecules") or {}).get("shape_seed")) or 42)
+    from ..plan.planner import bands_of, checked_by_plan, conformer_seed_of, remainder_policy_of
+    conformer_seed = conformer_seed_of(private.get("seed"), (plan.get("molecules") or {}).get("shape_seed"))     # 0 is a seed, not "unset"
+    remainder = remainder_policy_of(plan)                           # what the run does with the molecules the sampled audit did not check (F257)
+    bands = {e["id"]: bands_of(e) for e in plan.get("engines", []) if e.get("use", True)}          # the values the Plan shows per band of free bonds
+    for entry in engines_cfg:
+        entry["remainder_policy"] = remainder
+        entry.update(bands.get(entry["engine_id"]) or {})
     keep_waters = bool(private.get("keep_waters", False))
     histidines: Dict[str, str] = dict(private.get("histidines") or {})
     if target_id:
@@ -627,7 +699,8 @@ def _config_from_plan(plan: Dict[str, Any], private: Dict[str, Any], ledger: Lis
             from .. import targets
             tdoc = targets.load(target_id)
             tch = tdoc.get("choices") or {}
-            keep_waters = tch.get("waters") == "keep"
+            if "keep_waters" not in private:                        # the plan's own answer stands; the target's choice only fills a gap
+                keep_waters = water_kept(tch.get("waters"))
             kept_chains = set(tch.get("chains") or [])
             kept_his_ids = {hs["id"] for hs in (tdoc.get("analysis") or {}).get("histidines", [])
                             if not (hs.get("chain") and kept_chains and hs["chain"] not in kept_chains)}
@@ -642,7 +715,13 @@ def _config_from_plan(plan: Dict[str, Any], private: Dict[str, Any], ledger: Lis
                               "keep_waters": keep_waters, "histidines": histidines,
                               "flexibility": private.get("flexibility"), "overrides": private.get("overrides") or {},
                               "reads_file": private.get("reads_file") or {}, "ligand_dir": private.get("ligand_dir"),
+                              "retype": {str(name): [int(s) for s in serials] for name, serials in (private.get("retype") or {}).items()},
+                              "retype_rule": private.get("retype_rule"),
                               "conformer_seed": conformer_seed, "tags": body.tags}
+    if remainder == "skip_and_list":                                # the molecules the plan checked keep the answers of its own Decisions
+        config["audited_by_plan"] = checked_by_plan(ledger)
+    if private.get("receptor_path") and private["receptor_path"] != receptor:      # the engines read the prepared file: the cleaned structure it was made from is kept too
+        config["cleaned_receptor_path"] = private["receptor_path"]
     box = plan.get("box")
     if box and box.get("center") and box.get("size"):
         config["box"] = {"center": list(box["center"]), "size": list(box["size"])}
@@ -651,7 +730,7 @@ def _config_from_plan(plan: Dict[str, Any], private: Dict[str, Any], ledger: Lis
     if private.get("library_id"):
         config["library_id"] = private["library_id"]
         config["planned_ligand_names"] = [ligand["name"] for ligand in private.get("ligands", [])]
-        config["control_roles"] = _control_roles(private["library_id"], config["controls"])
+        config["control_roles"] = _control_roles(private["library_id"], config["controls"], plan_id, plan)
     else:                                                           # inline molecules live in private.json or the draft the plan came from
         inline = [{k: l.get(k) for k in ("name", "smiles", "sequence", "path")} for l in (private.get("ligands") or []) if l.get("name")]
         config["ligands"] = inline or _draft_ligands(plan.get("draft_id"), plan_id)
@@ -679,8 +758,12 @@ def _draft_ligands(draft_id: Optional[str], plan_id: Optional[str] = None) -> Li
             for l in ((doc.get("molecules") or {}).get("ligands") or []) if l.get("name")]
 
 
-def _diff_doc(changed: List[str]) -> Dict[str, Any]:
-    return {"changes": [{"path": c, "label": c, "before": None, "after": None, "text": f"{c} changed since the plan was computed"}
+def _diff_doc(changed: List[str], diff: Any = None) -> Dict[str, Any]:
+    """The `PlanDiff` of a refused start. `diff` (the gate's own, when it made one) lends what each change was before and is now; the control flags also
+    name the molecules (N023), which a bare label cannot."""
+    seen = {change.label: change for change in (getattr(diff, "changes", None) or [])}
+    return {"changes": [{"path": c, "label": c, "before": seen[c].before if c in seen else None, "after": seen[c].after if c in seen else None,
+                         "text": seen[c].text if c == "control flags" and c in seen else f"{c} changed since the plan was computed"}
                         for c in changed], "comparable": False}
 
 
@@ -717,7 +800,7 @@ def _plan_door(body: RunIn) -> Dict[str, Any]:
         if code == "DECISIONS_OPEN":
             current = {"decisions": [d for d in decisions if d.get("id") in set(verdict.open_decisions)] or decisions}
         elif code == "PLAN_STALE":
-            current = {"plan": plan, "diff": _diff_doc(list(verdict.changed))}
+            current = {"plan": plan, "diff": _diff_doc(list(verdict.changed), verdict.diff)}
         raise _refused(code, verdict.title or verdict.message or "The plan cannot start.",
                        verdict.cause or (", ".join(verdict.blockers) or None), current=current, plan_id=plan_id)
     flex = plan.get("flexibility") or {}
@@ -768,7 +851,7 @@ def _through_gate(body: RunIn) -> Dict[str, Any]:
             from .. import targets
             tdoc = targets.load(body.target_id)
             tch = tdoc.get("choices") or {}
-            config["keep_waters"] = tch.get("waters") in ("keep", "selected")
+            config["keep_waters"] = water_kept(tch.get("waters"))
             kept_chains = set(tch.get("chains") or [])
             kept_his_ids = {hs["id"] for hs in (tdoc.get("analysis") or {}).get("histidines", [])
                             if not (hs.get("chain") and kept_chains and hs["chain"] not in kept_chains)}
@@ -815,11 +898,22 @@ def _plain_sentence(config: Dict[str, Any], past: bool, n: Optional[int] = None)
     count = n if n is not None else (len(config.get("ligands") or []) or None)
     molecules = f"{count:,} molecules" if count is not None else "the molecule set"
     receptor = Path(config.get("receptor") or "").name or "the protein"
+    kinds = [getattr(REGISTRY.get(e.get("engine_id")), "capabilities", frozenset()) for e in config.get("engines", [])]
+    if kinds and all("cell_response" in caps for caps in kinds):          # nothing docks and the protein is not used (CellGemma)
+        verb = "Predicted how cells responded to" if past else "Predicting how cells respond to"
+        return f"{verb} {molecules} with {', '.join(engines)}."
     verb = "Docked" if past else "Docking"
     return f"{verb} {molecules} into {receptor} with {', '.join(engines) or 'no engine'}."
 
 
 # ---- launching -----------------------------------------------------------------------------------
+def _refuse_while_stopping(subject_id: str) -> None:
+    """A server that was asked to stop is ending its screens and engines: nothing new may start behind that (F289)."""
+    if closing():
+        raise LigandryError(503, "E_SHUTTING_DOWN", "Ligandry is stopping.", cause="The server was asked to stop and is ending its screens.",
+                            effect="Nothing started. Start Ligandry again, then continue.", subject=Subject(kind="run", id=subject_id))
+
+
 class _Fanout:
     """Routes campaign events: log lines to the persisted log (batched into `log.batch`), everything else to the ring
     and the journal."""
@@ -827,62 +921,65 @@ class _Fanout:
     def __init__(self, run_id: str, buffer, log: LogStore, journal=None):
         self.run_id, self.buffer, self.log, self.journal = run_id, buffer, log, journal
         self._pending: List[Dict[str, Any]] = []
-        self._first_offset: Optional[int] = None
         self._last_flush = time.monotonic()
         self._lock = threading.Lock()
+        self._emit_lock = threading.Lock()               # stamping an event and journaling it are one step: file order is sequence order
         self._count = 0
 
     def flush(self) -> None:
         with self._lock:
             if not self._pending:
                 return
-            lines, offset = self._pending, self._first_offset
-            self._pending, self._first_offset = [], None
+            lines = self._pending
+            self._pending = []
             self._last_flush = time.monotonic()
-        by_key: Dict[tuple, List[str]] = {}
+        by_key: Dict[tuple, List[Dict[str, Any]]] = {}
         for rec in lines:
-            by_key.setdefault((rec["engine"], rec["ligand"], rec["stream"]), []).append(rec["line"])
-        for (engine, ligand, stream), texts in by_key.items():
+            by_key.setdefault((rec["engine"], rec["ligand"], rec["stream"]), []).append(rec)
+        for (engine, ligand, stream), recs in by_key.items():
+            # `offset` is where this group's first line sits in the persisted log (not the first line of the whole flush)
             self.buffer.append({"type": "log.batch", "run_id": self.run_id, "engine": engine, "ligand": ligand,
-                                "stream": stream, "offset": offset, "lines": texts})
+                                "stream": stream, "offset": min(r["offset"] for r in recs), "lines": [r["line"] for r in recs]})
 
     def __call__(self, event: Dict[str, Any]) -> None:
         if event.get("type") == "log":
             stream = event.get("stream") or ("prep" if event.get("engine") == "prep" else "stdout")
             offset = self.log.append(event.get("engine", ""), event.get("ligand") or None, event.get("line", ""), stream=stream)
             with self._lock:
-                if self._first_offset is None:
-                    self._first_offset = offset
                 self._pending.append({"engine": event.get("engine", ""), "ligand": event.get("ligand") or None,
-                                      "stream": stream, "line": event.get("line", "")})
+                                      "stream": stream, "line": event.get("line", ""), "offset": offset})
                 due = len(self._pending) >= LOG_BATCH_LINES or time.monotonic() - self._last_flush >= LOG_BATCH_SECONDS
             if due:
                 self.flush()
             return
         self.flush()
-        stamped = self.buffer.append_stamped(event)
-        if self.journal is not None:
-            try:
-                self.journal.append(stamped)
-            except OSError:
-                pass                                                 # the ring still has it; the snapshot stays the truth
-        self._count += 1
-        if event.get("type") in ("run.finished", "engine.finished", "run.pausing", "run.paused", "run.resumed", "run.stopping") or self._count % 25 == 0:
+        with self._emit_lock:
+            stamped = self.buffer.append_stamped(event)
+            if self.journal is not None:
+                try:
+                    self.journal.append(stamped)
+                except OSError:
+                    pass                                             # the ring still has it; the snapshot stays the truth
+            self._count += 1
+            count = self._count
+        if event.get("type") in ("run.finished", "engine.finished", "run.pausing", "run.paused", "run.resumed", "run.stopping") or count % 25 == 0:
             store().update_meta(self.run_id, last_event_seq=stamped["seq"], epoch=self.buffer.epoch)
 
 
 def _engine_runs(config: Dict[str, Any]) -> List[EngineRun]:
     out = []
     for e in config["engines"]:
+        bands = {int(k): dict(v) for k, v in (e.get("bucket_params") or {}).items()}      # a configuration stored before the Plan's bands ran has none
+        grouping = {"buckets": tuple(int(b) for b in e["bucket_bounds"])} if bands and e.get("bucket_bounds") else {}
         out.append(EngineRun(e["engine_id"], dict(e.get("params") or {}), e.get("workers") or 1, e.get("batch_size"), None,
                              e.get("timeout"), seconds_per_ligand=e.get("seconds_per_ligand"), skip=dict(e.get("skip") or {}),
-                             seeds=[int(s) for s in (e.get("seeds") or [])]))
+                             seeds=[int(s) for s in (e.get("seeds") or [])], remainder_policy=e.get("remainder_policy"),
+                             bucket_params=bands, **grouping))
     return out
 
 
-def _launch_ligands(config: Dict[str, Any]) -> List[Ligand]:
-    body = RunIn(**{k: v for k, v in config.items() if k in RunIn.model_fields})
-    ligands = _ligands_of(body)
+def _launch_ligands(config: Dict[str, Any], run_id: Optional[str] = None) -> List[Ligand]:
+    ligands = _ligands_of(_stored_body(config, run_id))
     planned = config.get("planned_ligand_names")
     if planned is None:
         return ligands
@@ -893,19 +990,98 @@ def _launch_ligands(config: Dict[str, Any]) -> List[Ligand]:
     return [by_name[name] for name in planned]
 
 
+PROTEIN_FILES = ("receptor", "prepared_receptor_path", "cleaned_receptor_path")       # what a configuration names of the protein
+REFERENCE_PARAMS = ("autobox_ligand", "flexdist_ligand")                              # files of the target's folder an engine's parameters can name
+
+
+def _keep_the_receptor(run_id: str, config: Dict[str, Any]) -> Dict[str, Any]:
+    """Copy the protein files a screen reads into its own folder (`<run>/receptor/`) and point `config` at the copies (N121).
+
+    The configuration names the target's files (the cleaned structure, the prepared PDBQT, a reference molecule of GNINA's box): preparing the target
+    again after a change of its choices replaces them, deleting the target removes them, and the finished screen then read another protein or none. The
+    copies keep the file names; a file named twice is copied once and two different files of one name both stay. A file that is not there is left as it
+    is (the launch says what is missing). `target_id` stays: it names where the protein came from. `receptor_kept` says the screen has its own."""
+    folder = run_dir(run_id) / "receptor"
+    copies: Dict[str, str] = {}                                          # source file -> its copy
+    taken: Dict[str, str] = {}                                           # copy -> the source it holds, so two sources of one name keep both
+
+    def keep(raw: Any, under: Path) -> Optional[str]:
+        source = Path(str(raw)) if raw else None
+        if source is None or not source.is_file():
+            return None
+        if str(source) in copies:
+            return copies[str(source)]
+        copy, n = under / source.name, 1
+        while str(copy) in taken and taken[str(copy)] != str(source):
+            n += 1
+            copy = under / f"{source.stem}.{n}{source.suffix}"
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        partial = copy.with_name(copy.name + ".part")
+        shutil.copyfile(source, partial)
+        os.replace(partial, copy)
+        taken[str(copy)] = str(source)
+        copies[str(source)] = str(copy)
+        return str(copy)
+
+    for key in PROTEIN_FILES:
+        kept = keep(config.get(key), folder)
+        if kept:
+            config[key] = kept
+            if key == "receptor":
+                config["receptor_kept"] = True
+    for engine in config.get("engines") or []:
+        params = engine.get("params") if isinstance(engine, dict) else None
+        for key in REFERENCE_PARAMS:
+            kept = keep(params.get(key), folder / "reference") if isinstance(params, dict) else None
+            if kept:
+                params[key] = kept
+    return config
+
+
+def _start_with_its_own_protein(run_id: str, config: Dict[str, Any]) -> None:
+    """At the first launch of a screen: copy its protein (`_keep_the_receptor`), store the configuration that points at the copies and write
+    `receptor_cleaned`, the cleaned structure the run document and the results read the protein's atoms and cofactors from."""
+    _keep_the_receptor(run_id, config)
+    if not config.get("receptor_kept"):
+        return
+    store().set_config(run_id, config)
+    cleaned = config.get("cleaned_receptor_path") or (config["receptor"] if Path(config["receptor"]).suffix.lower() != ".pdbqt" else None)
+    if cleaned:
+        store().update_meta(run_id, receptor_cleaned=cleaned)
+
+
+def _claim(run_id: str) -> None:
+    """Make room for a launch of `run_id`, under LAUNCH_LOCK. A screen whose campaign is still running is refused. A
+    campaign that wrote its terminal status is only cleaning up its thread (its last events, the flush): the relaunch waits
+    for that thread to end, so its events and the unregistering are done before the new epoch starts, and is refused if the
+    thread outlives the wait."""
+    old = active().get(run_id)
+    if old is None:
+        return
+    current = store().get_run(run_id, with_names=False) or {}
+    if current.get("status") not in TERMINAL:
+        raise LigandryError(409, "RUN_ACTIVE", "This screen is already running.", effect="Nothing was changed.",
+                            subject=Subject(kind="run", id=run_id))
+    thread = getattr(old, "thread", None)
+    if thread is not None and thread is not threading.current_thread():
+        thread.join(FINISHING_JOIN_S)
+        if thread.is_alive():
+            raise LigandryError(409, "RUN_ACTIVE", "This screen is still finishing.", cause="Its last events are being written.",
+                                effect="Nothing was changed.", subject=Subject(kind="run", id=run_id))
+    release(run_id, old)
+
+
 def _launch(run_id: str, config: Dict[str, Any], audits: Optional[Dict[str, Any]] = None, epoch_reason: str = "start",
-            plan: Optional[Dict[str, Any]] = None, ligands: Optional[List[Ligand]] = None) -> None:
-    """Start the campaign thread. Atomic: a second launch of the same run is refused under the lock (11.2 restart)."""
+            plan: Optional[Dict[str, Any]] = None, ligands: Optional[List[Ligand]] = None,
+            before_start: Optional[Callable[[], None]] = None) -> None:
+    """Start the campaign thread. Atomic: a second launch of the same run is refused under the lock (11.2 restart).
+    `before_start` runs once every check has passed and nothing else can refuse the launch (a retry forgets its failures
+    there, so a refused retry erases nothing)."""
     with LAUNCH_LOCK:
-        if run_id in active():
-            current = store().get_run(run_id) or {}
-            if current.get("status") in TERMINAL:                   # the campaign wrote its terminal status; its thread is only cleaning up
-                active().pop(run_id, None)
-            else:
-                raise LigandryError(409, "RUN_ACTIVE", "This screen is already running.", effect="Nothing was changed.",
-                                    subject=Subject(kind="run", id=run_id))
+        _refuse_while_stopping(run_id)
+        _claim(run_id)
         if ligands is None:
-            ligands = _launch_ligands(config)
+            ligands = _launch_ligands(config, run_id)
         receptor = Path(config["receptor"])
         if not receptor.is_file():
             raise LigandryError(409 if epoch_reason != "start" else 422, "PLAN_STALE" if epoch_reason != "start" else "E_RECEPTOR_NOT_FOUND",
@@ -913,6 +1089,11 @@ def _launch(run_id: str, config: Dict[str, Any], audits: Optional[Dict[str, Any]
                                 effect="The screen cannot restart.", subject=Subject(kind="run", id=run_id),
                                 fixes=[{"id": "duplicate", "label": "Duplicate with a new protein file", "kind": "navigate",
                                         "to": f"/screens/{run_id}/record"}])
+        if epoch_reason == "start":                                      # a screen that starts keeps its protein; one that starts again reads what it has
+            _start_with_its_own_protein(run_id, config)
+            receptor = Path(config["receptor"])
+        if before_start is not None:
+            before_start()
         epoch = int(time.time() * 1000)
         buffer = new_events(run_id, epoch)
         store().set_epoch(run_id, epoch)
@@ -924,13 +1105,16 @@ def _launch(run_id: str, config: Dict[str, Any], audits: Optional[Dict[str, Any]
                         flexibility=config.get("flexibility"), overrides=config.get("overrides"), reads_file=config.get("reads_file"),
                         ligand_dir=ligand_dir, controls=config.get("controls"),
                         controls_first=bool(config.get("controls_first", False)),
-                        control_roles=config.get("control_roles"),
+                        control_roles=config.get("control_roles"), audited_by_plan=config.get("audited_by_plan"),
                         epoch_reason=epoch_reason, plan=plan)
         camp.ph, camp.grid_spacing = config.get("ph", 7.4), config.get("grid_spacing", 0.375)
         camp.keep_waters = bool(config.get("keep_waters", False))
         camp.histidines = dict(config.get("histidines") or {})
-        camp.conformer_seed = int(config.get("conformer_seed") or ((plan or {}).get("molecules") or {}).get("shape_seed") or 42)
-        active()[run_id] = camp
+        camp.retype = {str(name): [int(s) for s in serials] for name, serials in (config.get("retype") or {}).items()}
+        camp.retype_rule = config.get("retype_rule") or None
+        from ..plan.planner import conformer_seed_of
+        camp.conformer_seed = conformer_seed_of(config.get("conformer_seed"), ((plan or {}).get("molecules") or {}).get("shape_seed"))
+        register(run_id, camp)
 
         def work() -> None:
             try:
@@ -939,9 +1123,10 @@ def _launch(run_id: str, config: Dict[str, Any], audits: Optional[Dict[str, Any]
                 pass
             finally:
                 fanout.flush()
-                active().pop(run_id, None)
+                release(run_id, camp)                                    # only if no relaunch has taken the registration since
 
-        threading.Thread(target=work, daemon=True, name=f"run-{run_id}").start()
+        camp.thread = threading.Thread(target=work, daemon=True, name=f"run-{run_id}")
+        camp.thread.start()
 
 
 def _capabilities(config: Dict[str, Any]) -> Dict[str, bool]:
@@ -954,7 +1139,10 @@ def _capabilities(config: Dict[str, Any]) -> Dict[str, bool]:
 
 # ---- the run document ------------------------------------------------------------------------------
 def _lane(engine_id: str, doc: Dict[str, Any], expected: int, tally: Dict[str, int],
-          meta_score: Optional[Dict[str, Any]] = None, receptor_text: Optional[str] = None) -> Dict[str, Any]:
+          meta_score: Optional[Dict[str, Any]] = None, receptor_text: Optional[str] = None, expected_has_skips: bool = False) -> Dict[str, Any]:
+    """One engine of the run document. `expected` is what the engine is to dock: the molecules of the screen less the ones skipped for it, which is what
+    the run stores (`meta.expected`); a document that stored none falls back to the molecules of the whole set (`expected_has_skips`), and only then do
+    the skipped rows come off it to say what is still to go."""
     progress = doc.get("progress") or {}
     done = int(doc.get("done", tally.get("done", 0)) or 0)
     failed = int(doc.get("failed", tally.get("failed", 0)) or 0)
@@ -976,7 +1164,7 @@ def _lane(engine_id: str, doc: Dict[str, Any], expected: int, tally: Dict[str, i
         receptor_text=receptor_text,
     )
     return {"id": engine_id, "status": status, "state": status, "expected": int(expected or 0), "done": done, "failed": failed,
-            "skipped": skipped, "pending": max(0, int(expected or 0) - done - failed - skipped), "batches": batches,
+            "skipped": skipped, "pending": max(0, int(expected or 0) - done - failed - (skipped if expected_has_skips else 0)), "batches": batches,
             "rate_per_s": progress.get("rate_per_s", progress.get("rate")), "eta_s": progress.get("eta_s"),
             "eta_evidence": progress.get("eta_evidence"), "source": source if progress else "plan",
             "message": doc.get("message"), "seeds": [int(s) for s in (doc.get("seeds") or []) if isinstance(s, (int, float))],
@@ -985,8 +1173,8 @@ def _lane(engine_id: str, doc: Dict[str, Any], expected: int, tally: Dict[str, i
             **rec_prov}
 
 
-def _flex_facts(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
-    frees = sorted(int(f) for f in (((r.get("flex") or {}).get("free_bonds")) for r in rows) if isinstance(f, (int, float)))
+def _flex_facts(frees: List[int]) -> Dict[str, Any]:
+    """The free-bond line of the banner from the sorted written free-bond counts of the rows (`RunStore.free_bonds`)."""
     if not frees:
         return {"text": "no flexibility facts yet", "median": None, "max": None, "rigid": 0}
     median = frees[len(frees) // 2]
@@ -1003,11 +1191,12 @@ def run_document(run: Dict[str, Any]) -> Dict[str, Any]:
     rid = run["id"]
     st = store()
     counts = st.counts(rid)
-    rows = st.results(rid)
     by_engine = st.counts_by_engine(rid)
     config = run.get("config") or {}
     is_active = rid in active() and run["status"] not in TERMINAL + ("interrupted",)   # terminal status wins the race
-    invalid = sum(1 for r in rows if (r.get("flex") or {}).get("valid") is False)
+    # What the document needs from the result rows is asked of the database (counts, a few columns), never by decoding every
+    # row: at 20,000 results the snapshot cost 323 ms and the live page asks for it again with every event.
+    invalid = st.invalid_count(rid)
     buffer = events_for(rid)
     journal = journal_for(rid)
     last_seq = buffer.last_seq if buffer is not None else int(meta.get("last_event_seq", -1))
@@ -1029,24 +1218,21 @@ def run_document(run: Dict[str, Any]) -> Dict[str, Any]:
             rec_text = None
     lanes = []
     for eid in engine_ids:
-        latest_done = next((r for r in rows if r.get("engine") == eid and r.get("status") == "done"), None)
+        latest_done = st.first_done(rid, eid)
         smeta = score_metadata(eid, run, latest_done) or None
         if smeta:
             smeta = {"label": smeta.get("label"), "unit": smeta.get("unit"), "direction": smeta.get("direction")}
         lanes.append(_lane(eid, (meta.get("engines") or {}).get(eid) or {}, expected_per.get(eid, 0), by_engine.get(eid, {}),
-                           meta_score=smeta, receptor_text=rec_text))
+                           meta_score=smeta, receptor_text=rec_text, expected_has_skips=eid not in (meta.get("expected") or {})))
     funnel = {k: int((meta.get("funnel") or {}).get(k, 0) or 0) for k in FUNNEL_KEYS}
     if not meta.get("funnel"):
         funnel["input"] = total
     record = run.get("record") if isinstance(run.get("record"), dict) else {}
     plan = record.get("plan") if isinstance(record.get("plan"), dict) and record.get("plan", {}).get("plan_id") else None
     seeds = meta.get("seeds") or {}
-    effective: Dict[str, List[int]] = {}
-    for r in rows:
-        for s in ((r.get("meta") or {}).get("seeds") or []):
-            if isinstance(s, int) and s not in effective.setdefault(r["engine"], []):
-                effective[r["engine"]].append(s)
-    flex_facts = _flex_facts(rows)
+    effective = st.effective_seeds(rid)
+    flex_facts = _flex_facts(st.free_bonds(rid))
+    has_rows = sum(counts.values()) > 0
     seed_values = [v.get("value") for v in seeds.values() if isinstance(v, dict) and v.get("value") is not None]
     rigid_stamp = (config.get("flexibility") or {}).get("mode") == "rigid" or any(
         v == "dock_as_supplied" for v in (config.get("decisions") or {}).get("rigid_body_found", {}).values())
@@ -1061,11 +1247,12 @@ def run_document(run: Dict[str, Any]) -> Dict[str, Any]:
         sentence = [{"text": sentence_plain, "status": None, "ref": None}]
         flexibility = ({"mode": (config.get("flexibility") or {}).get("mode", "flexible"), "ack": (config.get("flexibility") or {}).get("ack"),
                         "headline_plain": flex_facts["text"], "options_hash": sha256_of(config.get("flexibility") or {})}
-                       if config.get("flexibility") or rows else None)
+                       if config.get("flexibility") or has_rows else None)
     skipped_n = counts.get("skipped", 0)
     protein_modes = {getattr(REGISTRY.get(eid), "protein_treatment", "rigid") for eid in engine_ids}
     protein = ("Protein predicted with the ligand" if protein_modes == {"predicted"}
                else "Protein can move" if protein_modes == {"moves"}
+               else "Protein not used" if protein_modes == {"not_used"}
                else "Protein treatment varies by engine" if protein_modes & {"predicted", "moves"}
                else "Protein held rigid")
     banner = {"protein": protein, "molecules": flex_facts["text"],
@@ -1087,6 +1274,14 @@ def run_document(run: Dict[str, Any]) -> Dict[str, Any]:
     reconciled = meta.get("reconciled")
     if isinstance(reconciled, dict) and isinstance(reconciled.get("at"), (int, float)):
         reconciled = {**reconciled, "at": _iso(reconciled["at"])}
+    # How long the screen has worked, measured by the server with a monotonic clock (a running campaign says it live): the
+    # page shows this number and no longer subtracts a server timestamp from the browser's clock.
+    live = campaign(rid) if is_active else None
+    worked = live.active_seconds() if live is not None else worked_seconds(run)
+    elapsed_s = round(worked, 1) if worked is not None else None
+    # The Problems page lists every pair that did not produce a valid score, the ones a stopped or crashed screen never
+    # reached included: the count says the same.
+    never_reached = sum(1 for _ in _unreached(run, lambda eid: st.ligands_with_results(rid, eid)))
     base = f"/api/runs/{rid}"
     return {"id": rid, "name": run["name"], "status": run["status"], "stage": run.get("stage"), "current_engine": meta.get("current_engine"),
             "paused": bool(run.get("paused")), "pausing": meta.get("pausing") if is_active else None,
@@ -1094,14 +1289,15 @@ def run_document(run: Dict[str, Any]) -> Dict[str, Any]:
             "resumable": run["status"] in RESUMABLE and not is_active, "active": is_active,
             "created": run.get("created"), "finished": run.get("finished"), "created_at": _iso(run.get("created")),
             "started_at": _iso(run.get("started") or meta.get("started")), "finished_at": _iso(run.get("finished")),
+            "elapsed_s": elapsed_s,
             "updated_at": _iso(run.get("updated")), "plan_id": run.get("plan_id"), "plan_hash": run.get("plan_hash") or record.get("plan_hash"),
             "record_hash": run.get("record_hash"), "script_unavailable_reason": script_unavailable_reason(run),
             "draft_id": run.get("draft_id"), "is_example": bool(run.get("is_example")),
             "is_trust_check": bool(run.get("is_trust_check")), "controls_first": meta.get("controls_first"),
             "replicate_group": run.get("replicate_group"),
             "starred": bool(run.get("starred")), "tags": run.get("tags") or [], "notes": run.get("notes"),
-            "config": redact({k: v for k, v in config.items() if k not in ("overrides", "ligand_dir")}), "counts": counts,
-            "problems": counts.get("failed", 0) + counts.get("skipped", 0) + invalid, "total": total or None,
+            "config": redact({k: v for k, v in config.items() if k not in PRIVATE_CONFIG_KEYS}), "counts": counts,
+            "problems": counts.get("failed", 0) + counts.get("skipped", 0) + invalid + never_reached, "total": total or None,
             "expected": {"ligands": total, "pairs": sum(expected_per.values()), "per_engine": expected_per},
             "engines": lanes, "engines_by_id": {lane["id"]: lane for lane in lanes}, "funnel": funnel,
             "sentence": sentence, "sentence_plain": sentence_plain, "banner": banner, "flexibility": flexibility,
@@ -1132,6 +1328,7 @@ def start_run(body: RunIn) -> RunCreated:
     """Start a screen from a plan (`{plan_id}`), or from the legacy body; both pass the audit and Decision gate.
     409 `PLAN_STALE`, `DECISIONS_OPEN`, `RIGID_ACK_REQUIRED` or `ENGINE_UNHEALTHY` when the gate refuses (the fresh
     plan and diff, or the open decisions, ride along under `current`)."""
+    _refuse_while_stopping(body.plan_id or "")                     # before any screen exists: a refused start leaves no row behind
     passed = _through_gate(body)
     config = passed["config"]
     plan = passed["plan"]
@@ -1139,20 +1336,53 @@ def start_run(body: RunIn) -> RunCreated:
     config["name"] = name
     ligands = _launch_ligands(config)
     with LAUNCH_LOCK:
+        _refuse_a_plan_that_is_running(config.get("plan_id"))
         run_id = store().create_run(name, config, plan_id=config.get("plan_id"),
                                     plan_hash=(plan or {}).get("plan_hash") or config.get("plan_hash"), tags=body.tags,
                                     draft_id=(plan or {}).get("draft_id"), is_example=bool((plan or {}).get("is_example")),
                                     meta={"gate": passed["gate"], "decisions": {k: {"answers": v, "at": _iso(time.time())}
-                                                                                 for k, v in body.decisions.items()}})
+                                                                                 for k, v in body.decisions.items()},
+                                          "target_name": _target_name(config, plan)})
         if body.notes:
             store().patch_run(run_id, notes=body.notes)
-        record = _seal(plan, run_id, {**config, "decisions": body.decisions, "gate": passed["gate"]})
+        record = _record_controls(_seal(plan, run_id, {**config, "decisions": body.decisions, "gate": passed["gate"]}), config)
         store().set_record(run_id, record, plan_id=config.get("plan_id"), plan_hash=record.get("plan_hash"))
         if plan is not None:
             _mark_draft_started(plan.get("draft_id"), run_id)
         _launch(run_id, config, passed["audits"], plan=plan, ligands=ligands)
     return RunCreated(id=run_id, status="running", plan_id=config.get("plan_id"), gate=passed["gate"],
                       record_url=f"/api/runs/{run_id}/record", events_url=f"/api/runs/{run_id}/events?v=2")
+
+
+def _refuse_a_plan_that_is_running(plan_id: Optional[str]) -> None:
+    """Under LAUNCH_LOCK: a plan that already has a screen in progress does not start a second one on the same engines and
+    GPU (a double click, a second tab, a retry after a timeout). A plan whose screen ended starts again as it always did, and
+    another plan is never affected."""
+    if not plan_id:
+        return
+    for run_id in store().run_ids_for_plan(plan_id):
+        if run_id in active():
+            name = (store().get_run(run_id, with_names=False) or {}).get("name") or run_id
+            raise LigandryError(409, "PLAN_STARTED", "This plan is already running as a screen.",
+                                cause=f"The screen '{name}' was started from it and has not ended.",
+                                effect="Nothing started: no second screen was made.", subject=Subject(kind="run", id=run_id),
+                                fixes=[Fix(id="open", label="Open the running screen", kind="navigate", to=f"/screens/{run_id}")],
+                                current={"run_id": run_id, "plan_id": plan_id})
+
+
+def _target_name(config: Dict[str, Any], plan: Optional[Dict[str, Any]]) -> Optional[str]:
+    """What the screen's protein was called when the screen started: the plan's input, else the target's own name. Stored in
+    the run, so a later rename of the target does not rewrite what the screen used."""
+    named = (((plan or {}).get("inputs") or {}).get("receptor") or {}).get("name")
+    if named:
+        return str(named)
+    if config.get("target_id"):
+        try:
+            from .. import targets
+            return targets.load(config["target_id"]).get("name")
+        except Exception:                                           # noqa: BLE001  the target may be gone, or the package absent
+            return None
+    return None
 
 
 def _mark_draft_started(draft_id: Optional[str], run_id: str) -> None:
@@ -1166,17 +1396,31 @@ def _mark_draft_started(draft_id: Optional[str], run_id: str) -> None:
         pass
 
 
-def _run_row(r: Dict[str, Any]) -> Dict[str, Any]:
+def _target_title(target_id: str, cache: Dict[str, Optional[str]]) -> Optional[str]:
+    """The target's own name, read once per list: the receptor file of a screen is `original.pdbqt` or `cleaned.pdb`."""
+    if target_id not in cache:
+        try:
+            from .. import targets
+            cache[target_id] = targets.load(target_id).get("name")
+        except Exception:                                           # noqa: BLE001  the target is gone, or the package absent
+            cache[target_id] = None
+    return cache[target_id]
+
+
+def _run_row(r: Dict[str, Any], target_names: Optional[Dict[str, Optional[str]]] = None) -> Dict[str, Any]:
     meta = r.get("meta") or {}
     config = r.get("config") or {}
-    started = r.get("started") or meta.get("started") or r.get("created")
     finished = r.get("finished")
-    duration = round(finished - started, 1) if started and finished and finished >= started else None
+    # How long it worked (a monotonic clock, pauses and the days between sessions left out), for a screen that is not running
+    duration = worked_seconds(r) if r["status"] in TERMINAL + ("interrupted",) else None
     target = None
+    receptor_name = Path(config.get("receptor") or "").name
     if config.get("target_id"):
-        target = {"id": config["target_id"], "name": Path(config.get("receptor") or "").name or config["target_id"]}
+        name = (meta.get("target_name") or _target_title(config["target_id"], target_names if target_names is not None else {})
+                or receptor_name or config["target_id"])
+        target = {"id": config["target_id"], "name": name}
     elif config.get("receptor"):
-        target = {"id": None, "name": Path(config["receptor"]).name}
+        target = {"id": None, "name": receptor_name}
     counts = store().counts(r["id"])
     return {"id": r["id"], "name": r["name"], "status": r["status"], "stage": r.get("stage"), "paused": bool(r.get("paused")),
             "created": r.get("created"), "finished": finished, "created_at": _iso(r.get("created")), "finished_at": _iso(finished),
@@ -1203,7 +1447,8 @@ def list_runs(status: Optional[str] = None, tag: Optional[str] = None, q: Option
         raise LigandryError(422, "E_VALIDATION", f"Cannot sort screens by '{field}'.", cause="Use created, finished, name or status.")
     blank: Any = "" if field in ("name", "status") else 0.0
     rows.sort(key=lambda r: (r.get(field) is None, r.get(field) if r.get(field) is not None else blank), reverse=reverse)
-    out = [_run_row(r) for r in rows]
+    target_names: Dict[str, Optional[str]] = {}
+    out = [_run_row(r, target_names) for r in rows]
     if not paged:
         return out
     view = f"sort={key};status={status or ''};tag={tag or ''};starred={starred or ''};q={q or ''}"
@@ -1386,20 +1631,32 @@ def _ledger_rows(run: Dict[str, Any]) -> List[Dict[str, Any]]:
                                                              "SUPPLIED_FILE_UNAUDITED", "PREP_FAILED")), None),
                      "flags": flags, "retryable": status in ("failed", "invalid") and (not code or code in TRANSIENT_CODES or invalid),
                      "decision_id": "rigid_body_found" if code == "ADG-REFUSED" else None, "action": action})
-    if run["status"] in TERMINAL + ("interrupted",):                 # pairs the screen never reached are rows too (6.2)
-        names = list((meta.get("names") or {}).values())
-        for e in (run.get("config") or {}).get("engines", []):
-            eid = e.get("engine_id") if isinstance(e, dict) else None
-            if not eid:
-                continue
-            skipped = set((e.get("skip") or {}) if isinstance(e, dict) else {})
-            for name in names:
-                if name in seen.get(eid, set()) or name in skipped:
-                    continue
-                rows.append({"ligand": name, "engine": eid, "status": "not_attempted", "scope": "engine", "code": "NOT_ATTEMPTED",
-                             "message": "not attempted: the screen ended before this molecule reached the engine", "raw": None,
-                             "flag": None, "flags": [], "retryable": True, "decision_id": None, "action": "retry"})
+    for name, eid in _unreached(run, lambda engine: seen.get(engine, set())):    # pairs the screen never reached are rows too (6.2)
+        rows.append({"ligand": name, "engine": eid, "status": "not_attempted", "scope": "engine", "code": "NOT_ATTEMPTED",
+                     "message": "not attempted: the screen ended before this molecule reached the engine", "raw": None,
+                     "flag": None, "flags": [], "retryable": True, "decision_id": None, "action": "retry"})
     return rows
+
+
+def _unreached(run: Dict[str, Any], seen_for: Callable[[str], set]) -> Any:
+    """(molecule, engine) pairs a screen that ended (done, failed, stopped or interrupted) never reached: no result row and
+    not skipped by choice. `seen_for(engine)` is the set of molecules that have a row for it. The Problems page lists these
+    pairs and the run document counts them, so both read them here."""
+    if run["status"] not in TERMINAL + ("interrupted",):
+        return
+    names = list(((run.get("meta") or {}).get("names") or {}).values())
+    if not names:
+        return
+    for e in (run.get("config") or {}).get("engines", []):
+        eid = e.get("engine_id") if isinstance(e, dict) else None
+        if not eid:
+            continue
+        skipped = set((e.get("skip") or {}) if isinstance(e, dict) else {})
+        seen = seen_for(eid)
+        for name in names:
+            if name in seen or name in skipped:
+                continue
+            yield name, eid
 
 
 def _by_engine_funnel(run: Dict[str, Any], rows: List[Dict[str, Any]]) -> Dict[str, Dict[str, int]]:
@@ -1412,7 +1669,8 @@ def _by_engine_funnel(run: Dict[str, Any], rows: List[Dict[str, Any]]) -> Dict[s
     for eid in engine_ids + [e for e in tallies if e not in engine_ids]:
         tally = tallies.get(eid, {"done": 0, "failed": 0, "skipped": 0})
         expected = int((meta.get("expected") or {}).get(eid, total) or 0)
-        attempted = tally.get("done", 0) + tally.get("failed", 0) + tally.get("skipped", 0)
+        # what the run stored as expected is what the engine is to dock, the skipped molecules already left out (`_lane`): they are no attempt to count against it
+        attempted = tally.get("done", 0) + tally.get("failed", 0) + (tally.get("skipped", 0) if eid not in (meta.get("expected") or {}) else 0)
         out[eid] = {"input": total, "prepared": int(funnel.get("prepared", 0) or 0), "prep_failed": int(funnel.get("prep_failed", 0) or 0),
                     "docked": tally.get("done", 0), "failed": tally.get("failed", 0), "skipped": tally.get("skipped", 0),
                     "not_attempted": max(0, expected - attempted)}
@@ -1477,16 +1735,23 @@ def retry(run_id: str, body: RetryIn) -> RetryOut:
     elif isinstance(items, list):
         listed = {(i.get("ligand"), i.get("engine")) for i in items if isinstance(i, dict)}
     pairs = []
-    for r in _ledger_rows(run):
+    ledger_rows = _ledger_rows(run)
+    for r in ledger_rows:
         wanted = ((r["ligand"], r["engine"]) in listed or (group_code and r["code"] == group_code)
                   or (all_retryable and r["retryable"]) or (body.codes and r.get("code") in body.codes))
         if wanted and r["status"] != "not_attempted":
             pairs.append((r["ligand"], r["engine"]))
-    n = store().delete_results(run_id, pairs)
-    wants_restart = n > 0 or (all_retryable and any(r["status"] == "not_attempted" for r in _ledger_rows(run)))
+    wants_restart = bool(pairs) or (all_retryable and any(r["status"] == "not_attempted" for r in ledger_rows))
+    n = 0
     if wants_restart:
-        store().update_meta(run_id, retry={"at": _iso(time.time()), "pairs": n, "re_prepare": body.re_prepare})
-        _launch(run_id, run["config"], None, epoch_reason="retry")
+        def forget_the_failures() -> None:
+            # Only once the launch is accepted: a retry that is refused (the protein file is gone, the screen started
+            # meanwhile) must leave the failures, and their diagnosis, where they were.
+            nonlocal n
+            n = store().delete_results(run_id, pairs)
+            store().update_meta(run_id, retry={"at": _iso(time.time()), "pairs": n, "re_prepare": body.re_prepare})
+
+        _launch(run_id, run["config"], None, epoch_reason="retry", before_start=forget_the_failures)
     return RetryOut(id=run_id, retrying=n, retried=n, launched=wants_restart,
                     message=f"{n} molecule-engine pair(s) will be redone." if n else ("Continuing the molecules that were never attempted." if wants_restart else "Nothing to retry."))
 
@@ -1702,7 +1967,7 @@ def _save_set(run: Dict[str, Any], names: List[str], name: str) -> str:
     from ..library import Library
     from .libraries import _new_dir, save_library
     config = run.get("config") or {}
-    ligands = _ligands_of(RunIn(**{k: v for k, v in config.items() if k in RunIn.model_fields}))
+    ligands = _ligands_of(_stored_body(config, run["id"]))
     chosen = [l for l in ligands if l.name in set(names)]
     lib = Library(ligands=chosen, formats=["selection"])
     lib.meta = {l.name: {"format": "selection", "is_3d": None} for l in chosen}
@@ -1979,7 +2244,8 @@ def compare(a: str = Query(..., description="run id"), b: str = Query(..., descr
                      "delta": (results_api.shaped.figure(round(vb - va, 3), "derived:compare", unit=unit) if (va is not None and vb is not None and verdict == "scores")
                                else None),
                      "rank_a": rank_a, "rank_b": rank_b,
-                     "rank_change": (rank_a - rank_b) if rank_a is not None and rank_b is not None else None,
+                     # B minus A, as the page's "Δ Rank (B − A)" column says: positive means the molecule ranks lower (a larger number) in B
+                     "rank_change": (rank_b - rank_a) if rank_a is not None and rank_b is not None else None,
                      "percentile_a": pct_a, "percentile_b": pct_b,
                      "selectivity_class": sel_class,
                      "pose_a": (ra or {}).get("pose_id"), "pose_b": (rb or {}).get("pose_id")})
@@ -2125,7 +2391,7 @@ def _preview_for_run(run_id: str, body: Optional[ExportIn]) -> Tuple[Dict[str, A
         from ..export import script_unavailable_reason
         if reason := script_unavailable_reason(run):
             raise LigandryError(422, "E_VALIDATION", reason, severity="invalid")
-    table = results_api.table_for(run_id)
+    table = results_api.ranked_table_for(run_id)               # the screen's ranking, when one is saved (a "top n" export is its top n)
     names = zipper.selected_names(table, request["what"])
     preview = zipper.preview(run, table, names, request)
     return run, request, names, preview
@@ -2153,6 +2419,10 @@ def create_export(run_id: str, body: Optional[ExportIn] = None) -> Dict[str, Any
         try:
             result = zipper.build(run_id, request, names, out, ctx)
             store().update_export(export_id, "ready", {**result, "job_id": ctx.id})
+        except jobs_api.JobCancelled:                                # the person stopped it: no file was kept, and the row says why
+            store().update_export(export_id, "failed", {"error": "The export was cancelled before the file was finished; no file was kept.",
+                                                        "cancelled": True, "job_id": ctx.id})
+            raise
         except Exception as exc:                                     # noqa: BLE001  the failure is in the export row and the job
             store().update_export(export_id, "failed", {"error": str(exc), "job_id": ctx.id})
             raise
@@ -2204,7 +2474,7 @@ def run_report(run_id: str, top: int = Query(20, ge=1, le=500)) -> HTMLResponse:
     flexibility summary, Methods and provenance. Save as PDF uses the browser's print dialog."""
     from .. import report
     run = get_run(run_id)
-    return HTMLResponse(report.render(run, run_document(run), results_api.table_for(run_id), top=top))
+    return HTMLResponse(report.render(run, run_document(run), results_api.ranked_table_for(run_id), top=top))
 
 
 router.include_router(results_api.router)

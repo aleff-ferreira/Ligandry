@@ -13,6 +13,8 @@ export const keys = {
   system: () => [...keys.all, 'system'] as const,
   status: () => [...keys.all, 'status'] as const,
   home: () => [...keys.all, 'home'] as const,
+  /** The whole notices list of the bell. It sits under `home`, so whatever asks Home to be read again (a snooze, a reset) asks for this list too. */
+  attention: () => [...keys.all, 'home', 'attention'] as const,
   network: () => [...keys.all, 'network'] as const,
   settings: () => [...keys.all, 'settings'] as const,
   policies: () => [...keys.all, 'settings', 'policies'] as const,
@@ -47,11 +49,14 @@ export const keys = {
   resultSummary: (id: string) => [...keys.all, 'runs', id, 'results', 'summary'] as const,
   result: (id: string, ligand: string) => [...keys.all, 'runs', id, 'results', ligand] as const,
   poses: (id: string, ligand: string) => [...keys.all, 'runs', id, 'results', ligand, 'poses'] as const,
+  resultFlex: (id: string, ligand: string) => [...keys.all, 'runs', id, 'results', ligand, 'flex'] as const,
   pose: (id: string, poseId: string) => [...keys.all, 'runs', id, 'poses', poseId] as const,
   poseMeta: (id: string, poseId: string) => [...keys.all, 'runs', id, 'poses', poseId, 'meta'] as const,
   poseContacts: (id: string, ligand: string, poseId: string, cutoff: number) =>
     [...keys.all, 'runs', id, 'results', ligand, 'contacts', poseId, cutoff] as const,
-  energy: (id: string, ligand: string) => [...keys.all, 'runs', id, 'results', ligand, 'energy'] as const,
+  /** Without a pose, the engine's best pose; with one, that pose's own breakdown (a key of its own, under the molecule's). */
+  energy: (id: string, ligand: string, poseId?: string, engine?: string) =>
+    [...keys.all, 'runs', id, 'results', ligand, 'energy', ...(poseId || engine ? [poseId ?? '', engine ?? ''] : [])] as const,
   validity: (id: string, ligand: string, scope: string) => [...keys.all, 'runs', id, 'results', ligand, 'validity', scope] as const,
   validityReference: () => [...keys.all, 'validity', 'reference'] as const,
   record: (id: string) => [...keys.all, 'runs', id, 'record'] as const,

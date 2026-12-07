@@ -45,8 +45,15 @@ GNINA_PARAMS = {"exhaustiveness": 1, "num_modes": 1, "cnn_scoring": "rescore", "
 VERIFIER_NAMES = {"autodock-gpu-dock": "autodock-gpu", "gnina-dock": "gnina"}     # manifest `selftest` -> engine
 _RE_GNINA_VERSION = re.compile(r"gnina (v?[\d.]+)")
 _RE_DEVICE_ID = re.compile(r"^(?:gpu-)?(\d+)(?:-[0-9a-f]+)?$")                     # 'gpu-0', 'gpu-0-ab12cd34' or '0'
-_TORCH_ENV = {"boltz2": "boltz2", "dynamicbind": "dynamicbind"}
+_TORCH_ENV = {"boltz2": "boltz2", "dynamicbind": "dynamicbind", "cellgemma": "cellgemma"}
+SELFTEST_ENGINES = ("autodock-gpu", "gnina", *_TORCH_ENV)                          # the engines `run_selftest` has a test for
 Log = Callable[[str], None]
+
+
+def has_selftest(engine_id: str) -> bool:
+    """Whether a self-test exists for the engine. The others (Vina-GPU) answer E_SELFTEST_UNAVAILABLE: not a verdict on the
+    engine, so the answer is never recorded as its self-test and never makes it Needs repair."""
+    return engine_id in SELFTEST_ENGINES
 
 
 def centroid(pdbqt: Path) -> tuple:
@@ -165,6 +172,13 @@ def _limits(engine: Engine, prefix: Path, data_dir: Path, workdir: Path) -> Dict
     return limits_from_plan(found.to_dict())
 
 
+def engine_seconds(run_time_s: Optional[float]) -> Optional[float]:
+    """The time the engine says its job took, or None when that is not a duration. AutoDock-GPU times a job with the wall clock, which a WSL2 host steps back by
+    seconds: a job a step lands in is written as `Run time -0.034 sec` (dlg.py). A negative number is no time at all, so none is reported; `seconds` beside it
+    is Ligandry's own measure of the same docking, taken with a monotonic clock."""
+    return run_time_s if run_time_s is not None and run_time_s >= 0 else None
+
+
 def device_params(engine: Engine, device: Optional[str]) -> Dict[str, Any]:
     """The engine's device parameter for a device id the interface stores (`gpu-<index>`), in the engine's own base."""
     if not device or engine.device_param is None or engine.device_index_base is None:
@@ -212,7 +226,7 @@ def _autodock(engine: Engine, prefix: Path, data_dir: Path, exe: Path, doc: Dict
                          step="docking the test molecule")
         written = written_free_bonds(LIGAND_PDBQT)
         confirmed = parsed.rotatable_bonds
-        doc["docking"] = {"ligand": LIGAND, "seconds": docking_seconds, "engine_seconds": parsed.run_time_s,
+        doc["docking"] = {"ligand": LIGAND, "seconds": docking_seconds, "engine_seconds": engine_seconds(parsed.run_time_s),
                           "score": parsed.best_energy, "unit": "kcal/mol", "direction": "lower_better", "runs": parsed.n_runs,
                           "free_bonds": {"written": written, "engine_confirmed": confirmed,
                                          "verdict": "confirmed" if confirmed == written else "differs"},
@@ -339,6 +353,7 @@ def run_selftest(engine_id: str, prefix: Path, probe_limits: bool = True, record
     else:
         _fail(doc, "E_SELFTEST_UNAVAILABLE", engine=engine.name, component=engine.component,
               reason=load().text("engines.selftest.none_yet", engine=engine.name))
+        record = False                      # that no test exists is not a test that failed: the answer is given, never stored
     return _finish(doc, record, data_dir)
 
 

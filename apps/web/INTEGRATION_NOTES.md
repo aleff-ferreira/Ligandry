@@ -42,8 +42,11 @@ Written during milestone M0 by the stream that finished it (W1 + W2 + W9 + W10).
 - **Settings writes through `shared/shell`'s `useAppearanceWriter`** (local first for the next first paint, then
   `PUT /api/settings`, which is the record). The Policies section is read-only for now: the editor is W6's (M4), and
   the section already lists the classes and the "no default policy" sentence.
-- **Settings, Advanced "Reset snoozed notices" is disabled with its reason**: there is no endpoint for it yet. B1 or
-  B2 should add one (or fold it into `POST /api/home/attention/{id}/snooze` with `days: 0`) and W1 will enable it.
+- **Settings, Advanced "Reset snoozed notices" is live** (`ui.settings.advanced.reset_notices`; it read `Reset hints`
+  while nothing could clear a snooze): the server keeps the snoozes (`SnoozeStore` in `ligandry/api/home.py`,
+  `<data>/notices.json`), `POST /api/home/attention/{id}/snooze` writes one and `DELETE /api/home/attention/snoozes`
+  forgets them all (`200 {ok, cleared}`); the button calls it, says how many notices came back in a toast and asks
+  again for Home's list, the bell's list and the status count.
 
 ## W2 (design system)
 
@@ -111,13 +114,16 @@ Written during milestone M0 by the stream that finished it (W1 + W2 + W9 + W10).
   HT13 (no third-party request on any route) and HT14 (no transform animation under reduced motion, and the twins)
   are Playwright specs. HT01 is partly covered by the gallery's eight `Figure` cells and the fake API's result rows;
   the rest of HT01 to HT22 belong to the streams whose screens they test.
-- **Still to build, with the stream that owns it:** the installer matrix `e2e/install/S##-name.spec.ts` for all 48
-  states (W10 with W3, M1, on the fixtures above); the pseudo-terminal harness of 13.4 for the terminal face (W10
+- **The installer matrix is built and CI runs it:** `e2e/install/S##-name.spec.ts` for all 48 states and five journeys
+  (`journey-*.spec.ts`), with the Playwright config of its own, `e2e/install/playwright.config.ts`. `npm run
+  test:e2e:install` runs it, `.github/workflows/web.yml` has an `e2e-install` job for it, and
+  `test/e2e-coverage.test.ts` fails when a spec lies under no config that a workflow runs.
+- **Still to build, with the stream that owns it:** the pseudo-terminal harness of 13.4 for the terminal face (W10
   with B1); the page matrix of 13.5 (every route x theme x viewport, per stream); Lighthouse CI and the performance
   suite of 13.7 (W10, M6); the keyboard-only run of the full six-step journey (W10, M4); the manual screen-reader
   pass (W10, before each release).
 - **`eslint-plugin-react-hooks` is not installed**, so nothing checks effect dependencies or the rules of hooks.
-  W10 should add it with a probe run before M1 ends; `PINS.md` records why it is missing.
+  It needs a download; `PINS.md` records why it is missing and the one command and block of configuration that add it.
 - **A test that needs its own server** uses `startFakeApi` from `e2e/helpers` (its own port, stoppable), which is how
   the "Ligandry is not responding" banner and the reconnect backoff of 2.9 will be tested.
 

@@ -1,0 +1,20 @@
+{
+ "field": "autodock-gpu.score",
+ "figure": {
+  "state": "value",
+  "basis": "engine",
+  "value": -6.43,
+  "unit": "kcal/mol",
+  "direction": "lower_better",
+  "uncertainty": {
+   "low": -6.43,
+   "high": -5.56,
+   "kind": "run energies (same seed)"
+  }
+ },
+ "what": "Estimated free energy of binding of the lowest-energy cluster. Lower is better.",
+ "how": "Estimated by the engine's scoring function. Includes +1.19 kcal/mol for 4 free bonds (4 × 0.2983).",
+ "how_sure": "about ±2 kcal/mol for this kind of score. As Ki: 19 µM (660 nM to 570 µM). Run energies in this docking ranged from -6.43 to -5.56 kcal/mol (same seed). Search ended: evaluation limit reached, not converged.",
+ "compare_with": "Only autodock-gpu scores from this screen (same protein, box and torsion model).",
+ "source": "autodock-gpu v1.6, seed 173, plan 19430e07e407, engine confirmed 4 free bonds"
+}

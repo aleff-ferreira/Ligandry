@@ -96,7 +96,8 @@ export function statusDoc(sc) {
       prefix_free_bytes: data.free_bytes,
       warning: data.warning,
     },
-    engines: sc.engines.map((e) => ({ id: e.id, state: e.state, selftest_age_s: e.state === 'ready' ? 120 : null })),
+    // has_selftest is the server's: false for the engine that has no self-test (Vina-GPU), so the top bar does not warn about its check_again.
+    engines: sc.engines.map((e) => ({ id: e.id, state: e.state, selftest_age_s: e.state === 'ready' ? 120 : null, has_selftest: e.id !== 'vina-gpu' })),
     runs: { running: sc.runs.includes('run-running') ? 1 : 0, paused: sc.runs.includes('run-paused') ? 1 : 0 },
     attention: sc.attention.length,
     sampled_at: iso(),
@@ -241,7 +242,7 @@ export function profilesDoc(sc) {
         download_bytes: 2.2 * GB,
         disk_bytes: 5.4 * GB,
         peak_bytes: 7.6 * GB,
-        seconds: [180, 2400],
+        seconds: { low: 180, high: 2400 },
         evidence: 'estimate',
       },
       {
@@ -261,7 +262,7 @@ export function profilesDoc(sc) {
         download_bytes: 0.4 * GB,
         disk_bytes: 1.1 * GB,
         peak_bytes: 1.5 * GB,
-        seconds: [60, 600],
+        seconds: { low: 60, high: 600 },
         evidence: 'estimate',
       },
       {
@@ -281,7 +282,7 @@ export function profilesDoc(sc) {
         download_bytes: 6.1 * GB,
         disk_bytes: 14 * GB,
         peak_bytes: 20.1 * GB,
-        seconds: [600, 7200],
+        seconds: { low: 600, high: 7200 },
         evidence: 'estimate',
       },
     ],

@@ -26,15 +26,20 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Deque, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Collection, Deque, Dict, List, Optional, Sequence, Tuple
 
+from . import natz
 from .backends import Backend, CancelledError, LocalBackend
 from .dlg import NOT_CONVERGED_REASONS, ended_at_limit
 from .engines import REGISTRY, BatchEngine, BatchSpec, Box, JobSpec, Ligand, Result
 from .engines.autodock_gpu import count_branches
+from .messages import text as message_text
+from .paths import get_data
+from .plan import limits as plan_limits
+from .plan.presets import bucket_overlay
 from .prep.stage import EngineInputs, prepare_inputs
 from .prep.tools import PrepError, find_tool
-from .runstore import RunStore
+from .runstore import RunStore, worked_seconds
 
 Event = Dict[str, Any]
 _SAFE = re.compile(r"[^A-Za-z0-9_.-]")
@@ -42,6 +47,7 @@ _SAFE = re.compile(r"[^A-Za-z0-9_.-]")
 DEFAULT_FREE_BOND_BUCKETS = (8, 15, 24)      # UX_SPEC 4.4 effort bands: up to 8, 9 to 15, 16 to 24, 25 or more
 DEFAULT_BATCH_SECONDS = 180.0                # a batch should last about 2 to 5 minutes (UX_SPEC 4.7, managed)
 MIN_BATCH, MAX_BATCH = 10, 1000
+PROGRESS_WRITE_S = 1.0                       # the run document takes a progress write about once a second per engine
 RATE_WINDOW_S = 60.0                         # measured rate over the last minute (UX_SPEC 6.1)
 ETA_MIN_SAMPLES, ETA_MIN_SECONDS = 20, 30.0  # an ETA is shown only after 20 samples or 30 s
 _HOST_TTL_S = 60.0
@@ -103,6 +109,18 @@ class EngineRun:
     buckets: Sequence[int] = DEFAULT_FREE_BOND_BUCKETS
     skip: Dict[str, str] = field(default_factory=dict)   # original ligand name -> reason chosen by the user
     seeds: List[int] = field(default_factory=list)       # the plan's seeds (the first one runs; the rest are recorded)
+    # The answer to "the molecules a sampled audit did not check turn out to exceed this engine's limit" (the plan's `audit.remaining_policy`):
+    # `skip_and_list` skips them for this engine when the run finds them over (`Campaign._found_over_the_limit`); `fail_visibly` and None send them
+    # to the engine, whose own refusal fills their rows.
+    remainder_policy: Optional[str] = None
+    # The values of each band of free bonds when the Plan shows different ones per band (AutoDock-GPU's presets): band number (`buckets` says where
+    # the bands end) -> the settings of that band. The batches of a band run with `params_for`; `params` stay the engine's own (the maps, the device,
+    # the seed) and the dominant band's values. Empty: every molecule of the engine runs with `params`.
+    bucket_params: Dict[int, Dict[str, Any]] = field(default_factory=dict)
+
+    def params_for(self, base: Dict[str, Any], bucket: int) -> Dict[str, Any]:
+        """`base` (the prepared parameters of the engine) with the values of band `bucket`: the same function the Plan builds its command per band with."""
+        return bucket_overlay(base, self.bucket_params, bucket)
 
 
 class ProgressMeter:
@@ -240,17 +258,23 @@ class Campaign:
                  reads_file: Optional[Dict[str, str]] = None, ligand_dir: Optional[Path] = None,
                  controls: Optional[Sequence[str]] = None, controls_first: bool = False,
                  control_roles: Optional[Dict[str, str]] = None, epoch_reason: str = "start",
-                 plan: Optional[Dict[str, Any]] = None, conformer_seed: int = 42):
+                 plan: Optional[Dict[str, Any]] = None, conformer_seed: int = 42,
+                 audited_by_plan: Optional[Collection[str]] = None):
         self.store, self.run_id, self.receptor = store, run_id, Path(receptor)
         self.ligands, self.back = sanitize_ligand_names(ligands)
         self.engines, self.prefix, self.workdir, self.box = engines, Path(prefix), Path(workdir), box
-        self.backend = backend or LocalBackend()
+        self.backend = backend or LocalBackend(owner=run_id)       # the engine groups it starts are recorded as this screen's (F289)
         self.on_event = on_event or (lambda e: None)
         self.plan_id = plan_id
         self.plan = plan
         self.epoch_reason = epoch_reason
         self.conformer_seed = int(conformer_seed)
         self.audits: Dict[str, Dict[str, Any]] = dict(audits or {})      # original name -> flexibility audit (plan)
+        # The molecules the plan itself checked. Every other molecule is what a sampled audit left to the run, and the answer to "what if they turn
+        # out to exceed a limit" is about those alone: the Decisions the plan showed already answered it for the molecules it checked. A screen that
+        # is continued has no audits in hand (they are read again from the files, run-prepared ones with them), so the plan's list travels with the
+        # stored configuration; without one, the audits the plan handed over say the same.
+        self.audited_by_plan = set(audited_by_plan) if audited_by_plan is not None else set(self.audits)
         self.flexibility, self.overrides = flexibility, dict(overrides or {})
         self.reads_file, self.ligand_dir = dict(reads_file or {}), (Path(ligand_dir) if ligand_dir else None)
         self.controls = set(controls or [])
@@ -263,6 +287,11 @@ class Campaign:
         self.grid_spacing, self.ph = 0.375, 7.4          # AutoGrid spacing (A) and receptor protonation pH
         self.keep_waters: bool = False
         self.histidines: Dict[str, str] = {}
+        self.retype: Dict[str, List[int]] = {}           # the plan's answer to ADG-NA-TZ: original name -> PDBQT serials to retype from NA to N
+        self.retype_rule: Optional[str] = None           # ... or "recommended": every tertiary-amine and sulfonamide NA atom of every molecule
+        self.retyped: Dict[str, List[int]] = {}          # what _prepare applied (the same, less the molecules whose file did not match)
+        self._zinc_model: Optional[natz.ZincModel] = None    # the TZ atoms of the maps an AutoDock engine reads, when they draw NA atoms onto them
+        self._zinc_engines: set = set()                  # the engines whose results are measured against it
         self.ligand_errors: Dict[str, str] = {}          # filled by _prepare: ligand -> why it could not be prepared
         self.ligand_error_codes: Dict[str, str] = {}
         self.engine_errors: Dict[str, str] = {}          # filled by _prepare: engine -> why it cannot run
@@ -271,6 +300,7 @@ class Campaign:
         self.seeds: Dict[str, Dict[str, Any]] = {}
         self.versions: Dict[str, Any] = {}
         self.commands: Dict[str, List[str]] = {}
+        self._bands_noted: set = set()                   # (engine, band of free bonds) whose values and command the run document already holds
         self.stopped_batch: Optional[Dict[str, Any]] = None
         self._supplied = {l.name for l in self.ligands if "pdbqt" in l.files}   # user-prepared files (I7)
         self._counts: Dict[str, Dict[str, int]] = {}
@@ -293,6 +323,38 @@ class Campaign:
         self._eta_s: Optional[float] = None
         self._stage = "queued"
         self._current_engine: Optional[str] = None
+        # How long this screen has worked, measured here with a monotonic clock (never the difference of two wall-clock
+        # stamps, which a clock step bends and which counts a pause and the days between two sessions): earlier sessions
+        # (stored), plus this one, less the time spent in a pause that was reached.
+        self._clock: Callable[[], float] = time.monotonic
+        self._clock_lock = threading.Lock()
+        self._t_session: Optional[float] = None
+        self._base_active_s = 0.0
+        self._paused_s = 0.0
+        self._pause_since: Optional[float] = None
+        self._progress_written: Dict[str, float] = {}    # engine -> monotonic time of its last progress write into the run document
+        self.thread: Optional[threading.Thread] = None   # set by whoever runs the campaign in a thread (api/runs.py)
+
+    # ---- working time ------------------------------------------------------------------------
+    def active_seconds(self) -> float:
+        """Seconds this screen has worked so far, across its sessions, with the time paused left out."""
+        with self._clock_lock:
+            if self._t_session is None:
+                return self._base_active_s
+            now = self._clock()
+            paused = self._paused_s + ((now - self._pause_since) if self._pause_since is not None else 0.0)
+            return self._base_active_s + max(0.0, now - self._t_session - paused)
+
+    def _begin_pause(self) -> None:
+        with self._clock_lock:
+            if self._pause_since is None:
+                self._pause_since = self._clock()
+
+    def _end_pause(self) -> None:
+        with self._clock_lock:
+            if self._pause_since is not None:
+                self._paused_s += max(0.0, self._clock() - self._pause_since)
+                self._pause_since = None
 
     # ---- control -----------------------------------------------------------------------------
     def stop(self, keep_partial: bool = True) -> Dict[str, Any]:
@@ -310,6 +372,7 @@ class Campaign:
             self._emit_control("run.stopping", waiting_for=waiting["text"], discarding=discarding, keep_partial=keep_partial)
             self._cancel.set()             # after the event: nothing the cancel causes can be announced before it
             self._running.set()            # release paused workers so they can exit
+            self._end_pause()              # the screen works again (it is finishing)
         return {"discarding": discarding, "keep_partial": keep_partial}
 
     def discarding(self) -> Optional[Dict[str, Any]]:
@@ -345,6 +408,7 @@ class Campaign:
             self.store.set_paused(self.run_id, False)
             self.store.update_meta(self.run_id, pausing=None)
             self._running.set()
+            self._end_pause()
             self._emit_control("run.resumed")
 
     @property
@@ -410,6 +474,7 @@ class Campaign:
                 if self._inflight or self._batch is not None:
                     return
             self._pause_reached = True
+            self._begin_pause()                                    # from here the screen is not working: its clock leaves this out
             self.store.set_paused(self.run_id, True)
             self.store.update_meta(self.run_id, pausing=None)
             self._emit_control("run.paused")
@@ -436,6 +501,9 @@ class Campaign:
     # ---- execution ---------------------------------------------------------------------------
     def run(self) -> str:
         expected = {e.engine_id: len(self.ligands) - len(e.skip) for e in self.engines}
+        with self._clock_lock:                                     # read before `running` clears the finish time of an earlier session
+            self._base_active_s = worked_seconds(self.store.get_run(self.run_id, with_names=False) or {}) or 0.0
+            self._t_session = self._clock()
         self.store.set_status(self.run_id, "running")
         self.store.set_paused(self.run_id, False)                  # a pause belongs to the campaign that was asked to pause
         self._set_stage("prep")
@@ -472,7 +540,7 @@ class Campaign:
             self._set_stage("finished")
             counts = self.store.counts(self.run_id)
             self.store.update_meta(self.run_id, finished=time.time(), funnel=self._funnel(), stopping=False, pausing=None,
-                                   error=str(exc), summary=self.summary("failed", counts))
+                                   error=str(exc), summary=self.summary("failed", counts), active_s=self._worked_now())
             now = time.time()
             record_hash = self._finalize_record("failed", counts, self.summary("failed", counts), now)
             self.store.set_paused(self.run_id, False)                # a finished screen is not paused
@@ -490,7 +558,8 @@ class Campaign:
         self._emit("run.stage", stage="rank", state="done", engine=None, counts=self._funnel())
         summary = self.summary(status, counts)
         self.store.update_meta(self.run_id, finished=time.time(), stopped_batch=self.stopped_batch, funnel=self._funnel(),
-                               stopping=False, pausing=None, summary=summary, error=extra.get("error"))
+                               stopping=False, pausing=None, summary=summary, error=extra.get("error"),
+                               active_s=self._worked_now())
         self._set_stage("finished")
         now = time.time()
         record_hash = self._finalize_record(status, counts, summary, now)   # before the terminal status: a restart may follow at once
@@ -501,14 +570,19 @@ class Campaign:
         self._emit("run.finished", status=status, counts=self._funnel(), pairs=counts, record_hash=record_hash, summary=summary, **extra)
         return status
 
+    def _worked_now(self) -> float:
+        """The time this screen has worked, for the document: a pause still in force at the end is not work."""
+        self._end_pause()
+        return round(self.active_seconds(), 1)
+
     def _record_hash(self) -> Optional[str]:
-        run = self.store.get_run(self.run_id) or {}
+        run = self.store.get_run(self.run_id, with_names=False) or {}
         return run.get("record_hash") or ((run.get("record") or {}).get("plan_hash"))
 
     def _finalize_record(self, status: str, counts: Dict[str, int], summary: str, finished: Optional[float] = None) -> Optional[str]:
         """The Record grows with what was observed (UX_SPEC 6.8, L9): the seeds that ran and the seeds the engines
         reported, versions, host and GPU, argument lists, timings, counts and every failure; then it gets its hash."""
-        run = self.store.get_run(self.run_id) or {}
+        run = self.store.get_run(self.run_id, with_names=False) or {}
         meta = run.get("meta") or {}
         effective: Dict[str, List[int]] = {}
         failures = []
@@ -524,12 +598,19 @@ class Campaign:
         timeline += [{"stage": "engine", "engine": eid, "seconds": doc.get("seconds"), "status": doc.get("state")}
                      for eid, doc in engines_meta.items() if isinstance(doc, dict)]
         observed = {"status": status, "finished_at": _iso(finished or time.time()), "started_at": _iso(meta.get("started")), "counts": counts,
+                    "active_s": meta.get("active_s"),               # the time the screen worked (monotonic clock, pauses left out)
                     "funnel": self._funnel(), "summary": summary, "seeds": self.seeds, "effective_seeds": effective,
                     "versions": self.versions, "host": meta.get("host"), "devices": meta.get("devices"),
                     "commands": {e: list(c) for e, c in self.commands.items()}, "timeline": timeline,
                     "stopped_batch": self.stopped_batch, "epoch_reason": self.epoch_reason,
                     "failures": failures[:1000], "failures_total": len(failures),
                     "molecules": len(self.ligands), "prep_failed": len(self.ligand_errors)}
+        if meta.get("bucket_runs"):                                  # what each band of free bonds ran with, where the Plan has different values per band
+            observed["buckets"] = meta["bucket_runs"]
+        if meta.get("retype"):                                       # what was applied, not only what the plan asked for (ligandry/natz.py)
+            observed["retype"] = meta["retype"]
+        if meta.get("zinc_model"):
+            observed["zinc_model"] = {k: v for k, v in meta["zinc_model"].items() if k != "positions"} | {"tz_atoms": len(meta["zinc_model"].get("positions") or [])}
         try:
             return self.store.finalize_record(self.run_id, observed, status=status, finished=finished)
         except Exception:                                            # noqa: BLE001  the record never blocks finishing a run
@@ -620,10 +701,7 @@ class Campaign:
         self._emit("prep.started", ligands=len(self.ligands), receptor=needs_receptor,
                    maps="build" if needs_maps else "none")
         t0 = time.monotonic()
-        started_at = time.time()
-        marks = {"ligands_done": started_at}      # wall clock of the last molecule reported: the receptor and the maps follow it
         grid_root = self.prefix / "cache" / "grids"
-        grids_before = {p.name: p.stat().st_mtime for p in grid_root.iterdir()} if grid_root.is_dir() else {}
         seen_live: set = set()
 
         by_name = {lig.name: lig for lig in self.ligands}
@@ -632,7 +710,6 @@ class Campaign:
             name = event.get("name")
             original = self.back.get(name, name)
             seen_live.add(name)
-            marks["ligands_done"] = time.time()
             self._emit("prep.ligand", name=original, safe_name=name, ok=event.get("ok", False), free_bonds=event.get("free_bonds"),
                        flags=list(event.get("flags") or []), seconds=event.get("seconds") or 0.0, error=event.get("error"),
                        source=event.get("source") or self._source_kind(by_name.get(name)), chunk=event.get("chunk", 0))
@@ -643,6 +720,7 @@ class Campaign:
                                   overrides=self.overrides, reads_file=self.reads_file, ligand_dir=self.ligand_dir,
                                   on_ligand=on_ligand, seed=self.conformer_seed,
                                   keep_waters=self.keep_waters, histidines=self.histidines or None)
+        self._apply_retype(prepared)
         self.ligands = prepared.ligands
         self.ligand_errors, self.engine_errors = prepared.ligand_errors, prepared.engine_errors
         self.ligand_error_codes = dict(getattr(prepared, "ligand_error_codes", {}) or {})
@@ -659,13 +737,14 @@ class Campaign:
             self._emit("prep.ligand", name=original, safe_name=lig.name, free_bonds=self.free_bonds[lig.name],
                        flags=list(audit.get("flags", [])), seconds=prep_seconds.get(lig.name) or 0.0, ok=error is None, error=error,
                        source=(audit.get("source") or {}).get("kind") or self._source_kind(lig), chunk=0)
-        self._emit_receptor_and_maps(needs_receptor, needs_maps, grid_root, grids_before, started_at, marks["ligands_done"])
+        self._emit_receptor_and_maps(needs_receptor, needs_maps, grid_root, prepared)
         by_reason: Dict[str, int] = {}
         for name, reason in self.ligand_errors.items():
             code = self.ligand_error_codes.get(name) or reason
             by_reason[code] = by_reason.get(code, 0) + 1
         self.versions["tools"] = tool_versions(self.prefix)
         self._record_grid_provenance()
+        self._record_zinc_model()
         counts = {"input": len(self.ligands), "prepared": len(self.ligands) - len(self.ligand_errors),
                   "prep_failed": len(self.ligand_errors)}
         seconds = round(time.monotonic() - t0, 2)
@@ -690,26 +769,20 @@ class Campaign:
             return "sequence"
         return "structure_3d"
 
-    def _emit_receptor_and_maps(self, needs_receptor: bool, needs_maps: bool, grid_root: Path, before: Dict[str, float],
-                                started_at: float, ligands_done: float) -> None:
-        """`prep.receptor` and `prep.maps` with the seconds each took (API_CONTRACT 11.2: a number). The preparation layer
-        reports no per-step timing, so the seconds are read from the files themselves: the prepared receptor was written
-        `mtime - ligands_done` seconds after the molecules were done, and the maps `newest file - receptor` after that.
-        Work that an earlier attempt or the cache already did took 0 seconds in this run."""
-        receptor_done = ligands_done
+    def _emit_receptor_and_maps(self, needs_receptor: bool, needs_maps: bool, grid_root: Path, prepared: Any) -> None:
+        """`prep.receptor` and `prep.maps` with the seconds each took (API_CONTRACT 11.2: a number). The seconds are what `prepare_inputs`
+        measured with a monotonic clock around the work itself (`Prepared.receptor_seconds`, `maps_seconds`), also the time until a tool gave
+        up: never a difference of file times and wall-clock marks, which a clock that steps back (a WSL2 host re-syncing its own) or a file
+        system on another clock turns into nonsense. Work that an earlier attempt or the cache already did took (next to) no time in this
+        run, and `prepared.maps_built` says whether AutoGrid ran, so a cache hit is `cached` whatever its folder's mtime says."""
         if needs_receptor:
             prepared_dir = self.workdir / "prep" / "receptor"
             pdbqt = next(iter(sorted(prepared_dir.glob("*.pdbqt"))), None) if prepared_dir.is_dir() else None
             failed = next((e for e in self.engine_errors.values() if "receptor" in e), None)
-            sha, seconds = None, 0.0
+            sha = None
             if pdbqt is not None:
                 import hashlib
                 sha = hashlib.sha256(pdbqt.read_bytes()).hexdigest()
-                written = pdbqt.stat().st_mtime
-                if written >= started_at:                            # written by this run, not adopted from an earlier one
-                    seconds, receptor_done = max(0.0, written - ligands_done), max(ligands_done, written)
-            elif failed:
-                seconds = max(0.0, time.time() - ligands_done)       # the time spent until it gave up
             hydrogens = "kept"
             try:
                 from .prep.receptor import has_hydrogens
@@ -717,23 +790,17 @@ class Campaign:
             except Exception:                                        # noqa: BLE001  a PDBQT receptor needs no reading
                 pass
             self._emit("prep.receptor", status="failed" if failed and pdbqt is None else "done", hydrogens=hydrogens,
-                       seconds=round(seconds, 2), sha256=sha, error=failed if pdbqt is None else None)
+                       seconds=round(getattr(prepared, "receptor_seconds", 0.0), 2), sha256=sha, error=failed if pdbqt is None else None)
         if needs_maps:
             failed = next((e for e in self.engine_errors.values() if "grid" in e or "box" in e), None)
-            after = {p.name: p.stat().st_mtime for p in grid_root.iterdir()} if grid_root.is_dir() else {}
             used = [i.params.get("maps_fld") for i in self.engine_inputs.values() if i.params.get("maps_fld")]
             key = Path(used[0]).parent.name if used else None
-            built = key is not None and (key not in before or after.get(key, 0) > before.get(key, 0))
-            size, seconds = None, 0.0
+            size = None
             if key and (grid_root / key).is_dir():
-                files = [p for p in (grid_root / key).iterdir() if p.is_file()]
-                size = sum(p.stat().st_size for p in files)
-                if built and files:
-                    seconds = max(0.0, max(p.stat().st_mtime for p in files) - receptor_done)
-            elif failed:
-                seconds = max(0.0, time.time() - receptor_done)
+                size = sum(p.stat().st_size for p in (grid_root / key).iterdir() if p.is_file())
+            built = key is not None and bool(getattr(prepared, "maps_built", False))
             self._emit("prep.maps", status="failed" if failed else ("built" if built else "cached"), key=key,
-                       seconds=round(seconds, 2), bytes=size, error=failed)
+                       seconds=round(getattr(prepared, "maps_seconds", 0.0), 2), bytes=size, error=failed)
 
     def _collect_audits(self, prepared: Any) -> None:
         """Flexibility audits: from the plan, from the preparation layer when it returns them, or from `<name>.flex.json`."""
@@ -761,6 +828,102 @@ class Campaign:
                     self.versions.setdefault("autogrid", json.loads(meta.read_text()).get("provenance", {}))
                 except ValueError:
                     pass
+
+    # ---- the AutoDock4Zn NA-TZ artefact (ligandry/natz.py) ------------------------------------------------------
+    def _apply_retype(self, prepared: Any) -> None:
+        """Write the retype the plan names (NA to N, atom by atom) into a copy of each molecule's PDBQT, and say so in the run.
+
+        The copy lives in the run's own folder: the molecule's prepared file, its audit and the library are not touched. A serial that is not an
+        NA atom of the file (the molecule was prepared again with other settings) fails that molecule visibly with `RETYPE_MISMATCH`: no other
+        atom is retyped and the file is not docked as it was. Nothing is retyped for a molecule the plan did not name.
+        """
+        self.retyped = {}
+        if not self.retype and not self.retype_rule:
+            return
+        directory = self.workdir / "prep" / "retyped"
+        note = f"chosen in plan {self.plan_id}" if self.plan_id else "chosen by you"
+        failed: Dict[str, str] = {}
+        merged: List[Ligand] = []
+        for lig in prepared.ligands:
+            original = self.back.get(lig.name, lig.name)
+            source = lig.files.get("pdbqt")
+            serials = sorted(self.retype.get(original) or [])
+            if self.retype_rule == "recommended" and source is not None:        # the rule reaches every molecule, audited at planning time or not
+                serials = sorted(set(serials) | {a.serial for a in natz.ligand_na_atoms(Path(source)) if a.recommended})
+            if not serials or source is None:
+                merged.append(lig)
+                continue
+            try:
+                text = natz.retype_pdbqt(Path(source).read_text(errors="ignore"), serials, note)
+            except (natz.RetypeError, OSError) as exc:
+                failed[original] = str(exc)
+                prepared.ligand_errors[lig.name] = (f"the retype of {'atom' if len(serials) == 1 else 'atoms'} {', '.join(str(s) for s in serials)} "
+                                                    f"from NA to N does not fit the prepared molecule ({exc})")
+                prepared.ligand_error_codes[lig.name] = "RETYPE_MISMATCH"
+                same = lig.path is not None and Path(lig.path) == Path(source)         # a Ligand registers its `path` under its own format again
+                merged.append(replace(lig, files={k: v for k, v in lig.files.items() if k != "pdbqt"}, path=None if same else lig.path))
+                continue
+            directory.mkdir(parents=True, exist_ok=True)
+            target = directory / f"{lig.name}.pdbqt"
+            target.write_text(text)
+            self.retyped[original] = sorted(int(s) for s in serials)
+            same = lig.path is not None and Path(lig.path) == Path(source)
+            merged.append(replace(lig, files={**lig.files, "pdbqt": target}, path=target if same else lig.path))
+        prepared.ligands = merged
+        record = {"from": natz.NA_TYPE, "to": natz.RETYPE_TO, "molecules": len(self.retyped), "atoms": sum(len(s) for s in self.retyped.values()),
+                  "rule": self.retype_rule, "sha256": natz.retype_sha256(self.retyped), "failed": len(failed)}
+        if self.retyped or failed:
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / "retype.json").write_text(json.dumps({**record, "plan_id": self.plan_id, "applied": self.retyped, "refused": failed},
+                                                              indent=1, sort_keys=True))
+            self.store.update_meta(self.run_id, retype={**record, "file": "prep/retyped/retype.json",
+                                                        "entries": [{"ligand": n, "atoms": s} for n, s in list(self.retyped.items())[:50]]})
+
+    def _record_zinc_model(self) -> None:
+        """Keep the TZ pseudo-atoms of the maps an AutoDock engine reads in the run, so that every result can be measured against them later.
+
+        Only maps that draw an NA atom onto a TZ count (their parameter file lists the NA-TZ term, or there is no parameter file to say it does
+        not); an engine without TZ maps records nothing and its results carry no NA-TZ reading.
+        """
+        self._zinc_model, self._zinc_engines = None, set()
+        for engine_id, inputs in self.engine_inputs.items():
+            if getattr(REGISTRY.get(engine_id), "metal_treatment", None) != "plain_ion":
+                continue
+            fld = inputs.params.get("maps_fld")
+            receptor = Path(inputs.receptor) if inputs.receptor else None
+            model = natz.zinc_model_of_maps(Path(fld), receptor if receptor is not None and receptor.suffix.lower() == ".pdbqt" else None) if fld else None
+            if model is None or not model.draws_na or not model.positions:
+                continue
+            if self._zinc_model is None:
+                self._zinc_model = model
+                self.store.update_meta(self.run_id, zinc_model=model.snapshot())
+            self._zinc_engines.add(engine_id)
+
+    def _with_na_tz(self, res: Result) -> Result:
+        """The NA-TZ reading of a finished AutoDock-GPU result (its top pose and its pool of poses) joins what is stored with it."""
+        model = self._zinc_model
+        if model is None or res.error is not None or res.pose_path is None or res.engine not in self._zinc_engines:
+            return res
+        from .poses import _dlg_path
+        dlg = _dlg_path({"pose_path": str(res.pose_path)})
+        readings = natz.dlg_readings(dlg, model.positions) if dlg is not None else {}
+        if not readings:
+            return res
+        details = dict((res.extras or {}).get("_details") or {})
+        original = self.back.get(res.ligand, res.ligand)
+        details["na_tz"] = natz.result_stat(readings, details.get("best_run"), len(model.positions), retyped=self.retyped.get(original, ()))
+        return replace(res, extras={**(res.extras or {}), "_details": details})
+
+    def _announce_na_tz(self, res: Result, subject: Dict[str, str], stat: Dict[str, Any]) -> None:
+        """A heads-up for a top pose that an NA atom holds within `natz.CAPTURE_A` of a TZ (the stored reading says which atom and how near)."""
+        top = stat.get("top") or {}
+        if not top.get("captured"):
+            return
+        self._announce(make_notice(
+            "ADG-NA-TZ-CAPTURE", "heads_up", message_text("engines.ADG-NA-TZ-CAPTURE.title", distance=f"{top['min_distance_A']:.2f}", atom=top["atom"]),
+            cause=message_text("engines.ADG-NA-TZ-CAPTURE.cause"),
+            effect=message_text("engines.ADG-NA-TZ-CAPTURE.effect", near=stat["pool_near"], pool=stat["pool"], reach=f"{natz.NEAR_A:g}"),
+            subject=subject, evidence="measured_here", persistent=True), res.engine)
 
     # ---- results -----------------------------------------------------------------------------
     def _flex(self, res: Result) -> Dict[str, Any]:
@@ -797,6 +960,7 @@ class Campaign:
         if getattr(self, "_capture_results", None) is not None:
             self._capture_results.append((getattr(self, "_active_seed", None), res, batch))
             return
+        res = self._with_na_tz(res)
         flex = self._flex(res)
         original = self.back.get(res.ligand, res.ligand)
         row = self.store.save_result(self.run_id, replace(res, ligand=original), batch=batch, flex=flex)
@@ -809,6 +973,8 @@ class Campaign:
                                     evidence=notice.get("evidence"), persistent=bool(notice.get("persistent", True))),
                       **{k: v for k, v in notice.items() if k not in ("id", "code", "severity", "title", "cause", "effect", "raw", "subject", "fixes", "evidence", "persistent", "group")}}
             self._announce(notice, res.engine)
+        if row["status"] == "done" and isinstance(row["meta"].get("na_tz"), dict):
+            self._announce_na_tz(res, subject, row["meta"]["na_tz"])
         stop = row["meta"].get("stop") if isinstance(row["meta"].get("stop"), dict) else None
         if row["status"] == "done" and stop and stop.get("reason") in NOT_CONVERGED:
             counters = ", ".join(f"{k} {stop[k]:,}" for k in ("evals_performed", "evals_set", "generations_used", "generations_max")
@@ -857,7 +1023,8 @@ class Campaign:
         doc = {"state": state, **tally, **more}
         if progress is not None:
             doc["progress"] = progress
-        self.store.update_meta(self.run_id, engines={engine_id: doc})
+        # `active_s` rides along so a screen that dies keeps the work time measured up to its last write
+        self.store.update_meta(self.run_id, engines={engine_id: doc}, active_s=round(self.active_seconds(), 1))
 
     # ---- engines -----------------------------------------------------------------------------
     def _seed(self, engine: Any, er: EngineRun) -> None:
@@ -874,6 +1041,46 @@ class Campaign:
         else:
             self.seeds[er.engine_id] = {"value": er.params["seed"], "source": "given", "planned": list(er.seeds) or [er.params["seed"]]}
 
+    def _free_bond_limit(self, engine: Any) -> Optional[int]:
+        """The most free bonds `engine` takes, from what the program already knows about it and never by probing the binary: the engine's own
+        account of its limits (`Engine.limits`), else what is stored or tabulated for it (`plan.limits.engine_limits`, where the plan read the limit
+        it printed). None when neither says: nothing is skipped for a limit nobody knows."""
+        asks = (lambda: (engine.limits(self.prefix, get_data()) or {}).get("max_torsions"),
+                lambda: getattr(plan_limits.engine_limits(self.prefix, get_data(), engine.id), "max_torsions", None))
+        for ask in asks:
+            try:
+                limit = ask()
+            except Exception:                                        # noqa: BLE001  a limit that cannot be read is a limit nobody knows
+                continue
+            if isinstance(limit, int) and limit > 0:
+                return limit
+        return None
+
+    def _found_over_the_limit(self, engine: Any, er: EngineRun) -> Dict[str, str]:
+        """The molecules to skip for `engine` because the run found them over its free-bond limit and the person chose `skip_and_list` for them
+        (F257): original name -> the reason, which names the numbers.
+
+        Only what a sampled audit left to the run can be "found" over a limit now: the molecules the plan checked had their Decisions, and what
+        those answered stands (a molecule the person let fail visibly goes to the engine, whatever the rest of the screen does). Only an engine
+        that reads the prepared PDBQT (its free bonds are the BRANCH records written), and only against a limit the program already knows
+        (`_free_bond_limit`). When no limit is known nothing is skipped: the engine refuses what it refuses, in its own words.
+        """
+        if er.remainder_policy != "skip_and_list":
+            return {}
+        inputs = self.engine_inputs.get(er.engine_id)
+        if inputs is None or inputs.reads_file != "pdbqt":
+            return {}
+        limit = self._free_bond_limit(engine)
+        if limit is None:
+            return {}
+        over: Dict[str, str] = {}
+        for lig in self.ligands:
+            original, free = self.back[lig.name], self.free_bonds.get(lig.name)
+            if free is None or free <= limit or original in self.audited_by_plan or original in er.skip or lig.name in self.ligand_errors:
+                continue
+            over[original] = message_text("results.SKIPPED_BY_CHOICE.over_limit", free=free, engine=engine.name, limit=limit)
+        return over
+
     def _run_engine(self, er: EngineRun) -> None:
         engine = REGISTRY.get(er.engine_id)
         if engine is None:
@@ -885,14 +1092,21 @@ class Campaign:
         self._set_stage("engine", er.engine_id)
         self._seed(engine, er)
         settled = self.store.settled_pairs(self.run_id)
+        over_the_limit = self._found_over_the_limit(engine, er)
         for lig in self.ligands:
             original = self.back[lig.name]
             if original in er.skip and (original, er.engine_id) not in settled:
                 self.store.mark_skipped(self.run_id, original, er.engine_id, er.skip[original], code="SKIPPED_BY_CHOICE")
                 self._counts[er.engine_id]["skipped"] += 1
                 settled.add((original, er.engine_id))
+            elif original in over_the_limit and (original, er.engine_id) not in settled:      # one skipped in an earlier session is settled: not written again
+                self.store.mark_skipped(self.run_id, original, er.engine_id, over_the_limit[original], code="SKIPPED_BY_CHOICE")
+                self._counts[er.engine_id]["skipped"] += 1
+                settled.add((original, er.engine_id))
         pending = [l for l in self.ligands if (self.back[l.name], er.engine_id) not in settled]
-        total = len(self.ligands) - len(er.skip)
+        total = len(self.ligands) - len(er.skip) - len(over_the_limit)
+        if over_the_limit:                                           # the run document and the page count what the engine is given, as for the planned skips
+            self.store.update_meta(self.run_id, expected={er.engine_id: total})
         meter = ProgressMeter(total, done=total - len(pending))
         self.store.update_meta(self.run_id, seeds=self.seeds)
         self._engine_state(er.engine_id, "running", expected=total, pending=len(pending), seeds=self.seeds[er.engine_id].get("planned", []))
@@ -965,7 +1179,7 @@ class Campaign:
         if takes_seed(engine) and len(er.seeds) > 1 and runnable:
             self._run_multi_seed(engine, er, exe, runnable, env, inputs, meter)
         elif isinstance(engine, BatchEngine):
-            run_doc = self.store.get_run(self.run_id) or {}
+            run_doc = self.store.get_run(self.run_id, with_names=False) or {}
             run_meta = run_doc.get("meta") or {}
             crashed = bool(run_meta.get("reconciled") and not run_meta.get("stopped_batch"))
             engine_wdir = self.workdir / er.engine_id
@@ -1029,7 +1243,10 @@ class Campaign:
         message = None
         if status == "stopped" and self.stopped_batch and self.stopped_batch["engine"] == er.engine_id:
             sb = self.stopped_batch
-            if sb.get("batch") is None:
+            if sb.get("seeds_planned"):
+                message = (f"{sb['discarded']} molecule(s) had not run all {sb['seeds_planned']} seeds yet and will be redone, "
+                           "with every seed, on resume")
+            elif sb.get("batch") is None:
                 message = f"{sb['discarded']} molecule(s) were in progress and will be redone on resume"
             else:
                 message = (f"kept {sb['kept']} finished molecule(s) of the batch in progress; "
@@ -1087,10 +1304,14 @@ class Campaign:
 
             control_spread: Dict[str, float] = {}
             by_lig_summary: Dict[str, Dict[str, Any]] = {}
+            saved = 0
             for lig in subset:
                 entries = per_lig.get(lig.name) or []
                 original = self.back.get(lig.name, lig.name)
-                if not entries:
+                if len(entries) < len(seed_list):
+                    # A stop ended the seed loop before every planned seed had run for this molecule. Statistics over the seeds
+                    # that did run are not the replicate result the record claims (`seeds` is the whole plan), so nothing is
+                    # saved: the molecule stays unsettled and Continue docks it again with every seed.
                     continue
                 samples = []
                 pose_lists = []
@@ -1146,10 +1367,14 @@ class Campaign:
                 extras["_details"] = details
                 final_res = replace(rep_res, extras=extras)
                 self._save(final_res, batch=rep_batch)
+                saved += 1
                 meter.add(1)
                 self._progress(er.engine_id, meter, "batch" if isinstance(engine, BatchEngine) else "per_ligand")
 
-            existing_run = self.store.get_run(self.run_id) or {}
+            if saved < len(subset) and self._cancel.is_set():
+                self.stopped_batch = {"engine": er.engine_id, "batch": None, "kept": saved, "discarded": len(subset) - saved,
+                                      "keep_partial": self._keep_partial, "seeds_planned": len(seed_list)}
+            existing_run = self.store.get_run(self.run_id, with_names=False) or {}
             existing_meta = existing_run.get("meta") or {}
             existing_rep = (existing_meta.get("replicates") or {}).get(er.engine_id) or {}
             merged_by_ligand = {**dict(existing_rep.get("by_ligand") or {}), **by_lig_summary}
@@ -1216,7 +1441,7 @@ class Campaign:
             "roc_auc": roc_auc,
             "passed": passed,
         }
-        existing_cf = ((self.store.get_run(self.run_id) or {}).get("meta") or {}).get("controls_first") or {}
+        existing_cf = ((self.store.get_run(self.run_id, with_names=False) or {}).get("meta") or {}).get("controls_first") or {}
         by_engine = dict(existing_cf.get("by_engine") or {})
         by_engine[er.engine_id] = engine_doc
         all_passed = all(bool(entry.get("passed")) for entry in by_engine.values())
@@ -1267,7 +1492,13 @@ class Campaign:
     def _progress(self, engine_id: str, meter: ProgressMeter, source: str, **more: Any) -> None:
         payload = meter.payload()
         tally = self._counts.get(engine_id, {"done": 0, "failed": 0, "skipped": 0})
-        self._engine_state(engine_id, "running", progress=payload, **more)
+        # The event goes out for every molecule; the run document is rewritten (read, merged, written under the store lock)
+        # at most once a second per engine, when the batches change, and at the end. A per-molecule write at 100,000
+        # molecules held the store for the whole screen and made Stop, Pause and every snapshot queue behind it.
+        now = time.monotonic()
+        if "batches" in more or meter.done >= meter.total or now - self._progress_written.get(engine_id, -PROGRESS_WRITE_S) >= PROGRESS_WRITE_S:
+            self._progress_written[engine_id] = now
+            self._engine_state(engine_id, "running", progress=payload, **more)
         batch = more.get("batch")
         self._emit("engine.progress", engine=engine_id, source=source, **payload, failed=tally.get("failed", 0),
                    skipped=tally.get("skipped", 0), **{k: v for k, v in more.items() if k != "batch"},
@@ -1300,8 +1531,8 @@ class Campaign:
             job = JobSpec(inputs.receptor, lig, wdir, self.box, dict(inputs.params))
             engine.prepare(job)
             cmd = engine.build_command(job, exe)
-            self.commands.setdefault(er.engine_id, cmd)
-            self.store.update_meta(self.run_id, commands=self.commands)
+            if self.commands.setdefault(er.engine_id, cmd) is cmd:      # written once per engine, not once per molecule
+                self.store.update_meta(self.run_id, commands=self.commands)
             rc = self.backend.run(cmd, engine.working_directory(job, exe), env,
                                   self._logger(er.engine_id, lig.name, tail), self._cancel, er.timeout)
             if rc != 0:
@@ -1390,25 +1621,34 @@ class Campaign:
                 pass                                                 # stored with the result when the batch is parsed
 
         try:
-            batch = BatchSpec(inputs.receptor, chunk, wdir, self.box, {**inputs.params, "header": f"batch_{idx:05d}"})
+            params = er.params_for(inputs.params, bucket)                    # the values of this batch's band of free bonds, when the Plan has different ones per band
+            batch = BatchSpec(inputs.receptor, chunk, wdir, self.box, {**params, "header": f"batch_{idx:05d}"})
             self._clear_stale_outputs(wdir, chunk)
             engine.prepare_batch(batch)
             job_like = JobSpec(inputs.receptor, chunk[0], wdir, self.box, batch.params)
             cmd = engine.build_batch_command(batch, exe)
-            self.commands.setdefault(er.engine_id, cmd)
-            self.store.update_meta(self.run_id, commands=self.commands)
+            if self.commands.setdefault(er.engine_id, cmd) is cmd:          # written once per engine, not once per batch
+                self.store.update_meta(self.run_id, commands=self.commands)
+            self._note_band(er, bucket, params, cmd)
             t0 = time.monotonic()
             rc = self.backend.run(cmd, engine.working_directory(job_like, exe), env,
                                   self._logger(er.engine_id, f"batch_{idx:05d}", tail, reader, on_log_event),
                                   self._cancel, er.timeout)
             seconds = time.monotonic() - t0
             if rc != 0:
-                self._fail_all(er.engine_id, chunk, f"exit {rc}: " + " | ".join(list(tail)[-3:]), code="ENGINE_EXIT", batch=idx)
+                # A process that died (crash, out of memory, a timeout) may have finished molecules before it did: the engine
+                # says which (`parse_partial`), they are kept, and only the rest fail. Its time says nothing about a good batch.
+                kept = self._salvage_finished(engine, batch, reader, idx)
+                self._fail_all(er.engine_id, [l for l in chunk if l.name not in kept],
+                               f"exit {rc}: " + " | ".join(list(tail)[-3:]), code="ENGINE_EXIT", batch=idx)
+                seconds = 0.0
             else:
                 results = (engine.parse_batch(batch, "\n".join(tail), log=reader) if reader is not None   # type: ignore[call-arg]
                            else engine.parse_batch(batch, "\n".join(tail)))
                 for res in results:
                     self._save(res, batch=idx)
+                if not any(res.error is None and res.score is not None for res in results):
+                    seconds = 0.0                                     # an engine that refused everything at once sets no rate either
             meter.done = done_before + len(chunk)                     # the batch is the unit of truth once it ends
             return seconds
         except CancelledError:
@@ -1424,6 +1664,32 @@ class Campaign:
             self._fail_all(er.engine_id, chunk, f"{type(exc).__name__}: {exc}", code="ENGINE_EXCEPTION", batch=idx)
             meter.done = done_before + len(chunk)
             return 0.0
+
+    def _note_band(self, er: EngineRun, bucket: int, params: Dict[str, Any], cmd: List[str]) -> None:
+        """Keep what a band of free bonds ran with, once per band and session: the Record says it (`observed.buckets`), the way the screen's document says
+        what the engine ran with as a whole. Only an engine whose Plan shows different values per band has anything to say."""
+        key = (er.engine_id, bucket)
+        if not er.bucket_params or key in self._bands_noted:
+            return
+        self._bands_noted.add(key)
+        from .record import redact
+        bounds = list(er.buckets)
+        settings = {k: v for k, v in params.items() if k not in ("maps_fld", "flexres", "header")}      # files of this computer are not settings
+        self.store.update_meta(self.run_id, bucket_runs={er.engine_id: {str(bucket): {
+            "max_free_bonds": bounds[bucket] if bucket < len(bounds) else None, "params": settings, "command": redact([str(c) for c in cmd])}}})
+
+    def _salvage_finished(self, engine: BatchEngine, batch: BatchSpec, reader: Any, idx: int) -> set:
+        """Save the molecules of a batch whose process died that the engine had finished writing; returns their (safe) names.
+        An engine that cannot tell what it finished (no `parse_partial`) keeps nothing."""
+        if not hasattr(engine, "parse_partial"):
+            return set()
+        try:
+            kept = engine.parse_partial(batch, reader)               # type: ignore[attr-defined]
+        except Exception:                                            # noqa: BLE001  a salvage that cannot be read keeps nothing
+            return set()
+        for res in kept:
+            self._save(res, batch=idx)
+        return {res.ligand for res in kept}
 
     @staticmethod
     def _clear_stale_outputs(wdir: Path, chunk: List[Ligand]) -> None:

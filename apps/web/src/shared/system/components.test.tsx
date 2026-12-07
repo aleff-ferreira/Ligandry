@@ -76,6 +76,26 @@ describe('PreflightRow', () => {
     render(wrap(<ul><PreflightRow check={{ ...base, status: 'fix', fixes: [{ id: 'w', label: 'Move to WSL2', kind: 'command', command: { text: 'wsl --set-version Ubuntu 2', needs_root: false } }] }} /></ul>));
     expect(screen.getByText('wsl --set-version Ubuntu 2')).toBeTruthy();
   });
+  // N081: a row that is still being checked drew a skeleton in place of its detail, whatever the detail said, so what the server had to say about it ("Looking for a
+  // graphics card...", a result that is in but not final) never reached the page. The skeleton is for a row that has nothing to say yet.
+  it('shows the detail of a row that is still being checked, beside the word for its status', () => {
+    const { container } = render(wrap(<ul><PreflightRow check={{ ...base, status: 'pending', detail: 'Asking nvidia-smi for the cards...' }} /></ul>));
+    expect(screen.getByText('Asking nvidia-smi for the cards...')).toBeTruthy();
+    expect(container.querySelector('[data-status="pending"]')?.textContent?.trim().length ?? 0).toBeGreaterThan(0);
+    expect(container.querySelector('[aria-busy="true"]')).toBeNull();
+  });
+  it('draws the skeleton for a row that is still being checked and has no detail yet', () => {
+    const { container } = render(wrap(<ul><PreflightRow check={{ ...base, status: 'pending', detail: '' }} /></ul>));
+    expect(screen.queryByText('NVIDIA RTX 5070 Laptop')).toBeNull();
+    expect(container.querySelector('[aria-busy="true"]')).not.toBeNull();
+  });
+  it('shows the detail of every other status as before', () => {
+    for (const status of ['ok', 'note', 'fix', 'blocked', 'skipped'] as const) {
+      const { unmount } = render(wrap(<ul><PreflightRow check={{ ...base, status }} /></ul>));
+      expect(screen.getByText('NVIDIA RTX 5070 Laptop'), status).toBeTruthy();
+      unmount();
+    }
+  });
 });
 
 describe('SystemStepCard', () => {
@@ -215,6 +235,37 @@ describe('ComponentCard (UX_SPEC 7.1)', () => {
     render(wrap(<ComponentCard id="gnina" title="GNINA" state="installed" onAction={{ selftest: () => undefined }} disabledReasons={{ update: 'You have the pinned version.' }} />));
     expect(screen.getByText('You have the pinned version.')).toBeTruthy();
     expect((screen.getByRole('button', { name: 'Update' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+// H8: an engine with no self-test (Vina-GPU) stays in `check_again` for ever, because the server has nothing to check it with. Its card showed "Check again" in the amber of a
+// pending check and offered a self-test it cannot run. The state stays what the server sent; the card says what is true: there is no self-test, so there is nothing to run again.
+describe('ComponentCard of an engine that has no self-test', () => {
+  const noTest = { selftest: () => undefined };
+
+  it('keeps the state of the card, reads No self-test in a neutral chip, and offers neither Check again nor Run self-test', () => {
+    expect(cardPlan('check_stale', { noSelfTest: true })).toMatchObject({ kind: 'info', word: 'no_selftest', primary: null, secondary: [] });
+    const { container } = render(wrap(<ComponentCard id="vina-gpu" title="Vina-GPU" state="check_stale" noSelfTest selfTestText="This engine has no self-test." onAction={noTest} />));
+    expect(container.querySelector('[data-component-card]')?.getAttribute('data-state')).toBe('check_stale');
+    expect(container.querySelector('[data-status]')?.getAttribute('data-status')).toBe('info');
+    expect(container.textContent).toContain('No self-test');
+    expect(container.textContent).toContain('This engine has no self-test.');
+    expect(container.textContent).not.toContain('Check again');
+    expect(screen.queryByRole('button', { name: 'Run self-test' })).toBeNull();
+  });
+
+  it('does not change an engine that has one: Check again, amber, and the self-test to run', () => {
+    expect(cardPlan('check_stale', { noSelfTest: false })).toMatchObject({ kind: 'heads_up', word: 'check_again', primary: 'selftest' });
+    const { container } = render(wrap(<ComponentCard id="gnina" title="GNINA" state="check_stale" onAction={noTest} />));
+    expect(container.querySelector('[data-status]')?.getAttribute('data-status')).toBe('heads_up');
+    expect(container.textContent).toContain('Check again');
+    expect(screen.getByRole('button', { name: 'Run self-test' })).toBeTruthy();
+  });
+
+  it('changes nothing for the other states: a broken engine with no self-test is still repaired, an installed one still updates', () => {
+    expect(cardPlan('needs_repair', { noSelfTest: true })).toMatchObject({ primary: 'repair' });
+    expect(cardPlan('update_available', { noSelfTest: true })).toMatchObject({ primary: 'update' });
+    expect(cardPlan('installed', { noSelfTest: true })).toMatchObject({ primary: 'selftest' });
   });
 });
 

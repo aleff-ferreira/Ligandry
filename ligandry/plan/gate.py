@@ -20,8 +20,8 @@ from ..paths import get_home
 from ..prep.grid import supplied_grid_hash
 from ..prep.tools import PrepError
 from .audit import read_audit
-from .models import DiffChange, Plan, PlanDiff, Verdict, RIGID_ACK_TEXT_VERSION
-from .plan import PlanContext, file_sha
+from .models import DiffChange, Plan, PlanDiff, Verdict, REMAINDER_ANSWERS, RIGID_ACK_TEXT_VERSION
+from .plan import PlanContext, file_sha, library_control_roles
 from .planner import plan_from_legacy, reads_a_file, run_config
 from .store import NotFound, PlanStore
 from .store import data_dir as store_data_dir
@@ -85,7 +85,36 @@ def _receptor_changes(receptor: Dict[str, Any], private: Dict[str, Any]) -> List
         if used_now != recorded:
             return [DiffChange(path="inputs.receptor.sha256", label="protein file", before=recorded, after=used_now,
                                text="Changed since you looked: protein file")]
+    # The file the engines read is the prepared one, and the plan's hash and the Record cover it. A protein prepared again after Review (a
+    # histidine override changes the prepared file and not the structure it was made from) is a protein other than the one that was reviewed.
+    prepared, prepared_recorded = private.get("prepared_receptor_path"), private.get("prepared_receptor_sha256")
+    if prepared and prepared_recorded:
+        prepared_now = file_sha(Path(prepared)) if Path(prepared).is_file() else None
+        if prepared_now != prepared_recorded:
+            return [DiffChange(path="target.prepared.sha256", label="prepared protein", before=prepared_recorded, after=prepared_now,
+                               text="Changed since you looked: prepared protein")]
     return []
+
+
+def _control_changes(private: Optional[Dict[str, Any]]) -> List[DiffChange]:
+    """The flags (binder or not) of the plan's controls, as the plan saw them and as the molecule set has them now (N023). The plan lists its controls by
+    name and keeps the flags it read; the run reads them from the set when it starts, so a control flagged the other way, or un-flagged, in between would
+    start with roles the plan was not made with, and the hit gate and the ROC AUC would rest on them. A plan stored before it kept them has nothing to
+    compare, and a set that cannot be read is refused by the start itself (`api.runs._control_roles`)."""
+    planned = (private or {}).get("control_roles")
+    library_id, names = (private or {}).get("library_id"), (private or {}).get("controls") or []
+    if planned is None or not library_id or not names:
+        return []
+    try:
+        now = library_control_roles(library_id, names)
+    except Exception:                                              # noqa: BLE001  not readable: the start says so
+        return []
+    changed = sorted(name for name in set(planned) | set(now) if planned.get(name) != now.get(name))
+    if not changed:
+        return []
+    shown = ", ".join(changed[:5]) + (f" and {len(changed) - 5} more" if len(changed) > 5 else "")
+    return [DiffChange(path="molecules.controls", label="control flags", before={n: planned[n] for n in changed if n in planned},
+                       after={n: now[n] for n in changed if n in now}, text=f"Changed since you looked: the control flags of {shown}")]
 
 
 def stale_inputs(plan: Dict[str, Any], prefix: Optional[Path], private: Optional[Dict[str, Any]],
@@ -96,6 +125,7 @@ def stale_inputs(plan: Dict[str, Any], prefix: Optional[Path], private: Optional
     receptor = inputs.get("receptor") or {}
     if private and private.get("receptor_path") and receptor.get("sha256"):
         changes.extend(_receptor_changes(receptor, private))
+    changes.extend(_control_changes(private))
     molecules = inputs.get("molecules") or {}
     if library_doc is not None and molecules.get("sha256"):
         now = file_sha(library_doc) if library_doc.is_file() else None
@@ -119,6 +149,19 @@ def stale_inputs(plan: Dict[str, Any], prefix: Optional[Path], private: Optional
                 changes.append(DiffChange(path=f"engines.{engine['id']}.installed", label=f"engine {engine.get('name', engine['id'])}",
                                           before=True, after=False, text=f"Changed since you looked: {engine.get('name', engine['id'])} is no longer installed"))
     return PlanDiff(changes=changes, comparable=True)
+
+
+def _answer_not_offered_any_more(plan: Dict[str, Any]) -> Optional[DiffChange]:
+    """The remainder Decision of a Plan made before `pause_and_ask` was taken away is answered with it. No run waits for a person, so sealing that
+    Plan would put "the screen pauses and asks you" in a Record whose screen did nothing of the kind: the Plan is stale, and the page that
+    computes it again (from the draft, which asks the question again) is the way on."""
+    for decision in plan.get("decisions") or []:
+        option = (decision.get("answered_by") or {}).get("option")
+        if decision.get("kind") == "over_limit_remainder" and option and option not in REMAINDER_ANSWERS:
+            label = "answer about the molecules not checked yet"
+            return DiffChange(path="decisions.over_limit_remainder", label=label, before=option, after=None,
+                              text=f"Changed since you looked: the {label} ({option.replace('_', ' ')}) is not offered any more")
+    return None
 
 
 def _unhealthy(plan: Dict[str, Any], prefix: Path) -> Optional[Dict[str, Any]]:
@@ -171,6 +214,9 @@ def _verdict(plan: Dict[str, Any], private: Dict[str, Any], draft: Optional[Dict
         return Verdict(ok=False, code="RIGID_ACK_REQUIRED", title="Docking a rigid body needs your acknowledgement.",
                        cause=ack_problems[0].get("cause"), plan=plan, legacy=legacy)
     diff = stale_inputs(plan, prefix, private, library_doc)
+    gone = _answer_not_offered_any_more(plan)
+    if gone is not None:
+        diff.changes.append(gone)
     if diff.changes:
         changed = [c.label for c in diff.changes]
         return Verdict(ok=False, code="PLAN_STALE", title="The plan changed. Review the changes.",
@@ -192,7 +238,7 @@ def _verdict(plan: Dict[str, Any], private: Dict[str, Any], draft: Optional[Dict
     if unhealthy:
         return Verdict(ok=False, code="ENGINE_UNHEALTHY", title=f"{unhealthy['name']} cannot start.", cause=unhealthy["message"] or None,
                        plan=plan, legacy=legacy)
-    config = run_config(plan, private, draft, name=name)
+    config = run_config(plan, private, draft, name=name, ledger=ledger)
     return Verdict(ok=True, title=plan.get("start_label", ""), message=plan.get("start_label", ""), run_config=config, plan=plan,
                    audits=_audits_for(plan, private, ledger), legacy=legacy)
 
@@ -238,9 +284,13 @@ def check_startable(plan: Union[Plan, Dict[str, Any], None] = None, prefix: Opti
             merged = dict(config)
             planned = verdict.run_config or {}
             skips = {e["engine_id"]: e.get("skip") or {} for e in planned.get("engines", [])}
-            merged["engines"] = [{**e, "skip": {**(e.get("skip") or {}), **skips.get(e.get("engine_id"), {})}} for e in config.get("engines", [])]
+            remainders = {e["engine_id"]: e.get("remainder_policy") for e in planned.get("engines", [])}
+            merged["engines"] = [{**e, "skip": {**(e.get("skip") or {}), **skips.get(e.get("engine_id"), {})},
+                                  "remainder_policy": remainders.get(e.get("engine_id"))} for e in config.get("engines", [])]
             for key in ("flexibility", "overrides", "reads_file", "ligand_dir", "plan_id", "plan_hash", "seeds"):
                 merged[key] = planned.get(key)
+            if planned.get("audited_by_plan") is not None:
+                merged["audited_by_plan"] = planned["audited_by_plan"]
             if not merged.get("flexibility"):
                 merged["flexibility"] = private_doc.get("flexibility")
             verdict.run_config = merged

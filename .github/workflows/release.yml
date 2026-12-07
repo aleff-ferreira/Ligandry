@@ -1,7 +1,9 @@
 # Automated Release & Wheel Integrity Pipeline.
 # Triggered when a semantic version tag (`v*.*.*`) is pushed (or manually via workflow_dispatch).
-# Builds the production web interface into `ligandry/web`, builds the pure-Python wheel + `.sha256` sidecar,
-# verifies wheel contents & checksum (matching `install.sh` and `ligandry update`), and publishes them to GitHub Releases.
+# Two jobs. `build` checks out the tagged commit, runs the backend suite and `npm run check` on it, builds the production web interface into
+# `ligandry/web`, builds the pure-Python wheel + `.sha256` sidecar, and verifies wheel contents & checksum (matching `install.sh` and
+# `ligandry update`). It holds a read-only token. `publish` is the only job that can write to the repository: it attaches what `build` made to the
+# GitHub Release, and only when `build` passed and a tag is being released.
 name: release
 
 on:
@@ -16,14 +18,20 @@ on:
         default: ''
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
-    name: build, verify & publish release wheel
+  build:
+    name: test, build & verify release wheel
     runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The commit to build is the tag's. Without `ref`, a manual run with a tag input built the branch it was started from and attached that
+          # to the tag's release. The input wins over the ref the run started on; with neither a tag, this is a dry run on the dispatching branch.
+          ref: ${{ github.event.inputs.tag || github.ref }}
       - uses: actions/setup-node@v4
         with:
           node-version-file: apps/web/.nvmrc
@@ -34,19 +42,53 @@ jobs:
           enable-cache: true
           cache-dependency-glob: "pyproject.toml"
 
-      - name: Verify release tag and canonical version parity
+      # One answer to "which tag is this": the input when there is one, else the pushed tag, else none (a dry run). The publish job reads it too.
+      - name: Which tag is this, and is the checkout its commit
+        id: tag
         env:
           INPUT_TAG: ${{ github.event.inputs.tag }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
         run: |
-          if [ "$REF_TYPE" = "tag" ]; then
-            python3 scripts/check_version.py --tag "$REF_NAME"
-          elif [ -n "$INPUT_TAG" ]; then
-            python3 scripts/check_version.py --tag "$INPUT_TAG"
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          elif [ "$REF_TYPE" = "tag" ]; then
+            TAG="$REF_NAME"
+          else
+            TAG=""
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if [ -n "$TAG" ]; then
+            HEAD_COMMIT="$(git rev-parse HEAD)"
+            TAG_COMMIT="$(git rev-list -n1 "refs/tags/$TAG")"
+            echo "release tag $TAG -> $TAG_COMMIT; checked out $HEAD_COMMIT"
+            if [ "$HEAD_COMMIT" != "$TAG_COMMIT" ]; then
+              echo "::error::the checkout ($HEAD_COMMIT) is not the commit $TAG points to ($TAG_COMMIT)"
+              exit 1
+            fi
+          else
+            echo "no tag: a dry-run build of $(git rev-parse HEAD), nothing will be published"
+          fi
+
+      - name: Verify release tag and canonical version parity
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          if [ -n "$TAG" ]; then
+            python3 scripts/check_version.py --tag "$TAG"
           else
             python3 scripts/check_version.py
           fi
+
+      # The suite python.yml runs on a pull request, on the commit being released: a tag pushed from a commit whose checks failed (or never
+      # ran, python.yml does not run on a tag) must not reach the wheel that `ligandry update` and install.sh fetch. This is before the web
+      # build, so the tree carries the placeholder page, as in python.yml.
+      - name: Backend tests and skip budget
+        run: |
+          uv venv --python 3.12 .venv
+          uv pip install --python .venv/bin/python -e ".[server,dev]"
+          .venv/bin/python -m pytest -q -rs --junitxml=junit.xml
+          .venv/bin/python scripts/check_skip_budget.py junit.xml
 
       - name: Build production web interface into ligandry/web
         working-directory: apps/web
@@ -120,11 +162,23 @@ jobs:
             dist/ligandry-*-py3-none-any.whl.sha256
           retention-days: 30
 
+  # The only job with a token that can write. It runs after `build` passed, only for a tag, and does nothing but attach the files `build` verified.
+  publish:
+    name: publish assets to the GitHub Release
+    needs: build
+    if: needs.build.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-dist
+          path: dist
       - name: Publish assets to GitHub Release
-        if: github.ref_type == 'tag' || github.event.inputs.tag != ''
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.tag }}
+          tag_name: ${{ needs.build.outputs.tag }}
           append_body: true
           generate_release_notes: true
           files: |

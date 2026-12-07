@@ -1,7 +1,7 @@
 """Box suggestion, box checks, cost price tag and the geometric pocket scan (NEW.POCKET, UX_SPEC 4.2).
 
-Everything here is computed on the server from the target's atom table (`prep/receptor_analysis.atom_table`), so the
-page contains no rule (L2). Every ceiling that belongs to an engine is read from the engine object
+Everything here is computed on the server from the target's atom table (`prep/receptor_analysis.atom_table_of`: the model,
+chains and residues the target's choices give), so the page contains no rule (L2). Every ceiling that belongs to an engine is read from the engine object
 (`Engine.constraints()`, the engine module's own statement of what it refuses, with its evidence) and, when a probe or
 the engine's headers were stored for it (`plan.limits`), from that document; this module holds **no engine number**.
 The `source` of a limit follows API_CONTRACT 2.5: `probe` or `headers` when such a document exists, `table` when the
@@ -17,7 +17,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -57,7 +57,7 @@ BOX_CAPABILITIES = ("needs_box", "needs_box_or_reference", "needs_grid_maps")
 # contract source is `table`; `probe` and `headers` only come from a stored limits document (plan.limits).
 TABLE_SOURCES = ("engine_message", "measurement", "inference", "adapter", "table")
 
-_RES_REF = re.compile(r"^(?:(?P<chain>[A-Za-z0-9]{1,2}):)?(?:[A-Z]{3})?(?P<lo>-?\d+)(?:-(?P<hi>-?\d+))?(?P<icode>[A-Z])?$")
+_RES_REF = re.compile(r"^(?:(?P<chain>[A-Za-z0-9]{1,4}):)?(?:[A-Z]{3})?(?P<lo>-?\d+)(?:-(?P<hi>-?\d+))?(?P<icode>[A-Z])?$")
 
 
 class BoxError(ValueError):
@@ -68,6 +68,15 @@ class BoxError(ValueError):
         self.code = code
 
 
+class ResidueRef(NamedTuple):
+    """One reference of a residue list (`parse_residue_selection`): `A:461`, `A:461A` or the range `A:10-20`."""
+    chain: Optional[str]
+    first: int
+    last: int
+    icode: str = ""           # the insertion code written after the number (after the last number of a range); "" = none written
+    span: bool = False        # written as a range
+
+
 # ---- the atom table -------------------------------------------------------------------------------
 class AtomTable:
     """Column arrays of one model; built once per target and cached as JSON by `ligandry.targets`."""
@@ -76,7 +85,7 @@ class AtomTable:
         self.xyz = np.array([d["x"], d["y"], d["z"]], dtype=float).T if d["x"] else np.zeros((0, 3))
         self.chain = np.array(d["chain"], dtype=object)
         self.resseq = np.array(d["resseq"], dtype=int)
-        self.icode = np.array(d["icode"], dtype=object)
+        self.icode = np.array([(c or "").strip() for c in d["icode"]], dtype=object)       # "" = no insertion code
         self.resname = np.array(d["resname"], dtype=object)
         self.name = np.array(d["name"], dtype=object)
         self.element = np.array(d["element"], dtype=object)
@@ -100,10 +109,19 @@ class AtomTable:
             mask &= self.resseq == resseq
         return mask
 
-    def residues(self, refs: Sequence[Tuple[Optional[str], int, int]]) -> np.ndarray:
+    def residues(self, refs: Sequence[ResidueRef]) -> np.ndarray:
+        """The atoms (hydrogens and waters left out) of the residues the references name. A reference without a range names the
+        residue with that number and that insertion code (none when none is written); a range names every residue numbered from its
+        first to its last, insertion codes included, and a code at its end stops the last number there (API_CONTRACT 5.6)."""
         mask = np.zeros(len(self), dtype=bool)
-        for chain, lo, hi in refs:
-            m = (self.resseq >= lo) & (self.resseq <= hi) & ~self.hydrogen & ~self.water
+        for chain, first, last, icode, span in refs:
+            if span:
+                m = (self.resseq >= first) & (self.resseq <= last)
+                if icode:
+                    m &= ~((self.resseq == last) & (self.icode > icode))      # "" sorts before "A": 461A keeps 461 and 461A, not 461B
+            else:
+                m = (self.resseq == first) & (self.icode == icode)
+            m &= ~self.hydrogen & ~self.water
             if chain:
                 m &= self.chain == chain
             mask |= m
@@ -116,8 +134,15 @@ class AtomTable:
         return list(seen)
 
 
-def parse_residue_selection(text: str) -> List[Tuple[Optional[str], int, int]]:
-    """`A:461, B:466, A:10-20, 455` -> [(chain or None, first, last)]; raises BoxError on text it cannot read."""
+def parse_residue_selection(text: str) -> List[ResidueRef]:
+    """`A:461, A:461A, B:466, A:10-20, 455` -> [ResidueRef(chain or None, first, last, insertion code, written as a range)]; raises
+    BoxError on text it cannot read.
+
+    A reference names a residue as the structure does, `chain:number` and the insertion code when it has one (the contract's
+    `chain:resnum[icode]`, 5.6): `A:461A` is the residue inserted after 461 and `A:461` is 461 itself, not 461A, so the ids the server
+    returns (`A:THR461A`) select exactly what they name. A range takes every residue numbered in it, insertion codes included; a code at
+    its end (`A:10-20B`) stops the last number there. A range written backwards (`A:20-10`) is read the other way round, but not when
+    it carries a code: the code would belong to the wrong end."""
     refs = []
     for token in re.split(r"[,\s;]+", text.strip()):
         if not token:
@@ -126,8 +151,12 @@ def parse_residue_selection(text: str) -> List[Tuple[Optional[str], int, int]]:
         if not m:
             raise BoxError("BOX-PICK-TEXT", f"'{token}' is not a residue: write chain:number, for example A:461 or A:10-20")
         lo = int(m.group("lo"))
-        hi = int(m.group("hi")) if m.group("hi") else lo
-        refs.append((m.group("chain"), min(lo, hi), max(lo, hi)))
+        span = m.group("hi") is not None
+        hi = int(m.group("hi")) if span else lo
+        icode = m.group("icode") or ""
+        if span and icode and hi < lo:
+            raise BoxError("BOX-PICK-TEXT", f"'{token}' is not a residue: write chain:number, for example A:461 or A:10-20")
+        refs.append(ResidueRef(m.group("chain"), min(lo, hi), max(lo, hi), icode, span))
     if not refs:
         raise BoxError("BOX-PICK-EMPTY", "No residues were given.")
     return refs

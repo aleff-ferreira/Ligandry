@@ -26,6 +26,29 @@ def test_all_manifests_load_and_profiles_are_valid():
         cat.resolve(ids)  # raises on unknown id or cycle
 
 
+def test_every_manifest_passes_the_pinning_and_explanation_linter():
+    """F313: `validate_component` checks what the supply chain and the step cards rely on (a pinned tag, commit and sha256 for everything that is
+    downloaded, a title and a reason on every step) and nothing called it: three steps had no reason and no test noticed."""
+    from ligandry.components import validate_component
+
+    cat = Catalog.load()
+    problems = [p for comp in cat.components.values() for p in validate_component(comp, cat.components)]
+    assert problems == []
+
+
+def test_the_linter_does_catch_an_unpinned_download_and_a_step_without_its_reason():
+    from ligandry.components import Component, validate_component
+
+    cat = Catalog.load()
+    bad = Component(id="bad", name="Bad", group="engine", description="a component made for this test", title="Bad", why="for the test", install=[
+        {"type": "git", "title": "Get it", "why": "source", "url": "https://example.test/x.git"},                       # no commit
+        {"type": "download", "title": "Fetch it", "why": "data", "url": "https://example.test/x", "dest": "/tmp/x"},         # no sha256
+        {"type": "github_release", "repo": "a/b", "tag": "v1", "asset": "x", "sha256": "0" * 64},                          # no title, no why
+    ])
+    found = validate_component(bad, cat.components)
+    assert any("must pin a commit" in p for p in found) and any("download without sha256" in p for p in found) and any("missing title or why" in p for p in found)
+
+
 def test_resolve_puts_dependencies_first():
     order = [c.id for c in Catalog.load().resolve(["gnina"])]
     assert order == ["core", "cuda-core", "cuda-dnn", "gnina"]

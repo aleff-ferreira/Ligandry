@@ -7,7 +7,7 @@ import { isHydrogen, isMetal, symbolOf, vdwRadius } from './elements';
 import { insideBox } from './box';
 import { POCKET_CUTOFF, STICK_RESIDUES } from './limits';
 import { elementSlot, SLOT } from './palette';
-import { isPolymerResidue, type Structure } from './structure';
+import { isPolymerResidue, isWaterResidue, type Structure } from './structure';
 import { sampleTubes } from './tube';
 import { vadd, vscale } from './math';
 import { countRoles, type RoleCounts } from './roles';
@@ -210,7 +210,7 @@ export function buildReceptor(s: Structure): ReceptorBuild {
   // Pickable spheres: one per C-alpha (kind residue), then one per hetero atom (kind atom). `refs` index `picked`.
   const picked: { kind: 'residue' | 'atom'; atom: number }[] = [];
 
-  const { traces } = polymerTraces(s);
+  const { traces, residues: traced } = polymerTraces(s);
   const total = [...traces.values()].reduce((n, t) => n + t.idx.length, 0);
   const sub = SUBDIVISIONS.find((t) => total <= t.upTo)!.sub;
 
@@ -237,12 +237,17 @@ export function buildReceptor(s: Structure): ReceptorBuild {
     }
   }
 
-  // Hetero groups kept in the receptor file (cofactors, metals, ions): sticks with element colours.
+  // Hetero groups kept in the receptor file (cofactors, metals, ions): sticks with element colours. A HETATM record that is no
+  // standard residue is one. So is a residue written as ATOM that no trace runs through (no C-alpha, no C4') and that is no water:
+  // the prepared receptor is a PDBQT converted to PDB with its record names kept, and a PDBQT writes a zinc, a calcium or a kept
+  // cofactor as ATOM like the protein. Left out, those were invisible (and missing from the legend), while the dot surface is
+  // computed around every heavy atom and so floated around them.
   const hetResidues: number[] = [];
   const cofactors: string[] = [];
   for (let ri = 0; ri < s.residues.length; ri += 1) {
     const res = s.residues[ri]!;
-    if (!res.hetero || isPolymerResidue(res.name)) continue;
+    if (isPolymerResidue(res.name)) continue;
+    if (!res.hetero && (traced.has(ri) || isWaterResidue(res.name))) continue;
     hetResidues.push(ri);
     if (!cofactors.includes(res.name)) cofactors.push(res.name);
   }

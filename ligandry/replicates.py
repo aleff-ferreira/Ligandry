@@ -33,28 +33,41 @@ def _percentile(sorted_vals: Sequence[float], q: float) -> float:
     return float(sorted_vals[lo] * (1.0 - frac) + sorted_vals[hi] * frac)
 
 
-def score_stats(samples: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
-    """Summarize seed-level score and convergence observations for one (cell, ligand)."""
+def score_stats(samples: Sequence[Dict[str, Any]], planned: Optional[int] = None) -> Dict[str, Any]:
+    """Summarize seed-level score and convergence observations for one (cell, ligand).
+
+    A seed is converged only when the engine said its own convergence test ended the search; one that stopped at a limit is
+    not, and one whose engine said nothing (every engine but AutoDock-GPU) is counted apart in `n_convergence_unknown`, never
+    as converged. `convergence_rate` is converged seeds over the seeds that were planned (`planned`, else the seeds observed),
+    and None when no seed's convergence was explained at all, so a screen of engines that say nothing never reads 100 %."""
     n_seeds = len(samples)
+    n_planned = max(int(planned), n_seeds) if planned else n_seeds
     valid_scores: List[float] = []
-    n_converged = 0
+    n_converged = n_unknown = 0
     for s in samples:
         status = s.get("status")
         valid = s.get("valid", True) is not False
         score = s.get("score")
         at_limit = ended_at_limit(s.get("stop"))
-        if status == "done" and valid and at_limit is not True:
-            n_converged += 1
+        if status == "done" and valid:
+            if at_limit is False:
+                n_converged += 1
+            elif at_limit is None:
+                n_unknown += 1
         if status == "done" and valid and isinstance(score, (int, float)) and math.isfinite(float(score)):
             valid_scores.append(float(score))
 
     n_succeeded = len(valid_scores)
-    convergence_rate = round(n_converged / n_seeds, 4) if n_seeds > 0 else None
+    n_explained = sum(1 for s in samples if s.get("status") == "done" and s.get("valid", True) is not False
+                      and ended_at_limit(s.get("stop")) is not None)
+    convergence_rate = round(n_converged / n_planned, 4) if n_planned > 0 and n_explained > 0 else None
     if not valid_scores:
         return {
             "n_seeds": n_seeds,
+            "n_planned": n_planned,
             "n_succeeded": 0,
             "n_converged": n_converged,
+            "n_convergence_unknown": n_unknown,
             "convergence_rate": convergence_rate,
             "mean": None,
             "sd": None,
@@ -70,8 +83,10 @@ def score_stats(samples: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     q1, q3 = _percentile(ordered, 0.25), _percentile(ordered, 0.75)
     return {
         "n_seeds": n_seeds,
+        "n_planned": n_planned,
         "n_succeeded": n_succeeded,
         "n_converged": n_converged,
+        "n_convergence_unknown": n_unknown,
         "convergence_rate": convergence_rate,
         "mean": round(mean_v, 4),
         "sd": round(sd_v, 4),
@@ -232,7 +247,7 @@ def aggregate_runs(
 
     per_ligand: List[Dict[str, Any]] = []
     for (lig, eid), samp in sorted(samples_by_key.items()):
-        s_stats = score_stats(samp)
+        s_stats = score_stats(samp, planned=len(seed_runs))      # a seed that never reached this molecule is one that did not converge
         p_stats = pose_stability(poses_by_key.get((lig, eid), []))
         per_ligand.append({
             "ligand": lig,

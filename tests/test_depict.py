@@ -1,11 +1,12 @@
 """The long-lived RDKit worker (`prep/depict_worker.py`) and its client (`prep/depict.py`): validation with plain-words
 reasons, descriptors and the pre-check flags, 2D depictions, structure files, peptides, and a restart after a crash.
-Needs the real `rdkit-meeko` environment of ~/.ligandry (read-only); skipped without it."""
+Needs the real `rdkit-meeko` environment of ~/.ligandry (read-only); skipped without it, and unless `LIGANDRY_TEST_REAL=1` (tests/real_env.py)."""
 
 from pathlib import Path
 
 import pytest
 
+import real_env
 from ligandry.library import split_sdf
 from ligandry.prep import depict
 from ligandry.prep.tools import PrepError, find_tool
@@ -16,6 +17,7 @@ REAL = Path.home() / ".ligandry"
 
 @pytest.fixture(scope="module")
 def worker():
+    real_env.require()
     try:
         python = find_tool(REAL, "meeko-python")
     except PrepError as exc:

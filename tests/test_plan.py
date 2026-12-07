@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 from pydantic import TypeAdapter
 
+import real_env
 from documented import documented, file_answer, operation, read_stream
 from ligandry.api import jobs as jobs_module, plan as plan_module
 from ligandry.api.app import app
@@ -153,7 +154,7 @@ def test_supplied_files_open_a_decision_that_blocks_start_until_answered(client,
     assert run["status"] == "done" and run["plan_id"] == plan["plan_id"]
     receipts = client.get(f"/api/runs/{run['id']}/receipts", params={"claim": "free_bonds"}).json()
     assert {(x["subject"]["ligand"], x["verdict"]) for x in receipts["rows"]} == {("a", "confirmed"), ("b", "confirmed")}
-    assert receipts["rows"][0]["planned"]["value"] in (5, 3) and receipts["rows"][0]["observed"]["basis"].startswith("engine:") or True
+    assert receipts["rows"][0]["planned"]["value"] in (5, 3) and receipts["rows"][0]["observed"]["basis"].startswith("engine:")
 
 
 def test_a_rigid_supplied_file_with_a_structure_is_a_rigid_body_decision(client, tmp_path):
@@ -308,19 +309,55 @@ def test_ledger_paging_is_bound_to_the_view(client, tmp_path):
     assert client.get("/api/plan/not-an-id").status_code == 404
 
 
+def test_ledger_filter_narrows_the_list_and_is_bound_to_its_cursor(client, tmp_path):
+    """F166: the free-bond brush of the flexibility page sends `filter=free:3..4` (the string `encodeFilters` writes); the server used to
+    drop it, so the page said it showed 3 to 4 free bonds over a list of every molecule."""
+    doc = draft_doc(tmp_path, supplied(tmp_path, {f"m{i:02d}": i for i in range(1, 8)}), decisions={"supplied_pdbqt": {"option": "dock_as_is"}})
+    pid = plan_of(client, doc)["plan_id"]
+
+    def ledger(**params):
+        return client.get(f"/api/plan/{pid}/ligands", params=params)
+
+    assert ledger().json()["total"] == 7
+    brushed = ledger(filter="free:3..4").json()
+    assert [r["name"] for r in brushed["rows"]] == ["m03", "m04"] and brushed["total"] == 2
+    assert "free:3..4" in brushed["applied"]["filter"]                    # the page can see what was applied
+    for spelling in ("free=3..4", "free 3..4", "v=1;free:3..4", "free>=3;free<=4", "free in 3,4"):
+        assert [r["name"] for r in ledger(filter=spelling).json()["rows"]] == ["m03", "m04"], spelling
+    assert [r["name"] for r in ledger(filter="free:..2").json()["rows"]] == ["m01", "m02"]      # an open end
+    assert [r["name"] for r in ledger(filter="free:6..").json()["rows"]] == ["m06", "m07"]
+    assert [r["name"] for r in ledger(filter="free!=1;atoms<=3", sort="-free").json()["rows"]] == ["m02"]   # more than one count, with a sort
+    assert ledger(filter="free:3..4", q="m04").json()["total"] == 1       # beside the search and the status filters
+    assert ledger(filter="free:3..4", status="flags").json()["total"] == 2
+    assert ledger(filter="free:8..9").json()["total"] == 0
+
+    # a page cursor belongs to the view it was made for, the filter included (API_CONTRACT 1.4)
+    first = ledger(filter="free:2..6", limit=2).json()
+    assert first["next_cursor"] and first["total"] == 5
+    assert [r["name"] for r in ledger(filter="free:2..6", limit=2, cursor=first["next_cursor"]).json()["rows"]] == ["m04", "m05"]
+    for other in ({"filter": "free:3..4"}, {}):
+        r = ledger(limit=2, cursor=first["next_cursor"], **other)
+        assert r.status_code == 422 and r.json()["error"]["code"] == "E_CURSOR"
+
+    # a clause the ledger cannot read is an answer, not a silently unfiltered list
+    for bad in ("mw<=500", "free:a..b", "free ~ 3", "free"):
+        r = ledger(filter=bad)
+        assert r.status_code == 422 and r.json()["error"]["code"] == "E_VALIDATION", bad
+
+
 def test_a_sampled_audit_blocks_start_until_the_remainder_policy_is_chosen(client, tmp_path):
     doc = draft_doc(tmp_path, supplied(tmp_path, {f"m{i:02d}": 1 for i in range(12)}), decisions={"supplied_pdbqt": {"option": "dock_as_is"}},
                     audit={"mode": "sample", "sample_size": 10, "seed": 7})
     plan = plan_of(client, doc)
     assert plan["audit"]["status"] == "sampled" and plan["audit"]["method"] == "stratified_sample" and plan["audit"]["audited"] == 10
     remainder = next(d for d in plan["decisions"] if d["kind"] == "over_limit_remainder")
-    assert [o["id"] for o in remainder["options"]] == ["skip_and_list", "fail_visibly", "pause_and_ask"] and not any(o["recommended"] for o in remainder["options"])
+    assert [o["id"] for o in remainder["options"]] == ["skip_and_list", "fail_visibly"] and not any(o["recommended"] for o in remainder["options"])
     assert not plan["can_start"] and any(n["code"] == "X-SAMPLED-AUDIT" for n in plan["notices"])
     rows = client.get(f"/api/plan/{plan['plan_id']}/ligands").json()["rows"]
     assert sum(1 for r in rows if r["engines"]["fakepdbqt"]["text"] == "checked when prepared") == 2
-    doc["over_limit_remainder"] = "pause_and_ask"
+    doc["over_limit_remainder"] = "skip_and_list"
     plan = plan_of(client, doc)
-    assert plan["can_start"] and plan["audit"]["remaining_policy"] == "pause_and_ask" and "pauses and asks you" in plan["sentence_plain"]
+    assert plan["can_start"] and plan["audit"]["remaining_policy"] == "skip_and_list" and "skipped and listed" in plan["sentence_plain"]
 
 
 # ---- the planner on its own, and what the page never computes ---------------------------------------------------------------------
@@ -457,7 +494,9 @@ def test_the_audit_stream_is_documented_validates_and_ends_alone_once_the_job_is
 
 
 def test_a_real_audit_streams_only_events_the_stream_documents(home, client, tmp_path):
-    """The audit job runs the real Meeko worker; every event it streams is one of `PlanStreamEvent`, in contract order."""
+    """The audit job runs the real Meeko worker; every event it streams is one of `PlanStreamEvent`, in contract order.
+    Needs the owner's installation: only with `LIGANDRY_TEST_REAL=1` (tests/real_env.py)."""
+    real_env.require()
     real = Path.home() / ".ligandry" / "envs"
     if not (real / "rdkit-meeko").is_dir():
         pytest.skip("the rdkit-meeko environment is not installed")

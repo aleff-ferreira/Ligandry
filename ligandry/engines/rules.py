@@ -32,6 +32,8 @@ GNINA_EXHAUSTIVENESS_BY_VOLUME = ((27_000.0, 8), (64_000.0, 16), (216_000.0, 32)
 # Boltz-2 affinity head: documented limits (engine-params 3.4 [U]).
 BOLTZ_AFFINITY_MAX_ATOMS = 128
 BOLTZ_AFFINITY_TRAINED_ATOMS = 56
+# CellGemma: the whole model in bf16 needs about 15.4 GiB of graphics memory (docs/design/notes/cellgemma.md); below this the worker quantises.
+CELLGEMMA_BF16_MIN_GB = 18
 RIGID_ENGINES = "AutoDock-GPU, Vina-GPU and GNINA"
 
 
@@ -40,7 +42,7 @@ class Context:
     """What a rule may look at. Everything optional: a rule that lacks its inputs stays silent."""
     params: Dict[str, Any] = field(default_factory=dict)
     free_bonds: Sequence[int] = ()                 # written torsions per molecule, from the audit
-    ligand_atoms: Sequence[int] = ()               # atoms per molecule (hydrogens included), for Boltz-2
+    ligand_atoms: Sequence[int] = ()               # HEAVY atoms per molecule, for Boltz-2: it removes the hydrogens before it counts (schema.py)
     n_molecules: Optional[int] = None
     box_size: Optional[Sequence[float]] = None     # angstrom
     has_reference: bool = False                    # a reference molecule exists for autobox / flexdist
@@ -49,10 +51,11 @@ class Context:
     workers: int = 1
     cpu_count: Optional[int] = None
     gpu_compute_capabilities: Sequence[str] = ()   # "12.0", ...
+    gpu_memory_gb: Optional[float] = None          # the largest graphics memory on the host, in GB (1024 MB each); None: not detected
     opencl_available: Optional[bool] = None        # None: not detected
     wsl: bool = False
-    online: bool = True
-    msa_choice: Optional[str] = None               # "server" | "file" | "empty" | None (not decided yet)
+    online: bool = True                            # False while Settings, Network: Work offline is on (the contexts that read a draft set it)
+    msa_choice: Optional[str] = None               # "server" | "file" | "empty" | None (not read from any parameters): what Boltz-2's alignment is
 
     @property
     def n(self) -> int:
@@ -232,6 +235,23 @@ def b2_not_docking(ctx: Context) -> Optional[Dict[str, Any]]:
     return notice("B2-NOT-DOCKING", "info", subject=_subject("boltz2"), evidence=ENGINE_DOCS, persistent=True)
 
 
+def msa_choice_of(params: Dict[str, Any]) -> str:
+    """What the alignment of a Boltz-2 run is, read from the parameters the adapter is given: `empty` when none is named (the adapter's default, whatever door
+    the run came through: it sends nothing), `server` (the sequence is sent to the ColabFold server) or a file. Read as the adapter reads it (`msa or empty`), so a
+    run that would send nothing is never refused for what it would send."""
+    msa = params.get("msa") or "empty"
+    return "server" if msa == "server" else "empty" if msa == "empty" else "file"
+
+
+def b2_msa_offline(ctx: Context) -> Optional[Dict[str, Any]]:
+    """Work offline is on and the alignment would come from the ColabFold server, which is sent the protein's sequence (UX_SPEC 7.4: Work
+    offline stops every feature that contacts a host; the alignment is fetched by the engine itself, so only the plan can stop it)."""
+    if ctx.online or ctx.msa_choice != "server":
+        return None
+    patch = [{"op": "replace", "path": "/msa", "value": "empty"}]
+    return notice("B2-MSA-OFFLINE", "blocker", subject=_subject("boltz2"), fixes={"skip_alignment": {"kind": "apply", "patch": patch}})
+
+
 def msa_server_decision(ctx: Context) -> Optional[Dict[str, Any]]:
     """The Boltz-2 alignment Decision (UX_SPEC 4.4): no default, three options, the server one disabled offline."""
     if ctx.msa_choice in ("server", "file", "empty"):
@@ -266,16 +286,47 @@ def db_score_dir(ctx: Context) -> Optional[Dict[str, Any]]:
     return notice("DB-SCORE-DIR", "info", subject=_subject("dynamicbind"), persistent=True)
 
 
+# ---- CellGemma ---------------------------------------------------------------------------------------------------------------
+def cg_not_docking(ctx: Context) -> Optional[Dict[str, Any]]:
+    """Always: CellGemma predicts how cells respond to a molecule; it does not dock, use the protein or make a pose."""
+    return notice("CG-NOT-DOCKING", "info", subject=_subject("cellgemma"), evidence=ENGINE_DOCS, persistent=True)
+
+
+def cg_research_only(ctx: Context) -> Optional[Dict[str, Any]]:
+    """Always: the model card forbids clinical use and asks for laboratory validation of every prediction."""
+    return notice("CG-RESEARCH-ONLY", "info", subject=_subject("cellgemma"), evidence=ENGINE_DOCS, persistent=True)
+
+
+def cg_small_gpu(ctx: Context) -> Optional[Dict[str, Any]]:
+    """A graphics card under 18 GB cannot hold the model in bf16: the worker quantises the layers to 4 bits (an estimate from the checkpoint's sizes)."""
+    if ctx.gpu_memory_gb is not None and ctx.gpu_memory_gb < CELLGEMMA_BF16_MIN_GB:
+        return notice("CG-SMALL-GPU", "heads_up", subject=_subject("cellgemma"), evidence=UNVERIFIED, persistent=True, gb=CELLGEMMA_BF16_MIN_GB,
+                      have=f"{ctx.gpu_memory_gb:.0f}")
+    return None
+
+
+def cg_no_signature(ctx: Context) -> Optional[Dict[str, Any]]:
+    """The signature readout scores the genes the person names; with none named there is nothing to score."""
+    from ..cellgemma import parse_gene_list
+
+    if ctx.params.get("readout") == "signature" and not (parse_gene_list(ctx.params.get("up_genes")) or parse_gene_list(ctx.params.get("down_genes"))):
+        patch = [{"op": "replace", "path": "/readout", "value": "response_strength"}]
+        return notice("CG-NO-SIGNATURE", "blocker", subject=_subject("cellgemma"), fixes={"use_response_strength": {"kind": "apply", "patch": patch}})
+    return None
+
+
 RULES: Dict[str, Sequence[Rule]] = {
     "autodock-gpu": (adg_ls_heur, adg_ls_not_docking, adg_runs_low, x_rec_rigid),
     "gnina": (gn_flex_pair, gn_cnn_invalid, gn_cnn_slow, gn_cpu_oversub, gn_exh_box, gn_rank, x_rec_rigid),
     "vina-gpu": (vg_no_opencl, vg_box, x_rec_rigid),
-    "boltz2": (b2_chains, b2_lig_size, b2_not_docking),
+    "boltz2": (b2_chains, b2_lig_size, b2_msa_offline, b2_not_docking),
     "dynamicbind": (db_blind, db_no_relax, db_score_dir),
+    "cellgemma": (cg_no_signature, cg_not_docking, cg_research_only, cg_small_gpu),
 }
 ALWAYS: Dict[str, Sequence[str]] = {          # notices that hold regardless of settings (shown on the engine card)
     "autodock-gpu": ("X-REC-RIGID",), "gnina": ("GN-RANK", "X-REC-RIGID"), "vina-gpu": ("X-REC-RIGID",),
     "boltz2": ("B2-NOT-DOCKING",), "dynamicbind": ("DB-BLIND", "DB-NO-RELAX", "DB-SCORE-DIR"),
+    "cellgemma": ("CG-NOT-DOCKING", "CG-RESEARCH-ONLY", "CG-SMALL-GPU"),     # the last one only when the host card is small
 }
 # What each rule is, for the schema root (`x-ligandry.rules`): severity, the fields it reads, the sentence's values.
 RULE_META: Dict[str, Dict[str, Any]] = {
@@ -297,17 +348,29 @@ RULE_META: Dict[str, Dict[str, Any]] = {
     "B2-CHAINS": {"engine": "boltz2", "severity": "heads_up", "fields": ["protein_chain"], "values": {}},
     "B2-LIG-SIZE": {"engine": "boltz2", "severity": "blocker", "fields": ["predict_affinity"],
                     "values": {"limit": BOLTZ_AFFINITY_MAX_ATOMS, "trained": BOLTZ_AFFINITY_TRAINED_ATOMS}},
+    "B2-MSA-OFFLINE": {"engine": "boltz2", "severity": "blocker", "fields": ["msa"], "values": {}},
     "DB-NO-RELAX": {"engine": "dynamicbind", "severity": "info", "fields": ["no_relax", "num_workers"], "values": {}},
     "DB-SCORE-DIR": {"engine": "dynamicbind", "severity": "info", "fields": [], "values": {}},
+    "CG-NO-SIGNATURE": {"engine": "cellgemma", "severity": "blocker", "fields": ["readout", "up_genes", "down_genes"], "values": {}},
+    "CG-NOT-DOCKING": {"engine": "cellgemma", "severity": "info", "fields": [], "values": {}},
+    "CG-RESEARCH-ONLY": {"engine": "cellgemma", "severity": "info", "fields": [], "values": {}},
+    "CG-SMALL-GPU": {"engine": "cellgemma", "severity": "heads_up", "fields": ["precision"], "values": {"gb": CELLGEMMA_BF16_MIN_GB}},
 }
 CARD_NOTICE_CODES = ("ADG-LS-HEUR", "ADG-LS-NOT-DOCKING", "GN-FLEX-PAIR", "GN-CNN-SLOW", "GN-CNN-INVALID", "GN-CPU-OVERSUB",
                      "ADG-RUNS-LOW", "GN-EXH-BOX", "VG-NO-OPENCL", "VG-BOX", "B2-CHAINS", "B2-LIG-SIZE",
-                     "DB-NO-RELAX", "DB-SCORE-DIR", "GN-RANK")
+                     "DB-NO-RELAX", "DB-SCORE-DIR", "GN-RANK", "CG-NO-SIGNATURE", "CG-NOT-DOCKING", "CG-RESEARCH-ONLY", "CG-SMALL-GPU")
+
+
+def _applied(rule: Rule, ctx: Context) -> Optional[Dict[str, Any]]:
+    try:
+        return rule(ctx)
+    except (TypeError, ValueError, ArithmeticError):
+        return None                          # a value the rule cannot read (a word where it needs a number): the parameter check reports it
 
 
 def check(engine_id: str, ctx: Context) -> List[Dict[str, Any]]:
     """Every notice the engine's rules raise for this context, blockers first, in a stable order."""
-    found = [n for rule in RULES.get(engine_id, ()) for n in [rule(ctx)] if n]
+    found = [n for rule in RULES.get(engine_id, ()) for n in [_applied(rule, ctx)] if n]
     order = {"blocker": 0, "decision": 1, "failure": 2, "invalid": 3, "heads_up": 4, "info": 5}
     return sorted(found, key=lambda n: order.get(n["severity"], 9))
 

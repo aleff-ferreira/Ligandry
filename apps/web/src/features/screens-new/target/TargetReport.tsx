@@ -7,11 +7,15 @@ import { useState } from 'react';
 import { API_ORIGIN, fetchText, type ReceptorChoices } from '../../../shared/api';
 import { formatCount, formatDecimal, formatHash } from '../../../shared/lib';
 import { copy } from '../../../shared/messages';
-import { planField, restoreLabel, useReceptorEdits } from '../../../shared/plan';
+import { NoticeRow, planField, restoreLabel, useReceptorEdits } from '../../../shared/plan';
 import { Button, Checkbox, EvidenceChip, Select, SettingMeta, StatusPill, Tag, TermHelp } from '../../../shared/ui';
 import { ViewerShell } from '../../../shared/viewer';
+import { heteroCards } from './heteroCards';
 import type { NormalizedReceptor } from './model';
 import { AdditivesSetting, HydrogensDefault, PhSetting, WatersSetting } from './TargetSettings';
+
+/** Notices of the receptor that the report already says in the row they belong to (gaps, models, waters, kept additives and cofactors): not repeated below. */
+const SAID_IN_PLACE = new Set(['T-GAPS', 'T-NMR', 'T-WATER', 'T-ADDITIVES-KEPT', 'T-HETERO-KEEP-UNVERIFIED']);
 
 export interface TargetReportProps {
   receptor: NormalizedReceptor;
@@ -22,6 +26,22 @@ export interface TargetReportProps {
   preparing: boolean;
 }
 
+/** A policy for atoms with alternate positions in words: the server holds `highest_occupancy` or the label of one position. */
+function altlocWords(value: string): string {
+  if (value === 'highest_occupancy') return copy('plan.target.report.altloc_occ');
+  if (value === 'A') return copy('plan.target.report.altloc_a');
+  if (value === 'B') return copy('plan.target.report.altloc_b');
+  return copy('plan.target.report.altloc_other', { label: value });
+}
+
+/** The choices for the alternate positions: the server's default, then every position it found in the file (A and B when it names none), and the policy it holds now. */
+function altlocOptions(receptor: NormalizedReceptor): { value: string; label: string }[] {
+  const labels = receptor.altlocLabels.length > 0 ? receptor.altlocLabels : ['A', 'B'];
+  const held = receptor.altlocChoice;
+  const all = held === 'highest_occupancy' || labels.includes(held) ? labels : [...labels, held];
+  return [{ value: 'highest_occupancy', label: altlocWords('highest_occupancy') }, ...all.map((label) => ({ value: label, label: altlocWords(label) }))];
+}
+
 export function TargetReport({ receptor, onPatchChoices, onHeteroDecision, onPrepare, preparing }: TargetReportProps) {
   const [viewMode, setViewMode] = useState<'original' | 'prepared'>('original');
   const edits = useReceptorEdits(receptor.id);
@@ -30,6 +50,7 @@ export function TargetReport({ receptor, onPatchChoices, onHeteroDecision, onPre
   const keptProteinCount = proteinChains.filter((c) => c.keep).length;
   const totalResidues = receptor.chains.reduce((sum, c) => sum + c.residues, 0);
   const allGaps = receptor.chains.flatMap((c) => c.gaps.map((g) => ({ chain: c.id, ...g })));
+  const shownNotices = receptor.notices.filter((n) => (n.severity === 'heads_up' || n.severity === 'blocker') && !SAID_IN_PLACE.has(n.code));
 
   const structureQuery = useQuery({
     queryKey: ['receptor-structure', receptor.id, viewMode],
@@ -126,19 +147,15 @@ export function TargetReport({ receptor, onPatchChoices, onHeteroDecision, onPre
         </div>
       ) : null}
 
-      {/* Alternate positions */}
+      {/* Alternate positions: the server lists the positions that are in the file; the choice is the policy it holds. */}
       <div className="border-b border-line pb-4" {...planField('target', 'altloc')}>
         {receptor.altlocCount > 0 ? (
           <Select
             label={copy('plan.target.report.altlocs')}
-            help={copy('plan.target.report.altlocs_some', { count: formatCount(receptor.altlocCount), choice: receptor.altlocChoice })}
+            help={copy('plan.target.report.altlocs_some', { count: receptor.altlocCount, n: formatCount(receptor.altlocCount), choice: altlocWords(receptor.altlocChoice) })}
             value={receptor.altlocChoice}
-            options={[
-              { value: 'highest_occupancy', label: copy('plan.target.report.altloc_occ') },
-              { value: 'A', label: copy('plan.target.report.altloc_a') },
-              { value: 'B', label: copy('plan.target.report.altloc_b') },
-            ]}
-            onChange={(v) => onPatchChoices({ altloc: v as 'highest_occupancy' | 'A' | 'B' })}
+            options={altlocOptions(receptor)}
+            onChange={(v) => onPatchChoices({ altloc: v as ReceptorChoices['altloc'] })}
           />
         ) : (
           <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
@@ -199,29 +216,32 @@ export function TargetReport({ receptor, onPatchChoices, onHeteroDecision, onPre
           <p className="text-sm text-ink-2">{copy('plan.target.report.hetero_none')}</p>
         ) : (
           <ul className="space-y-3">
-            {receptor.otherHetero.map((h) => {
-              const previous = h.choice;
+            {heteroCards(receptor.otherHetero).map((card) => {
+              const h = card.item;
+              const previous = card.choice;
               const choose = (choice: 'keep' | 'remove') => {
-                onPatchChoices({ hetero: { [h.key]: choice } }, { afterRestore: () => (previous ? onHeteroDecision?.(h.key, previous, h.decisionId) : undefined) });
-                onHeteroDecision?.(h.key, choice, h.decisionId);
+                onPatchChoices({ hetero: { [card.key]: choice } }, { afterRestore: () => (previous ? onHeteroDecision?.(card.key, previous, card.decisionId) : undefined) });
+                onHeteroDecision?.(card.key, choice, card.decisionId);
               };
               return (
-                <li key={`${h.key}:${h.chain ?? ''}`} className="space-y-2 rounded-2 border border-line-2 bg-surface-2 p-3" data-hetero-group={h.resname}>
+                <li key={card.key} className="space-y-2 rounded-2 border border-line-2 bg-surface-2 p-3" data-hetero-group={h.resname}>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="mono font-[600] text-ink">
-                        {h.chain
-                          ? copy('plan.target.report.hetero_chain', { resname: h.resname, chain: h.chain, count: formatCount(h.count) })
-                          : `${h.resname} ×${formatCount(h.count)}`}
+                        {card.chains.length === 0
+                          ? `${h.resname} ×${formatCount(card.count)}`
+                          : card.chains.length === 1
+                            ? copy('plan.target.report.hetero_chain', { resname: h.resname, chain: card.chains[0], count: formatCount(card.count) })
+                            : copy('plan.target.report.hetero_chains', { resname: h.resname, chains: card.chains.join(', '), count: formatCount(card.count) })}
                       </span>
                       {h.roleLabel ? <Tag>{h.roleLabel}</Tag> : null}
                       {h.roleGuess ? <Tag>{copy('plan.target.report.hetero_guess')}</Tag> : null}
                       {!receptor.prepared?.keptHeteroVerified ? <EvidenceChip evidence="unverified" showAll /> : null}
                     </div>
-                    {h.choice === null ? (
+                    {card.choice === null ? (
                       <StatusPill kind="decision" word={copy('plan.target.report.hetero_unanswered')} />
                     ) : (
-                      <StatusPill kind="done" word={h.choice === 'keep' ? copy('plan.target.report.hetero_keep') : copy('plan.target.report.hetero_remove')} />
+                      <StatusPill kind="done" word={card.choice === 'keep' ? copy('plan.target.report.hetero_keep') : copy('plan.target.report.hetero_remove')} />
                     )}
                   </div>
                   <p className="text-xs text-ink-2">{h.perEngineText ?? copy('plan.decision.hetero_group.per_engine')}</p>
@@ -231,8 +251,8 @@ export function TargetReport({ receptor, onPatchChoices, onHeteroDecision, onPre
                   <div className="flex flex-wrap gap-2">
                     <Button
                       size="sm"
-                      variant={h.choice === 'keep' ? 'primary' : 'secondary'}
-                      pressed={h.choice === 'keep'}
+                      variant={card.choice === 'keep' ? 'primary' : 'secondary'}
+                      pressed={card.choice === 'keep'}
                       onClick={() => choose('keep')}
                       data-hetero-action={`${h.resname}:keep`}
                     >
@@ -240,8 +260,8 @@ export function TargetReport({ receptor, onPatchChoices, onHeteroDecision, onPre
                     </Button>
                     <Button
                       size="sm"
-                      variant={h.choice === 'remove' ? 'primary' : 'secondary'}
-                      pressed={h.choice === 'remove'}
+                      variant={card.choice === 'remove' ? 'primary' : 'secondary'}
+                      pressed={card.choice === 'remove'}
                       onClick={() => choose('remove')}
                       data-hetero-action={`${h.resname}:remove`}
                     >
@@ -249,7 +269,7 @@ export function TargetReport({ receptor, onPatchChoices, onHeteroDecision, onPre
                     </Button>
                   </div>
                   {(() => {
-                    const last = edits.find((e) => e.key === `hetero:${h.key}`);
+                    const last = edits.find((e) => e.key === `hetero:${card.key}`);
                     return last ? <SettingMeta changed={false} restore={{ label: restoreLabel(last.from), onClick: last.restore }} /> : null;
                   })()}
                 </li>
@@ -340,7 +360,8 @@ export function TargetReport({ receptor, onPatchChoices, onHeteroDecision, onPre
                 <li key={`${g.chain}-${i}`}>
                   {copy('plan.target.report.gap_line', {
                     chain: g.chain,
-                    missing: formatCount(g.missing),
+                    count: g.missing,
+                    n: formatCount(g.missing),
                     after: String(g.after),
                     before: String(g.before),
                   })}
@@ -390,6 +411,19 @@ export function TargetReport({ receptor, onPatchChoices, onHeteroDecision, onPre
           ) : null}
         </div>
       </div>
+
+      {/* What the server noticed that no row above says: the preparation kept a histidine off a metal, a chosen form puts a hydrogen on the
+          nitrogen a metal binds (T-HIS-METAL-*), and the like. Heads-ups and blockers only; the rows above carry the rest. */}
+      {shownNotices.length > 0 ? (
+        <div className="space-y-2 border-b border-line pb-4" data-target-notices="">
+          <h3 className="text-sm font-[600] text-ink">{copy('plan.target.report.notices')}</h3>
+          <ul className="space-y-2">
+            {shownNotices.map((n) => (
+              <NoticeRow key={n.id} notice={n} />
+            ))}
+          </ul>
+        </div>
+      ) : null}
 
       {/* 3D preview */}
       <div className="space-y-2">

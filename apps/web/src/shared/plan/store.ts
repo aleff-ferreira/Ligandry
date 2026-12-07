@@ -10,9 +10,8 @@
 //    with the other tab's document and three ways out. Nothing here ever drops a change silently.
 //  - The Plan is recomputed 250 ms after the saved draft's hash changes, the request that is no longer current is
 //    aborted, and a response whose `draft_hash` is not the draft's latest is dropped (L11: the server is the authority).
-import { z } from 'zod';
 import { api, asAppError, openStream, unwrap, type AppError, type Draft, type Plan, type StreamHandle } from '../api';
-import { announce, formatClock, storageGet, storageRemove, storageSet } from '../lib';
+import { announce, formatClock, storageGet, storageRemove, storageSet, z } from '../lib';
 import { copy } from '../messages';
 import { EMPTY_HISTORY, inversePatch, isNoop, record, takeRedo, takeUndo, type HistoryEntry, type HistoryState, type PatchMeta } from './history';
 import { applyMergePatch, composePatches, diffLeaves, isEmptyPatch, type LeafChange, type Plain } from './patch';
@@ -68,10 +67,20 @@ export interface WizardState {
   audit: { done: number; total: number } | null;
   /** Undo and redo of settings edits (4.4); the stacks themselves stay in the store. */
   history: HistorySummary;
+  /** Why there is no draft when the address names one that cannot be edited here; null otherwise. */
+  elsewhere: DraftElsewhere | null;
 }
+
+/**
+ * The draft the address names (`?draft=`) is not one this tab can edit: it started a screen (it is kept read-only beside the screen) or it is not there (deleted,
+ * or the link is not right). The wizard then has no draft, and says why instead of showing an empty setup as if it were new (F163).
+ */
+export type DraftElsewhere = { id: string; kind: 'started'; runId: string | null; name: string } | { id: string; kind: 'missing' };
 
 export interface DraftTransport {
   listDrafts(): Promise<Draft[]>;
+  /** One draft by id, or null when the server has none (404). Optional: a transport without it cannot tell a started draft from a deleted one. */
+  getDraft?(id: string): Promise<Draft | null>;
   createDraft(body: Plain): Promise<Draft>;
   patchDraft(id: string, etag: string, body: Plain): Promise<Draft>;
   computePlan(draftId: string, draftHash: string, signal: AbortSignal): Promise<Plan>;
@@ -84,6 +93,14 @@ const asBody = (body: Plain) => body as never;
 export const apiTransport: DraftTransport = {
   async listDrafts() {
     return unwrap(await api.GET('/api/drafts', { params: { query: { status: 'draft' } } })).rows;
+  },
+  async getDraft(id) {
+    try {
+      return unwrap(await api.GET('/api/drafts/{id}', { params: { path: { id } } }));
+    } catch (error) {
+      if (asAppError(error).status === 404) return null;
+      throw error;
+    }
   },
   async createDraft(body) {
     return unwrap(await api.POST('/api/drafts', { body: asBody(body) }));
@@ -139,6 +156,7 @@ const initial = (): WizardState => ({
   planError: null,
   audit: null,
   history: summarize(EMPTY_HISTORY),
+  elsewhere: null,
 });
 
 type Listener = () => void;
@@ -241,11 +259,20 @@ export class WizardStore {
         const wanted = urlDraftId();
         // An explicitly named draft is the only valid selection for that link. During a visit, new drafts in
         // other tabs must never replace the draft being edited or reviewed here.
-        const pick = wanted
+        let pick = wanted
           ? rows.find((draft) => draft.id === wanted)
           : rows.find((draft) => draft.id === this.state.draftId) ?? rows[0];
+        let elsewhere: DraftElsewhere | null = null;
+        if (!pick && wanted) {
+          // The list holds the newest unfinished drafts only. A named draft that is not in it is looked up by itself: an unfinished one is the draft (an older one),
+          // a started one is read-only beside its screen, and one the server does not have is gone: the page says which, instead of an empty setup that looks new (F163).
+          const named = await this.readNamed(wanted);
+          if (named === null) elsewhere = { id: wanted, kind: 'missing' };
+          else if (named?.status === 'started') elsewhere = { id: wanted, kind: 'started', runId: named.run_id ?? null, name: named.name };
+          else if (named) pick = named;
+        }
         if (!pick) {
-          this.set({ resolved: true, draftId: null, server: null, plan: null, planPhase: 'idle', sync: emptySync() });
+          this.set({ resolved: true, draftId: null, server: null, plan: null, planPhase: 'idle', sync: emptySync(), elsewhere });
           return;
         }
         this.adopt(pick);
@@ -261,10 +288,34 @@ export class WizardStore {
     return this.resolving;
   }
 
+  /** The draft the address names, read by itself: the document, null when the server has none, undefined when it could not be asked (nothing is claimed then). */
+  private async readNamed(id: string): Promise<Draft | null | undefined> {
+    if (!this.transport.getDraft) return undefined;
+    try {
+      return await this.transport.getDraft(id);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Makes the address name the draft this tab edits, when it names another (a started or a deleted one): a reload or a copied link then opens what is on screen. */
+  private pointUrlAt(id: string): void {
+    try {
+      const url = new URL(window.location.href);
+      if (!url.searchParams.has('draft') || urlDraftId() === id) return;
+      // TanStack quotes an identifier that looks like a number, to keep it a string.
+      url.searchParams.set('draft', /^\d+$/.test(id) ? JSON.stringify(id) : id);
+      window.history.replaceState(window.history.state, '', url);
+    } catch {
+      /* no address to keep in step */
+    }
+  }
+
   private adopt(doc: Draft): void {
     const changedDraft = this.state.draftId !== doc.id;
     if (changedDraft) this.history = EMPTY_HISTORY;
     this.set({
+      elsewhere: null,
       draftId: doc.id,
       server: doc,
       ...(changedDraft ? { plan: null, planPhase: 'idle' as PlanPhase, audit: null, pending: {}, inflight: {}, history: summarize(EMPTY_HISTORY) } : {}),
@@ -348,6 +399,7 @@ export class WizardStore {
       this.queuedFirstEdits = [];
       this.creating = false;
       this.adopt(doc);
+      this.pointUrlAt(doc.id);
       this.setSync({ phase: 'saved', savedAt: doc.updated_at });
       for (const change of queued) if (change !== firstPlain) this.patch(change);
     } catch (error) {

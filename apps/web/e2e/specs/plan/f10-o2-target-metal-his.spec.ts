@@ -30,10 +30,10 @@ test.describe('F10 O1 & O2a-d: multi-chain zinc target, chain cleanup, histidine
     const report = page.locator('[data-target-report="tgt-mmp1-zn"]');
     await expect(report).toBeVisible();
 
-    // O2d: Distinct chain-labeled metal cards for kept chains A and M (deselected G stripped initially).
+    // O2d: One card per residue name, naming its kept chains (Keep and Remove are one choice for a residue name, F162): the zinc of
+    // chains A and M is one card, the calcium of chain M another (the deselected chain G is stripped initially).
     const heteroSection = report.locator('[data-target-hetero]');
-    await expect(heteroSection).toContainText('ZN (Chain A) ×2');
-    await expect(heteroSection).toContainText('ZN (Chain M) ×2');
+    await expect(heteroSection).toContainText('ZN ×4 (chains A, M)');
     await expect(heteroSection).toContainText('CA (Chain M) ×3');
     await expect(heteroSection).not.toContainText('ZN (Chain G)');
 

@@ -38,7 +38,7 @@ GROUP_IDS = {title: gid for gid, title in GROUPS}
 LEVELS = ("basic", "advanced", "managed", "expert")
 KINDS = ("file", "device", "seed", "number", "choice", "switch", "text", "residues")
 COST_KINDS = ("time", "disk", "vram", "accuracy")
-SHORT = {"autodock-gpu": "adg", "gnina": "gn", "vina-gpu": "vg", "boltz2": "b2", "dynamicbind": "db"}
+SHORT = {"autodock-gpu": "adg", "gnina": "gn", "vina-gpu": "vg", "boltz2": "b2", "dynamicbind": "db", "cellgemma": "cg"}
 RECEPTOR_FLEX = "features.receptor_flex == true"       # visible only once flexible side chains work end to end (U14)
 SCREENING_OFF = "mode != 'hts'"                        # DynamicBind: no effect in screening mode (API_CONTRACT 4.17)
 
@@ -289,7 +289,7 @@ ANNOTATIONS: Dict[str, Dict[str, Dict[str, Any]]] = {
         "protein_sequence": _p("advanced", "protein"),
         "predict_affinity": _p("basic", "prediction", True, cost=(_TIME, UNVERIFIED)),
         "primary_score": _p("basic", "prediction", "binder_probability", options=["binder_probability", "affinity_value"]),
-        "msa": _p("basic", "prediction", "server", decision="msa_server", cost=(_TIME, UNVERIFIED)),
+        "msa": _p("basic", "prediction", "empty", decision="msa_server", cost=(_TIME, UNVERIFIED)),
         "msa_cache": _p("managed", "protein", kind="file"),
         "pocket_residues": _p("advanced", "prediction", kind="residues"),
         "pocket_max_distance": _p("advanced", "prediction", 6, recommended=(6, 8), unit="Å"),
@@ -318,6 +318,24 @@ ANNOTATIONS: Dict[str, Dict[str, Dict[str, Any]]] = {
         "seed": _p("basic", "reproducibility", 42, kind="seed"),
         "python": _p("managed", "hardware", kind="file"),
         "relax_python": _p("managed", "hardware", kind="file"),
+    },
+    "cellgemma": {
+        "dataset": _p("basic", "inputs", "tahoe", options=["tahoe", "l1000", "emeraldbay", "sciplex"]),
+        "concentration": _p("basic", "inputs", 0.5, unit="µM"),
+        "cell_index": _p("advanced", "inputs", 0),
+        "baseline_file": _p("advanced", "inputs", kind="file"),
+        "readout": _p("basic", "results", "response_strength", options=["response_strength", "signature"], warnings=["CG-NO-SIGNATURE"],
+                      requires=["readout != 'signature' or up_genes != null or down_genes != null"]),
+        "up_genes": _p("basic", "results", kind="text", visible_if="readout == 'signature'"),
+        "down_genes": _p("basic", "results", kind="text", visible_if="readout == 'signature'"),
+        "n_samples": _p("basic", "search_effort", 1, recommended=(1, 5), cost=(_TIME, UNVERIFIED)),
+        "temperature": _p("advanced", "search_effort", 0.7, recommended=(0.7, 0.7)),
+        "max_new_tokens": _p("advanced", "search_effort", 8192, recommended=(8192, 8192), cost=(_TIME, UNVERIFIED)),
+        "seed": _p("basic", "reproducibility", None, kind="seed"),
+        "precision": _p("managed", "hardware", "auto", options=["auto", "bf16", "8bit", "4bit"], warnings=["CG-SMALL-GPU"], cost=(_VRAM, UNVERIFIED)),
+        "max_gpu_memory_gb": _p("advanced", "hardware", unit="GB"),
+        "device": _p("advanced", "hardware", 0, kind="device", index_base=0),
+        "save_expression": _p("advanced", "results", True),
     },
 }
 

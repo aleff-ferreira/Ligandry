@@ -26,8 +26,9 @@ def cofactor_table():
 
 
 def test_residue_selection_text():
-    assert pocket.parse_residue_selection("A:461, B:466") == [("A", 461, 461), ("B", 466, 466)]
-    assert pocket.parse_residue_selection("A:10-20 455; B:HIS461") == [("A", 10, 20), (None, 455, 455), ("B", 461, 461)]
+    # (chain, first, last, insertion code, written as a range): the code is part of the reference (N107, tests/test_fx_w3_pocket_icode.py)
+    assert pocket.parse_residue_selection("A:461, B:466") == [("A", 461, 461, "", False), ("B", 466, 466, "", False)]
+    assert pocket.parse_residue_selection("A:10-20 455; B:HIS461") == [("A", 10, 20, "", True), (None, 455, 455, "", False), ("B", 461, 461, "", False)]
     for bad, code in (("A:4x61", "BOX-PICK-TEXT"), ("", "BOX-PICK-EMPTY"), ("  ,  ", "BOX-PICK-EMPTY")):
         with pytest.raises(pocket.BoxError) as exc:
             pocket.parse_residue_selection(bad)

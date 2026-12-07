@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import secrets
 from typing import Any, Dict, List, Literal, Optional, Sequence
 
@@ -49,7 +50,8 @@ class Fix(BaseModel):
     label: str
     kind: FixKind
     patch: Optional[List[dict]] = Field(None, description="kind 'apply': an RFC 6902 patch for the draft or the settings")
-    to: Optional[str] = Field(None, description="kind 'navigate' or 'link': where to go (never an external URL)")
+    to: Optional[str] = Field(None, description="kind 'navigate' or 'link': where to go. A route of the interface (`/engines`) or a bare name it knows (a wizard step such as `molecules`, "
+                                                "or `doctor`); a `link` may also be an absolute http(s) address (opens in a new tab) or a path under `/api/` (a download)")
     command: Optional[Command] = Field(None, description="kind 'command': what to run")
     check_ids: Optional[List[str]] = Field(None, description="kind 'recheck': preflight checks to run again")
     component: Optional[str] = Field(None, description="kind 'install': the component to install")
@@ -144,22 +146,75 @@ def from_http_exception(exc: StarletteHTTPException) -> ApiError:
                     title=str(detail) if detail is not None else code_for(exc.status_code), detail=detail)
 
 
+MAX_FIELDS = 50              # how many invalid fields an error lists; the rest are counted in `cause`
+MAX_QUOTED = 200             # how much of a rejected value, a field name or a message an error quotes
+SECRET_LIKE = re.compile(r"token|secret|passw|credential|auth|proxy_url|api_?key", re.IGNORECASE)
+
+
+def _cut(text: str, limit: int = MAX_QUOTED) -> str:
+    return text if len(text) <= limit else text[:limit] + "..."
+
+
+def _room_after(value: Any, room: int) -> int:
+    """What is left of ``room`` characters once ``value`` is written as JSON, or -1 as soon as it does not fit; it stops reading
+    a value the moment the room is gone, so a 40 MB list costs what its first few items cost."""
+    if room < 0:
+        return -1
+    if isinstance(value, str):
+        return room - len(value) - 2
+    if value is None or isinstance(value, (bool, int, float)):
+        return room - 6
+    if isinstance(value, (list, tuple)):
+        for entry in value:
+            room = _room_after(entry, room - 1)
+            if room < 0:
+                return -1
+        return room
+    if isinstance(value, dict):
+        for key, entry in value.items():
+            room = _room_after(entry, room - len(str(key)) - 4)
+            if room < 0:
+                return -1
+        return room
+    return -1
+
+
+def quoted(value: Any, loc: Sequence[Any]) -> Any:
+    """What an error says of the value it rejected: nothing for a field that may hold a secret, the value itself when it is
+    short, and otherwise its first characters (a text) or its size (a list or an object). The answer to a bad request must not
+    be larger than the request, and must not copy a password back to whoever sent it."""
+    if any(SECRET_LIKE.search(str(part)) for part in loc):
+        return None
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        return _cut(value)
+    if isinstance(value, (list, tuple, dict)):
+        if _room_after(value, MAX_QUOTED) >= 0:
+            return jsonable_encoder(value)
+        return f"[{len(value)} items]" if not isinstance(value, dict) else f"{{{len(value)} fields}}"
+    return _cut(repr(value))
+
+
 def validation_items(errors: Sequence[Dict[str, Any]]) -> List[ValidationItem]:
+    """The first ``MAX_FIELDS`` invalid fields, each quoted briefly (see ``quoted``)."""
     out = []
-    for item in jsonable_encoder(list(errors)):
-        out.append(ValidationItem(type=str(item.get("type", "value_error")), loc=list(item.get("loc", ())),
-                                  msg=str(item.get("msg", "")), input=item.get("input")))
+    for item in list(errors)[:MAX_FIELDS]:
+        loc = [part if isinstance(part, int) else _cut(str(part)) for part in (item.get("loc") or ())]
+        out.append(ValidationItem(type=str(item.get("type", "value_error")), loc=loc, msg=_cut(str(item.get("msg", "")), 300),
+                                  input=quoted(item.get("input"), loc)))
     return out
 
 
 def validation_error(errors: Sequence[Dict[str, Any]], *, title: str = "The request is not valid.") -> ApiError:
     """E_VALIDATION (contract 1.2) from FastAPI's or Pydantic's error list: `cause` names the first field."""
+    total = len(errors)
     items = validation_items(errors)
     first = items[0] if items else None
     where = ".".join(str(part) for part in (first.loc if first else ()))
     cause = f"{where}: {first.msg}" if first else None
-    if len(items) > 1:
-        cause = f"{cause} (and {len(items) - 1} more)"
+    if total > 1:
+        cause = f"{cause} (and {total - 1} more)"
     encoded = [i.model_dump(mode="json") for i in items]
     return ApiError(code="E_VALIDATION", severity="invalid", title=title, cause=cause, effect="Nothing was changed.",
                     raw=json.dumps(encoded), fields=items, detail=encoded)

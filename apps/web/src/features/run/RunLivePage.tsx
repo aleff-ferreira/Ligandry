@@ -1,7 +1,7 @@
 // RUN.LIVE (UX_SPEC 6.1, route /screens/$id): live and finished screen view with SSE stream sync (snapshot is truth),
 // Run Banner, molecule funnel, honest batch progress, capability-honest Stop/Pause notes, and virtualised log sheet.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useParams } from '@tanstack/react-router';
+import { Link } from '@tanstack/react-router';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -11,6 +11,8 @@ import {
   keys,
   openStream,
   runQuery,
+  type Notice,
+  unwrap,
   type StreamEvent,
   type StreamHandle,
   type StreamState,
@@ -18,7 +20,10 @@ import {
 import { Funnel, RunPipelineStrip, Sparkline, engineStyle } from '../../shared/charts';
 import { formatCount, formatDecimal, formatDuration } from '../../shared/lib';
 import { copy } from '../../shared/messages';
+import { NoticeRow, groupNotices } from '../../shared/notices';
+import { ScreenRoute } from '../../shared/run-state';
 import { useBreadcrumb, useFeature, usePageShortcut, useRunBanner } from '../../shared/shell';
+import { LIVE_TOP_K, addLiveHits, hitsFromResultRows, type LiveHitsByEngine, type LiveScoredHit } from './liveHits';
 import {
   AnimatedNumber,
   Banner,
@@ -37,6 +42,7 @@ import {
   type FigureProps,
   type StateKind,
 } from '../../shared/ui';
+import { elapsedSeconds } from './elapsed';
 
 type FigureLike = FigureProps['figure'];
 
@@ -62,15 +68,13 @@ interface LiveLaneHint {
   eta_s?: number | null;
 }
 
-interface LiveScoredHit {
-  ligand: string;
-  engine: string;
-  score: number;
-  direction?: 'lower_better' | 'higher_better' | null;
-  unit?: string | null;
-  label?: string | null;
-  scoreFigure?: FigureLike;
+/** What a control answers (API_CONTRACT 8.6): the state it left the screen in and, for Pause and Stop, what it does in words. */
+interface ControlAnswer {
+  message?: string;
+  state?: string;
 }
+
+type ControlAction = 'pause' | 'resume' | 'stop' | 'restart';
 
 interface ControlsFirstState {
   enabled?: boolean;
@@ -91,18 +95,27 @@ function liveScoreKind(unit?: string | null): FigureProps['kind'] {
   return 'generic';
 }
 
+/**
+ * The route component. The live view keeps what the stream told it (lane figures, leading molecules, the log, the controls-first
+ * state), so it is keyed by the screen: the command palette's "find screen" moves /screens/A to /screens/B without remounting the
+ * route, and B must not show A's counts, rates and molecules (F205).
+ */
 export function RunLivePage() {
-  const { id = 'run-finished' } = useParams({ strict: false }) as { id?: string };
+  return <ScreenRoute>{(id) => <RunLive key={id} id={id} />}</ScreenRoute>;
+}
+
+function RunLive({ id }: { id: string }) {
   const queryClient = useQueryClient();
   const stopKeepsPartial = useFeature('stop_keeps_partial');
-  const { data, error, isPending, refetch } = useQuery(runQuery(id));
+  const { data, error, isPending, refetch, dataUpdatedAt } = useQuery(runQuery(id));
 
   const [streamState, setStreamState] = useState<StreamState>('closed');
   const [laneHints, setLaneHints] = useState<Record<string, LiveLaneHint>>({});
   // The last samples of each engine's speed, for its sparkline: at most four a second (8.8), never invented for a finished run.
   const [rateHistory, setRateHistory] = useState<Record<string, number[]>>({});
   const lastSample = useRef<Record<string, number>>({});
-  const [liveHits, setLiveHits] = useState<LiveScoredHit[]>([]);
+  // The best few of each engine since this tab connected: five per engine is all the panel shows, so it is all that is kept (F019).
+  const [liveHits, setLiveHits] = useState<LiveHitsByEngine>({});
   const [selectedTopEngine, setSelectedTopEngine] = useState<string>('all');
   const [controlsByEngine, setControlsByEngine] = useState<Record<string, ControlsFirstState>>({});
   const [logOpen, setLogOpen] = useState(false);
@@ -144,6 +157,14 @@ export function RunLivePage() {
   }, [data?.engines]);
 
   const isLiveStatus = data?.status === 'running' || data?.status === 'queued';
+
+  // The stream's handler reads the lane metadata as it is when an event arrives. The map is a new object whenever the run document is read again
+  // (a lane's progress is enough), so it is a ref and not a dependency of the effect below: that would close the stream and open it again on
+  // every read, and events arriving in between are missed or replayed (N083).
+  const engineMetaRef = useRef(engineMetaById);
+  useEffect(() => {
+    engineMetaRef.current = engineMetaById;
+  }, [engineMetaById]);
 
   useEffect(() => {
     if (!isLiveStatus) return;
@@ -227,7 +248,7 @@ export function RunLivePage() {
               score_figure?: FigureLike & { label?: string | null };
             };
             if (r.status === 'done' && !r.invalid && typeof r.ligand === 'string' && typeof r.engine === 'string' && typeof r.score === 'number' && Number.isFinite(r.score)) {
-              const laneMeta = engineMetaById[r.engine];
+              const laneMeta = engineMetaRef.current[r.engine];
               incomingHits.push({
                 ligand: r.ligand,
                 engine: r.engine,
@@ -244,15 +265,7 @@ export function RunLivePage() {
         if (Object.keys(updates).length > 0) {
           setLaneHints((prev) => ({ ...prev, ...updates }));
         }
-        if (incomingHits.length > 0) {
-          setLiveHits((prev) => {
-            const merged = new Map<string, LiveScoredHit>();
-            for (const item of [...prev, ...incomingHits]) {
-              merged.set(`${item.engine}:${item.ligand}`, item);
-            }
-            return [...merged.values()];
-          });
-        }
+        if (incomingHits.length > 0) setLiveHits((prev) => addLiveHits(prev, incomingHits));
         if (sawLog) setLogTick((n) => n + 1);
         if (shouldRefetch) void refetch();
       },
@@ -262,7 +275,37 @@ export function RunLivePage() {
       handle.close();
       if (streamRef.current === handle) streamRef.current = null;
     };
-  }, [id, isLiveStatus, data?.urls?.events, data?.epoch, refetch, engineMetaById]);
+  }, [id, isLiveStatus, data?.urls?.events, data?.epoch, refetch]);
+
+  // After a reload the stream replays only what comes next, so "leading molecules" would be the leading ones since this tab
+  // connected. Once, when a screen that has scored molecules is opened, start from the server's best rows of each engine (F019).
+  const seededRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const scoredSoFar = data?.counts?.done ?? 0;
+  const laneIds = (data?.engines ?? []).map((eng) => eng.id).join('\n');
+  useEffect(() => {
+    if (!isLiveStatus || seededRef.current || scoredSoFar === 0 || laneIds === '') return;
+    seededRef.current = true;
+    void Promise.all(
+      laneIds.split('\n').map(async (engine) => {
+        try {
+          const res = await api.GET('/api/runs/{id}/results', { params: { path: { id }, query: { sort: `${engine}.score:best`, limit: LIVE_TOP_K } } });
+          return hitsFromResultRows(engine, (res.data as { rows?: unknown } | undefined)?.rows);
+        } catch {
+          return []; // the live preview is a convenience: the stream still fills it
+        }
+      }),
+    ).then((lists) => {
+      const seeded = lists.flat();
+      if (mountedRef.current && seeded.length > 0) setLiveHits((prev) => addLiveHits(prev, seeded));
+    });
+  }, [id, isLiveStatus, scoredSoFar, laneIds]);
 
   useEffect(() => {
     if (!logOpen) return;
@@ -279,22 +322,41 @@ export function RunLivePage() {
     };
   }, [id, logOpen]);
 
-  const control = useMutation({
-    mutationFn: async (action: 'pause' | 'resume' | 'stop' | 'restart') => {
-      if (action === 'pause') return api.POST('/api/runs/{id}/pause', { params: { path: { id } }, body: {} });
-      if (action === 'resume') return api.POST('/api/runs/{id}/resume', { params: { path: { id } }, body: {} });
-      if (action === 'stop') return api.POST('/api/runs/{id}/stop', { params: { path: { id } }, body: {} });
-      return api.POST('/api/runs/{id}/restart', { params: { path: { id } }, body: {} });
-    },
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: keys.run(id) }),
-  });
+  // What Stop answered about what it discards ("the molecule in progress is discarded and will be redone if you continue").
+  // The run document carries `stopping` until the screen has ended; the sentence is only in the answer.
+  const [stopNote, setStopNote] = useState<string | null>(null);
+  useEffect(() => {
+    setStopNote(null);
+  }, [data?.status, data?.paused]);
 
-  const canTogglePause = Boolean(data && (data.status === 'running' || data.paused || data.status === 'interrupted'));
+  // Resume continues a PAUSED screen (a gate in the running process). A screen that is not running (interrupted, stopped, failed) has
+  // no process to resume: Continue is the restart, from the stored plan (UX_SPEC 6.1, API_CONTRACT 8.6). A refusal is shown (F198, F206).
+  const control = useMutation({
+    mutationFn: async (action: ControlAction): Promise<ControlAnswer> => {
+      const body = { params: { path: { id } }, body: {} };
+      if (action === 'pause') return unwrap(await api.POST('/api/runs/{id}/pause', body)) as ControlAnswer;
+      if (action === 'resume') return unwrap(await api.POST('/api/runs/{id}/resume', body)) as ControlAnswer;
+      if (action === 'stop') return unwrap(await api.POST('/api/runs/{id}/stop', body)) as ControlAnswer;
+      return (unwrap(await api.POST('/api/runs/{id}/restart', body)) ?? {}) as ControlAnswer;
+    },
+    onSuccess: (answer, action) => {
+      setStopNote(action === 'stop' && typeof answer?.message === 'string' ? answer.message : null);
+      void queryClient.invalidateQueries({ queryKey: keys.run(id) });
+    },
+    // A refusal usually means the screen changed state under the page (it ended while Stop was pressed): read it again.
+    onError: () => void queryClient.invalidateQueries({ queryKey: keys.run(id) }),
+  });
+  const pendingAction: ControlAction | null = control.isPending ? (control.variables ?? null) : null;
+
+  const canResume = Boolean(data && data.paused && !data.stopping);
+  const canPause = Boolean(data && data.status === 'running' && !data.paused && !data.stopping && !data.pausing);
+  const canTogglePause = canPause || canResume;
+  const { mutate: sendControl, isPending: controlPending } = control;
   const onTogglePause = useCallback(() => {
-    if (!data || control.isPending) return;
-    if (data.paused || data.status === 'interrupted') control.mutate('resume');
-    else if (data.status === 'running') control.mutate('pause');
-  }, [data, control]);
+    if (controlPending) return;
+    if (canResume) sendControl('resume');
+    else if (canPause) sendControl('pause');
+  }, [canPause, canResume, controlPending, sendControl]);
 
   const pauseShortcut = useMemo(
     () =>
@@ -323,33 +385,21 @@ export function RunLivePage() {
   usePageShortcut(logShortcut);
 
   const hitsByEngine = useMemo(() => {
-    const byEngine = new Map<string, LiveScoredHit[]>();
-    for (const hit of liveHits) {
-      const list = byEngine.get(hit.engine) ?? [];
-      list.push(hit);
-      byEngine.set(hit.engine, list);
-    }
     const order: string[] = [];
     for (const eng of data?.engines ?? []) {
-      if (byEngine.has(eng.id)) order.push(eng.id);
+      if ((liveHits[eng.id]?.length ?? 0) > 0) order.push(eng.id);
     }
-    for (const engId of byEngine.keys()) {
-      if (!order.includes(engId)) order.push(engId);
+    for (const engId of Object.keys(liveHits)) {
+      if ((liveHits[engId]?.length ?? 0) > 0 && !order.includes(engId)) order.push(engId);
     }
     return order.map((engId) => {
-      const items = byEngine.get(engId) ?? [];
+      const items = (liveHits[engId] ?? []).slice(0, LIVE_TOP_K);       // already best first (liveHits.ts)
       const laneMeta = engineMetaById[engId];
       const sample = items.find((h) => h.direction || h.unit || h.label) ?? items[0];
       const direction: 'lower_better' | 'higher_better' = sample?.direction ?? laneMeta?.direction ?? 'lower_better';
       const unit = sample?.unit ?? laneMeta?.unit ?? '';
       const label = sample?.label ?? laneMeta?.label ?? null;
-      const sorted = [...items]
-        .sort((a, b) => {
-          const cmp = direction === 'higher_better' ? b.score - a.score : a.score - b.score;
-          return cmp !== 0 ? cmp : a.ligand.localeCompare(b.ligand);
-        })
-        .slice(0, 5);
-      return { engine: engId, direction, unit, label, hits: sorted };
+      return { engine: engId, direction, unit, label, hits: items };
     });
   }, [liveHits, data?.engines, engineMetaById]);
 
@@ -450,24 +500,33 @@ export function RunLivePage() {
   }
 
   const reconciled = (data as typeof data & { reconciled?: { reason?: string } | null }).reconciled;
-  const openDecisionCount = (data.decisions_open ?? []).length;
+  // `resumable` is the server's own answer (interrupted, stopped or failed, with no process); the states are the fallback for an older server.
+  const resumable = (data as typeof data & { resumable?: boolean }).resumable ?? ['interrupted', 'stopped', 'failed'].includes(data.status);
+  const canContinue = resumable && data.active !== true;
+  const stopping = Boolean(data.stopping);
+  const pausing = data.status === 'running' && !data.paused ? (data.pausing ?? null) : null;
+  const finishedResults = data.counts?.done ?? 0;
   const droppedLogs = streamRef.current?.log.droppedCount ?? 0;
   const vLogs = logVirtualizer.getVirtualItems();
 
   const rawTiming = data as typeof data & {
-    started_at?: string | null;
-    created_at?: string | null;
-    finished_at?: string | null;
+    elapsed_s?: number | null;
     stage?: string | null;
     record_hash?: string | null;
+    notices?: Notice[];
+    notices_total?: number;
   };
-  const startIso = rawTiming.started_at ?? rawTiming.created_at ?? null;
-  const endIso = rawTiming.finished_at ?? null;
-  const startMs = startIso ? Date.parse(startIso) : NaN;
-  const endMs = endIso ? Date.parse(endIso) : NaN;
-  const elapsedSec = Number.isFinite(startMs)
-    ? Math.max(0, Math.round(((Number.isFinite(endMs) ? endMs : nowMs) - startMs) / 1000))
-    : null;
+  // The server's figure for how long the screen has worked (see ./elapsed): not a difference of two timestamps on two clocks.
+  const elapsedSec = elapsedSeconds({
+    serverElapsed: rawTiming.elapsed_s,
+    live: data.status === 'running' && !data.paused,
+    snapshotAtMs: dataUpdatedAt,
+    nowMs,
+  });
+  // Heads-ups the engines raised while the screen ran (a capture on a zinc pseudo-atom, a search that ended at its limit):
+  // the Problems count does not include them, so they are said here, grouped by cause.
+  const runNotices = rawTiming.notices ?? [];
+  const noticesTotal = Math.max(rawTiming.notices_total ?? 0, runNotices.length);
 
   return (
     <div className="content-gutter mx-auto w-full max-w-[var(--layout-content-max)] space-y-6 py-6" data-run-live={data.id}>
@@ -487,27 +546,54 @@ export function RunLivePage() {
             {copy('results.live.log_toggle')}
           </Button>
           {data.status === 'running' && !data.paused ? (
-            <Button size="sm" onClick={() => control.mutate('pause')} loading={control.isPending}>
+            <Button
+              size="sm"
+              onClick={() => control.mutate('pause')}
+              loading={pendingAction === 'pause'}
+              disabledReason={
+                stopping
+                  ? copy('results.live.stopping_reason_pause')
+                  : pausing
+                    ? typeof pausing.eta_s === 'number'
+                      ? copy('results.live.pausing_reason_eta', { waiting_for: pausing.waiting_for ?? '', eta: formatDuration(pausing.eta_s) })
+                      : copy('results.live.pausing_reason', { waiting_for: pausing.waiting_for ?? '' })
+                    : undefined
+              }
+            >
               {copy('ui.run.live.pause')}
             </Button>
           ) : null}
-          {data.paused || data.status === 'interrupted' ? (
-            <Button size="sm" variant="primary" onClick={() => control.mutate('resume')} loading={control.isPending}>
+          {data.paused ? (
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => control.mutate('resume')}
+              loading={pendingAction === 'resume'}
+              disabledReason={stopping ? copy('results.live.stopping_reason_resume') : undefined}
+            >
               {copy('ui.run.live.resume')}
             </Button>
           ) : null}
           {data.status === 'running' || data.paused ? (
-            <Button size="sm" variant="danger" onClick={() => control.mutate('stop')} loading={control.isPending}>
+            <Button
+              size="sm"
+              variant="danger"
+              onClick={() => control.mutate('stop')}
+              loading={pendingAction === 'stop'}
+              disabledReason={stopping ? copy('results.live.stopping_reason_stop') : undefined}
+            >
               {copy('ui.run.live.stop')}
             </Button>
           ) : null}
-          {data.status === 'stopped' || data.status === 'failed' ? (
-            <Button size="sm" onClick={() => control.mutate('restart')} loading={control.isPending}>
-              {copy('ui.run.live.restart')}
+          {canContinue ? (
+            <Button size="sm" variant="primary" onClick={() => control.mutate('restart')} loading={pendingAction === 'restart'}>
+              {copy('ui.run.live.continue')}
             </Button>
           ) : null}
         </div>
       </div>
+
+      {control.error ? <ErrorPanel alert error={asAppError(control.error)} /> : null}
 
       {data.status === 'running' || data.paused ? (
         <p className="text-xs text-ink-3" data-control-honesty="">
@@ -515,16 +601,40 @@ export function RunLivePage() {
         </p>
       ) : null}
 
+      {stopNote || stopping ? <Banner kind="info" live="status" title={stopNote ?? copy('results.live.stopping_banner')} /> : null}
+
+      {canContinue ? (
+        <p className="text-xs text-ink-3" data-continue-help="">
+          {finishedResults > 0
+            ? copy('results.live.continue_help', { count: finishedResults, done: formatCount(finishedResults) })
+            : copy('results.live.continue_help_none')}
+        </p>
+      ) : null}
+
+      {data.status === 'interrupted' && !reconciled?.reason ? <Banner kind="heads_up" title={copy('results.live.interrupted')} /> : null}
+
       {streamState === 'quiet' && isLiveStatus ? <Banner kind="info" title={copy('results.live.stream_quiet')} /> : null}
 
       {reconciled?.reason ? (
         <Banner kind="heads_up" title={copy('results.live.reconciled', { reason: reconciled.reason })} />
       ) : null}
 
-      {openDecisionCount > 0 ? (
-        <Banner kind="decision" title={copy('results.live.decisions_open')}>
-          {(data.decisions_open ?? []).map((d) => (d as { title?: string }).title ?? d.question).join(' · ')}
-        </Banner>
+      {runNotices.length > 0 ? (
+        <section className="space-y-2" data-run-notices="" aria-labelledby="run-notices-title">
+          <h2 id="run-notices-title" className="legend">
+            {copy('results.live.notices_title')}
+          </h2>
+          <ul className="space-y-2">
+            {groupNotices(runNotices).map((group) => (
+              <NoticeRow key={group.key} notice={group.notices[0]!} count={group.notices.length} />
+            ))}
+          </ul>
+          {noticesTotal > runNotices.length ? (
+            <p className="text-xs text-ink-3">
+              {copy('results.live.notices_more', { shown: formatCount(runNotices.length), total: formatCount(noticesTotal) })}
+            </p>
+          ) : null}
+        </section>
       ) : null}
 
       {activeControlsFirst?.enabled ? (

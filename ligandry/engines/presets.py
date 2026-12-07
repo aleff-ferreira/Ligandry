@@ -10,9 +10,10 @@ A preset is a list of values the person can read and change; once a value differ
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from ..consensus import Term
+from ..plan import presets as _run_table
 from .evidence import ESTIMATE, NOTES_HOST, UNVERIFIED
 
 PRESET_IDS = ("fast_triage", "balanced", "max_accuracy")
@@ -59,33 +60,34 @@ class Preset:
 
 # Free-bond buckets follow the quality bands of engine-params 3.1: drug-like up to 8, 9 to 15, 16 to 24 (the search
 # gets under half of what it asks for), 25 or more (under 7 percent). Values for 16 or more are inferences [I].
-_ADG_BUCKETS = ((0, 8), (9, 15), (16, 24), (25, None))
 _QUALITY_WARN = {2: ("ADG-TORS-QUALITY",), 3: ("ADG-TORS-UNRELIABLE",)}
 
 
-def _adg_buckets(values: Sequence[Dict[str, Any]]) -> Tuple[Bucket, ...]:
-    return tuple(Bucket(lo, hi, dict(v), _QUALITY_WARN.get(i, ()), ESTIMATE if i < 2 else ESTIMATE)
-                 for i, ((lo, hi), v) in enumerate(zip(_ADG_BUCKETS, values)))
+def _adg(preset_id: str) -> Tuple[Dict[str, Any], Tuple[Bucket, ...]]:
+    """AutoDock-GPU's values for a preset, read from the planner's table (`plan/presets.py`): the card shows what the planner expands
+    into the command and the runner runs, never a second copy of it (F077). The bands are that table's upper bounds and its evidence;
+    the headline is the 9 to 15 free-bond band's values (what holds for a drug-like molecule; a stopstd that only the smallest band
+    gets is in that band's row)."""
+    rows = _run_table.ADG_BUCKETS[preset_id]
+    buckets, lower = [], 0
+    for i, (upper, values, evidence) in enumerate(rows):
+        buckets.append(Bucket(lower, upper, dict(values), _QUALITY_WARN.get(i, ()), evidence))
+        lower = (upper or 0) + 1
+    return dict(rows[1][1]), tuple(buckets)
 
 
-_FAST_ADG = {"nrun": 10, "nev": 1_000_000, "lsit": 100}
+_FAST_ADG, _BALANCED_ADG, _MAX_ADG = _adg("fast_triage"), _adg("balanced"), _adg("max_accuracy")
 PRESETS: Dict[str, Tuple[Preset, ...]] = {
     "autodock-gpu": (
-        Preset("fast_triage", "autodock-gpu", dict(_FAST_ADG), (0.33, 0.36), ESTIMATE,
+        Preset("fast_triage", "autodock-gpu", _FAST_ADG[0], (0.33, 0.36), ESTIMATE,
                f"0.33 to 0.36 s per molecule over three seeds, 31 drug-like molecules on the TR protein ({NOTES_HOST})",
-               _adg_buckets([_FAST_ADG, _FAST_ADG, _FAST_ADG, _FAST_ADG]),
-               ("engines.adg.preset.fast_triage.note",), "engines.adg.preset.fast_triage.accuracy"),
-        Preset("balanced", "autodock-gpu", {"nrun": 50}, (1.38, 1.50), ESTIMATE,
+               _FAST_ADG[1], ("engines.adg.preset.fast_triage.note",), "engines.adg.preset.fast_triage.accuracy"),
+        Preset("balanced", "autodock-gpu", _BALANCED_ADG[0], (1.38, 1.50), ESTIMATE,
                f"1.38 to 1.50 s per molecule over three seeds, 31 drug-like molecules on the TR protein ({NOTES_HOST})",
-               _adg_buckets([{"nrun": 20}, {"nrun": 50}, {"nrun": 100, "heurmax": 50_000_000},
-                             {"nrun": 100, "heurmax": 50_000_000}]),
-               ("engines.adg.preset.balanced.note",), "engines.adg.preset.balanced.accuracy"),
-        Preset("max_accuracy", "autodock-gpu", {"nrun": 200, "heurmax": 50_000_000, "stopstd": 0.05}, (2.17, 2.17), ESTIMATE,
+               _BALANCED_ADG[1], ("engines.adg.preset.balanced.note",), "engines.adg.preset.balanced.accuracy"),
+        Preset("max_accuracy", "autodock-gpu", _MAX_ADG[0], (2.17, 2.17), ESTIMATE,
                f"2.17 s per molecule, one seed, 31 drug-like molecules on the TR protein ({NOTES_HOST})",
-               _adg_buckets([{"nrun": 100, "stopstd": 0.05, "heuristics": False, "nev": 2_500_000},      # runs to AutoStop (plan/presets.py)
-                             {"nrun": 200, "heurmax": 50_000_000},
-                             {"nrun": 300, "heurmax": 50_000_000}, {"nrun": 300, "heurmax": 50_000_000}]),
-               ("engines.adg.preset.max_accuracy.note",), "engines.adg.preset.max_accuracy.accuracy"),
+               _MAX_ADG[1], ("engines.adg.preset.max_accuracy.note",), "engines.adg.preset.max_accuracy.accuracy"),
     ),
     "gnina": (
         Preset("fast_triage", "gnina", {"exhaustiveness": 4, "num_modes": 3, "cnn_scoring": "rescore"}, (5.2, 5.2), ESTIMATE,
@@ -127,6 +129,14 @@ PRESETS: Dict[str, Tuple[Preset, ...]] = {
                None, UNVERIFIED, "upstream DynamicBind configuration with the script's default sample count; never run on a Ligandry computer"),
         Preset("max_accuracy", "dynamicbind", {"samples_per_complex": 40, "savings_per_complex": 10, "inference_steps": 20},
                None, UNVERIFIED, "for a shortlist; never run on a Ligandry computer"),
+    ),
+    # CellGemma has no fast preset: one sampled answer is already the cheapest the model card describes.
+    "cellgemma": (
+        Preset("balanced", "cellgemma", {"n_samples": 1}, None, UNVERIFIED,
+               "the model card's own settings: one sampled answer at temperature 0.7; never run on a Ligandry computer"),
+        Preset("max_accuracy", "cellgemma", {"n_samples": 5}, None, UNVERIFIED,
+               "averages five sampled answers to smooth the sampling noise, at five times the time; whether it agrees better with real cells was not measured; "
+               "never run on a Ligandry computer"),
     ),
 }
 
@@ -237,7 +247,7 @@ RECIPES: Tuple[Recipe, ...] = (
            method="rrf"),
     Recipe("efficiency_consensus", "Potency + ligand efficiency (AutoDock-GPU + GNINA)",
            (Term("autodock-gpu.score", 0.4, higher_better=False),
-            Term("autodock-gpu.ligand_efficiency", 0.3, higher_better=False),
+            Term("autodock-gpu.ligand_efficiency", 0.3, higher_better=True),
             Term("gnina.cnn_affinity", 0.3, higher_better=True))),
     Recipe("dbsa", "DynamicBind affinity + pose score",
            (Term("dynamicbind.score", 0.5, higher_better=True), Term("dynamicbind.lddt", 0.5, higher_better=True)),
@@ -259,6 +269,11 @@ TERM_LABELS = {
     "boltz2.affinity_value": ("Boltz-2 affinity value (log10 IC50 in µM)", "log10 µM"),
     "dynamicbind.score": ("DynamicBind predicted affinity (pKd-like)", "pK"),
     "dynamicbind.lddt": ("DynamicBind pose confidence (lDDT)", ""),
+    # No recipe uses these: CellGemma predicts a cell's response, not binding, so no docking recipe may include it. A person who combines
+    # them on purpose (explicit weights) still gets the words.
+    "cellgemma.score": ("CellGemma readout (response strength or signature match)", "log-fold change"),
+    "cellgemma.response_strength": ("CellGemma response strength", "log-fold change"),
+    "cellgemma.signature_score": ("CellGemma signature match", "log-fold change"),
 }
 
 

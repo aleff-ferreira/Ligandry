@@ -41,6 +41,10 @@ ENGINE_WATER_SENSITIVITY: Dict[str, Dict[str, str]] = {
         "mode": "protein_only",
         "rationale": "DynamicBind builds inputs from polymer heavy atoms only and strips solvent/cofactors; duplicate water cells collapse to one run.",
     },
+    "cellgemma": {
+        "mode": "not_used",
+        "rationale": "CellGemma predicts a cell's response from the molecule's SMILES and never reads the protein or its waters; duplicate water cells collapse to one run.",
+    },
 }
 
 _SCHEMA = """
@@ -194,7 +198,7 @@ def applicability_matrix(
                     "rationale": "Coordinate-based docking engine; distinct water treatment runs separately.",
                 },
             )
-            insensitive = sens["mode"] in ("sequence_only", "protein_only")
+            insensitive = sens["mode"] in ("sequence_only", "protein_only", "not_used")
             if insensitive and eid in first_cell_for_engine:
                 cells.append({
                     "cell_id": cell_id,
@@ -249,19 +253,22 @@ def preflight_summary(
     }
 
 
-def _aggregate_cell_status(runs: Sequence[Dict[str, Any]]) -> str:
-    if not runs:
+def _overall_status(statuses: Sequence[Optional[str]]) -> str:
+    """One word for a set of screens (a cell's runs) or of cells (the campaign): `done` or `failed` when they all are,
+    `running` while any is running (or waiting to, next to others), the shared word when they all share one (`stopped`,
+    `interrupted`, `queued`), else `partial`. It does not depend on the order a set happens to iterate in."""
+    found = {s or "queued" for s in statuses}
+    if not found:
         return "queued"
-    statuses = {r.get("status") for r in runs}
-    if statuses <= {"done"}:
-        return "done"
-    if statuses <= {"failed"}:
-        return "failed"
-    if statuses & {"running", "queued"}:
+    if len(found) == 1:
+        return next(iter(found))
+    if "running" in found or "queued" in found:
         return "running"
-    if "done" in statuses:
-        return "partial"
-    return next(iter(statuses)) or "queued"
+    return "partial"
+
+
+def _aggregate_cell_status(runs: Sequence[Dict[str, Any]]) -> str:
+    return _overall_status([r.get("status") for r in runs])
 
 
 def campaign_detail(
@@ -356,13 +363,7 @@ def campaign_detail(
                 "engines": engines_row,
             })
 
-    statuses = {c["status"] for c in enriched_cells}
-    overall_status = (
-        "done" if statuses <= {"done"}
-        else "failed" if statuses <= {"failed"}
-        else "running" if statuses & {"running", "queued"}
-        else "partial"
-    )
+    overall_status = _overall_status([c["status"] for c in enriched_cells])
     return {
         "id": camp["id"],
         "name": camp["name"],

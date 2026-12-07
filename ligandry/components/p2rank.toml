@@ -19,6 +19,7 @@ arch = ["x86_64"]
 [[install]]
 type = "github_release"
 title = "Download P2Rank 2.5.1"
+why = "The pocket predictor itself, at a pinned release that is checked against its published checksum."
 repo = "rdk/p2rank"
 tag = "2.5.1"
 asset = "p2rank_2.5.1.tar.gz"

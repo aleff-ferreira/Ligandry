@@ -35,7 +35,7 @@ def client(tmp_path, monkeypatch):
 def test_every_notice_an_engine_document_carries_has_both_ids(client):
     """API_CONTRACT 2.3: `code` is the stable id, `id` the instance (the code alone, or `code:subject`); both on every notice."""
     ids = list(REGISTRY)
-    assert {"autodock-gpu", "gnina", "vina-gpu", "boltz2", "dynamicbind"} <= set(ids)
+    assert {"autodock-gpu", "gnina", "vina-gpu", "boltz2", "dynamicbind", "cellgemma"} <= set(ids)
     listing = documented(client.get("/api/engines"), "GET", "/api/engines")
     assert [d.id for d in listing][0] == "autodock-gpu" and set(ids) <= {d.id for d in listing}
     seen = 0

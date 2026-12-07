@@ -44,8 +44,9 @@ PRESETS: Dict[str, List[Term]] = {
     "tri_paradigm": [Term("autodock-gpu.score", 0.34, higher_better=False),
                      Term("gnina.cnn_affinity", 0.33, higher_better=True),
                      Term("boltz2.binder_probability", 0.33, higher_better=True)],
+    # Ligand efficiency is -score / heavy atoms: higher is better, like in every table (`ResultsTable.score_table(derived=True)` holds the column).
     "efficiency_consensus": [Term("autodock-gpu.score", 0.4, higher_better=False),
-                             Term("autodock-gpu.ligand_efficiency", 0.3, higher_better=False),
+                             Term("autodock-gpu.ligand_efficiency", 0.3, higher_better=True),
                              Term("gnina.cnn_affinity", 0.3, higher_better=True)],
 }
 LEGACY_IDS = {"vina+cnn": "vina_cnn", "dbsa-legacy": "dbsa_legacy"}
@@ -60,17 +61,33 @@ def preset_id(name: str) -> Optional[str]:
     return canonical if canonical in PRESETS else None
 
 
-def recipe_terms(name: str) -> Optional[List[Term]]:
-    """The terms of a recipe by id, from the engines' catalogue when it is installed, else from the table above."""
+def _catalogue_recipe(name: str):
+    """The recipe of the engines' catalogue (`ligandry.engines.presets`) for an id in either spelling, or None."""
     canonical = preset_id(name)
     try:
         from .engines.presets import RECIPES
         for recipe in RECIPES:
             if recipe.id == canonical or recipe.legacy_id == name:
-                return list(recipe.terms)
+                return recipe
     except ImportError:                                             # the catalogue has not landed
         pass
+    return None
+
+
+def recipe_terms(name: str) -> Optional[List[Term]]:
+    """The terms of a recipe by id, from the engines' catalogue when it is installed, else from the table above."""
+    recipe = _catalogue_recipe(name)
+    if recipe is not None:
+        return list(recipe.terms)
+    canonical = preset_id(name)
     return list(PRESETS[canonical]) if canonical else None
+
+
+def recipe_method(name: str) -> str:
+    """How a recipe normalises its terms before it weighs them (`minmax`, `rank` or `rrf`): the method its entry in the engines' catalogue
+    declares (`cofold_induced_fit` and `tri_paradigm` mix scores without a common scale and say `rrf`), else `minmax`."""
+    recipe = _catalogue_recipe(name)
+    return recipe.method if recipe is not None else "minmax"
 
 
 def describe_presets() -> List[Dict[str, object]]:
@@ -221,25 +238,29 @@ def normalised_columns(table: Dict[str, Dict[str, Optional[float]]], terms: Iter
     terms = list(terms)
     norm = _norm_fn(method)
     complete = [lig for lig, row in table.items() if all(_finite(row.get(t.source)) for t in terms)]
+    complete_set = set(complete)                              # once: a list lookup for every molecule made this quadratic
     incomplete = [{"ligand": lig, "missing": [t.source for t in terms if not _finite(row.get(t.source))]}
-                  for lig, row in table.items() if lig not in complete]
+                  for lig, row in table.items() if lig not in complete_set]
     columns = {t.source: (norm([float(table[l][t.source]) for l in complete], t.higher_better) if complete else []) for t in terms}  # type: ignore[arg-type]
     return {"ligands": complete, "columns": columns, "incomplete": incomplete, "method": method,
             "pareto": pareto_optimal(table, terms)}
 
 
 def combine(table: Dict[str, Dict[str, Optional[float]]], terms: Iterable[Term],
-            method: str = "minmax") -> List[dict]:
+            method: str = "minmax", pareto: bool = True) -> List[dict]:
     """table: ligand -> {"<engine>.<field>": value}. Returns ligands ranked best-first.
 
     Ligands missing any term are excluded (a partial score would bias the ranking) and
-    reported with ``complete=False`` at the end of the list.
+    reported with ``complete=False`` at the end of the list. `pareto=False` skips the non-dominated
+    front (each entry then has no `pareto` key): it costs up to the square of the number of molecules,
+    and a ranking that only orders and scores them does not need it.
     """
     terms = list(terms)
     norm = _norm_fn(method)
     complete = [lig for lig, row in table.items() if all(_finite(row.get(t.source)) for t in terms)]
-    incomplete = [lig for lig in table if lig not in complete]
-    pareto_set = set(pareto_optimal(table, terms))
+    complete_set = set(complete)
+    incomplete = [lig for lig in table if lig not in complete_set]
+    pareto_set = set(pareto_optimal(table, terms)) if pareto else set()
     total_w = sum(t.weight for t in terms) or 1.0
     scores = {lig: 0.0 for lig in complete}
     for t in terms:
@@ -248,7 +269,7 @@ def combine(table: Dict[str, Dict[str, Optional[float]]], terms: Iterable[Term],
         normed = norm([float(table[l][t.source]) for l in complete], t.higher_better)  # type: ignore[arg-type]
         for lig, n in zip(complete, normed):
             scores[lig] += t.weight / total_w * n
-    ranked = [{"ligand": l, "combined_score": scores[l], "complete": True, "pareto": l in pareto_set,
+    ranked = [{"ligand": l, "combined_score": scores[l], "complete": True, **({"pareto": l in pareto_set} if pareto else {}),
                **{t.source: table[l][t.source] for t in terms}}
               for l in sorted(complete, key=lambda l: (-scores[l], l))]
     ranked += [{"ligand": l, "combined_score": None, "complete": False,

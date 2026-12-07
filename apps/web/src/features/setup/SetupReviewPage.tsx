@@ -23,7 +23,7 @@ import {
   withId,
   writeRecord,
 } from '../../shared/system';
-import { Banner, Button, ErrorPanel, Skeleton, useToast } from '../../shared/ui';
+import { Banner, Button, ErrorPanel, Skeleton, copyToClipboard, useToast } from '../../shared/ui';
 import { FolderDialog } from './FolderDialog';
 import { ReviewPlan } from './ReviewPlan';
 import { SetupFrame } from './SetupFrame';
@@ -143,7 +143,6 @@ export function SetupReviewPage() {
       refresh();
     },
   });
-  const lockedSince = lockedState?.started_at ? formatDuration(Math.max(0, (Date.now() - Date.parse(lockedState.started_at)) / 1000)) : '';
 
   const saveLock = () => {
     if (!data) return;
@@ -325,8 +324,11 @@ export function SetupReviewPage() {
             <StateCard
               stateId="S33"
               kind="blocker"
-              params={{ time: lockedSince, origin: lockedState?.source === 'terminal' ? copy('ui.setup.review.origin_terminal') : copy('ui.setup.review.origin_browser') }}
+              // How long ago it started is the server's sentence ("It started 3 min ago from the browser."), counted on its one clock: the card must not subtract a timestamp
+              // the server wrote from this browser's clock (they disagree after a sleep and on WSL2). With no `time` the catalogue's sentence is not used, the server's is.
+              params={{ origin: lockedState?.source === 'terminal' ? copy('ui.setup.review.origin_terminal') : copy('ui.setup.review.origin_browser') }}
               fallbackTitle={startError?.title}
+              fallbackBody={startError?.cause_text}
               actions={
                 lockedId ? (
                   <Button size="sm" variant="primary" onClick={() => void navigate({ to: '/setup/install/$installId', params: { installId: lockedId } })}>
@@ -344,7 +346,9 @@ export function SetupReviewPage() {
             <Button onClick={goChoose}>{copy('ui.setup.review.back')}</Button>
             <Button
               onClick={() => {
-                void navigator.clipboard.writeText(data.equivalent_command).then(() => toast(copy('ui.toast.copied')));
+                // Never throws, never rejects; when the browser will not copy, the message carries the command so that it can be copied by hand (N103).
+                const command = data.equivalent_command;
+                void copyToClipboard(command).then((ok) => toast(ok ? copy('ui.toast.copied') : copy('ui.toast.copy_failed', { text: command })));
               }}
             >
               {copy('ui.setup.review.copy_command')}

@@ -142,7 +142,7 @@ Audit stochastic sensitivity across seeds, flexibility rules, or engines with in
 </p>
 
 ### 7. Cryptographically Sealed Scientific Record & RO-Crate Archival
-Every completed screen seals an immutable audit trail (`record.json`) with SHA-256 digests of raw input structures, libraries, and engine executables, installed component lockfiles, recorded RNG seeds, engine torsion receipts, and protocol decisions — exportable as a self-contained **W3C RO-Crate 1.1** bundle (`ro-crate-metadata.json`, SHA-256 `MANIFEST.json`, and `REFERENCES.bib`) ready to deposit alongside a manuscript.
+Every completed screen seals an immutable audit trail (`record.json`) with SHA-256 digests of raw input structures, libraries, and engine executables, installed component lockfiles, recorded RNG seeds, engine torsion receipts, and protocol decisions — exportable as a self-contained **W3C RO-Crate 1.1** bundle (`ro-crate-metadata.json`, SHA-256 `MANIFEST.json`, and `citations.bib`) ready to deposit alongside a manuscript.
 
 The record names the Ligandry build that sealed it (the version, and the git commit and whether tracked files were modified when it runs from a checkout), and the **Record** page shows the sealed **Methods text** and the citations (with BibTeX) beside copy buttons. The Methods text prints the search box exactly as the engine received it, and the page says so when the text still names two ways the molecules may have been built, because a Methods section cannot say "A, or B".
 
@@ -173,6 +173,8 @@ ligandry install --with pose-validity     # RDKit + PoseBusters 0.6.5 in an isol
 | **AutoDock-Vina-GPU 2.1** | `vina-gpu` | OpenCL-accelerated empirical Vina / QuickVina2-GPU / QuickVina-W-GPU | Built from source in an isolated Conda C++/OpenCL toolchain with deterministic `--seed` support; on an NVIDIA card with no OpenCL runtime (WSL2) the build adds PoCL, which runs it on the card through CUDA |
 | **Boltz-2** | `boltz2` | Biomolecular structure co-folding + binding affinity prediction (`*_model_*.pdb` superposed to receptor frame) | Isolated Python 3.12 + PyTorch CUDA environment with Kabsch Cα alignment, pocket RMSD, and mean pLDDT extraction |
 | **DynamicBind** | `dynamicbind` | Equivariant-diffusion **flexible-protein** induced-fit docking (`rank*_ligand*.sdf` + `rank*_receptor*.pdb` superposed to receptor frame) | Pinned inference + Amber relaxation environments with Zenodo v2 checkpoints and Kabsch Cα alignment |
+
+**And one engine that does not dock: CellGemma** (`cellgemma`, Google DeepMind's Gemma 4 E4B model with dataset-specific decoders, Apache 2.0). It predicts how the gene expression of a human cell responds to a small molecule: it reads the SMILES, ignores the protein and the box, returns no pose, and scores a readout of the predicted change (response strength, or the match to a gene signature you name) in log-fold change units, which is not a binding score. Install it from Setup as the goal card "Predict how cells respond to a molecule" (about 20 GB: the model is 15.6 GB, the Python environment 4.3 GB); on a graphics card under 18 GB the worker loads it in 4-bit, with the large per-layer embedding tables kept on the processor. It is **prepared, not verified**: it has never been run with the real weights, its card says "Not verified" and prints no time, and every prediction needs laboratory validation (research use only). Design, parameters and the first-run checklist are in [docs/design/notes/cellgemma.md](docs/design/notes/cellgemma.md).
 
 > **Why `ligandry doctor` matters:** Having files on disk does not guarantee a prebuilt GPU binary will launch. `ligandry doctor` (and `GET /api/engines/{id}/health`) executes every installed engine before a campaign begins, pinpointing missing shared libraries (e.g., `libcudnn.so.9`) and the exact component that provides them — failing fast once instead of failing 10,000 times mid-screen.
 
@@ -243,7 +245,7 @@ Campaign(
 | `POST /api/drafts`, `POST /api/plan/audit` | Interactive screen planning, torsion-tree auditing, and pre-flight decision validation |
 | `POST /api/runs`, `GET /api/runs/{id}/events`, `GET /api/runs/{id}/results` | Launch campaigns, stream real-time SSE progress (`Last-Event-ID` resumable), and query ranked hits |
 | `POST /api/runs/{id}/pause`, `/resume`, `/stop`, `/restart` | Campaign lifecycle control (`restart` salvages partial batches and resumes cleanly from settled checkpoints) |
-| `POST /api/runs/{id}/exports`, `POST /api/export/script` | Build archival **W3C RO-Crate 1.1** bundles (`MANIFEST.json`, `REFERENCES.bib`) or standalone **Bash / SLURM** cluster scripts |
+| `POST /api/runs/{id}/exports`, `POST /api/export/script` | Build archival **W3C RO-Crate 1.1** bundles (`MANIFEST.json`, `citations.bib`) or standalone **Bash / SLURM** cluster scripts |
 
 > **Scientific note on stochasticity:** Molecular docking uses stochastic search. Ligands with high torsional freedom docked at low run counts can fluctuate by ~1 kcal/mol across seeds; always compare candidates against known controls (`/compare`) and verify top hits across multiple seeds or higher exhaustiveness/run presets.
 
@@ -255,6 +257,9 @@ Campaign(
 # Python backend & test suite
 python3 -m venv .venv && .venv/bin/pip install -e ".[dev,server]"
 .venv/bin/python -m pytest
+# the tests that use what is installed in ~/.ligandry (the engines, which dock on the GPU, and the RDKit/Meeko/PDB2PQR/AutoGrid4 environments)
+# are skipped unless you ask for them; CI skips them too, and scripts/check_skip_budget.py keeps that set from growing
+LIGANDRY_TEST_REAL=1 .venv/bin/python -m pytest
 
 # Launch directly from a source checkout (auto-builds apps/web on first run if Node 22+ is present)
 .venv/bin/ligandry

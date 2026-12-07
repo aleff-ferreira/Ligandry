@@ -642,6 +642,8 @@ export function runDoc(sc, id) {
     id,
     name: r.name,
     status: r.status,
+    // As the server says it (API_CONTRACT 8.3): a screen with no process that can start again from its plan (the page offers Continue, not Resume).
+    resumable: ["interrupted", "stopped", "failed"].includes(r.status),
     config: { receptor_id: r.receptor_id ?? (id === "run-finished" ? "tgt-cofactor" : "tgt-tr") },
     ...(r.controls_first ? { controls_first: r.controls_first } : {}),
     created: Date.now() / 1000 - 7200,
@@ -777,9 +779,8 @@ export function runDoc(sc, id) {
     },
     device: { id: "gpu-0", name: "NVIDIA GeForce RTX 5070 Laptop GPU" },
     notices: r.problems > 0 ? plan.notices : [],
-    decisions_open: r.paused
-      ? planDoc(sc, "drf-rehearsal").decisions.slice(0, 1)
-      : [],
+    // Always empty, as the server sends it: no Decision opens while a screen runs (API_CONTRACT 8.6), a paused screen included.
+    decisions_open: [],
     problems: r.problems,
     last_event_seq: id === "run-controls" ? 0 : r.status === "running" ? 6 : 24,
     epoch: 1,
@@ -1281,7 +1282,6 @@ export function resultSummary(sc, id) {
 export function moleculeDoc(sc, id, ligand) {
   const row = (id === "run-protomers" ? PROTOMER_RESULTS : RESULTS).find((r) => r.ligand === ligand) ?? RESULTS.find((r) => r.ligand === ligand);
   if (!row) return null;
-  const audit = planLigandAudit(sc, ligand);
   const dg = typeof row.adg === "number" ? row.adg : null;
   const torsPenalty = Math.round((row.free ?? 0) * 0.2983 * 100) / 100;
   const interMol =
@@ -1369,7 +1369,6 @@ export function moleculeDoc(sc, id, ligand) {
   return {
     run_id: id,
     ...resultRow(row),
-    audit,
     energy_terms,
     contacts,
     medchem: {
@@ -1436,6 +1435,15 @@ export function moleculeDoc(sc, id, ligand) {
               : null,
         };
       }),
+    // The real document names the routes that hold the rest of it, and carries neither the audit nor the energy terms inline: the audit is GET .../flex
+    // (the molecule page asks for it when its Flexibility tab opens, N046).
+    urls: {
+      poses: `/api/runs/${id}/results/${ligand}/poses`,
+      flex: `/api/runs/${id}/results/${ligand}/flex`,
+      energy: `/api/runs/${id}/results/${ligand}/energy`,
+      contacts: `/api/runs/${id}/results/${ligand}/contacts`,
+      log: `/api/runs/${id}/log`,
+    },
     poses_url: `/api/runs/${id}/results/${ligand}/poses`,
     energy_url: `/api/runs/${id}/results/${ligand}/energy`,
     contacts_url: `/api/runs/${id}/results/${ligand}/contacts`,
@@ -2112,7 +2120,8 @@ export function compareDoc(sc, a, b, mode = "screens", x = null, y = null) {
             b: "1 rigid body (your choice)",
           },
         ],
-    rows,
+    // The table is a page inside the document, as the server sends it (API_CONTRACT 1.4): the page reads the cursor to the end.
+    rows: { rows, next_cursor: null, total: rows.length, total_is_estimate: false, applied: { sort: "rank_a", filter: "", q: "" } },
     summary: {
       spearman: 0.886,
       kendall_tau: 0.733,

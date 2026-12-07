@@ -23,7 +23,6 @@ import hashlib
 import json
 import shutil
 import threading
-import time
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 
@@ -35,6 +34,7 @@ from ..engines import REGISTRY
 from ..library import ingest
 from ..paths import get_data, get_home
 from ..prep import receptor_analysis as ra
+from ..timestamps import iso_z
 from . import capabilities, libraries
 from .errors import Fix, LigandryError, Subject
 from .problem import api_error
@@ -275,8 +275,8 @@ def _last_run(sample_id: str) -> Optional[Dict[str, Any]]:
     run = max(done, key=lambda r: r.get("finished") or 0)
     finished = run.get("finished")
     started = run.get("started") or run.get("created")
-    return {"run_id": run["id"], "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(finished)) if finished else None,
-            "seconds": round(finished - started, 1) if finished and started else None}
+    return {"run_id": run["id"], "finished_at": iso_z(finished) if finished else None,
+            "seconds": round(max(0.0, finished - started), 1) if finished and started else None}       # two wall-clock readings: never negative
 
 
 def _doc(sample_id: str, manifest: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
@@ -407,7 +407,7 @@ def open_sample(sample_id: str, body: Optional[OpenIn] = None) -> Dict[str, Any]
     for name, role in sample["controls"].items():
         if store.exists(name):
             store.update(name, role=role)
-    libraries._finish(d, store, (store.get_meta("validation") or {}).get("validator", "syntax"))
+    libraries._seal(d, store)                                              # the controls changed nothing the check reads
     # the draft
     draft_doc = {"name": label, "is_example": True, "derived_from": {"sample_id": sample_id},
                  "target": {"receptor_id": target_doc["id"]},

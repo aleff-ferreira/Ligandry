@@ -31,6 +31,16 @@ def _safe_header(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]", "_", text) or "run"
 
 
+def checked_out_commit(source: Path) -> Optional[str]:
+    """The first 12 characters of the commit the DynamicBind source folder is at (the installer pins it), read from its
+    `.git` without running git; None when the folder is not a checkout. DynamicBind has no release number to report."""
+    try:
+        head = (Path(source) / ".git" / "HEAD").read_text().strip()
+    except OSError:
+        return None
+    return head[:12] if re.fullmatch(r"[0-9a-f]{40}", head) else None
+
+
 class DynamicBind(BatchEngine):
     id = "dynamicbind"
     name = "DynamicBind"
@@ -101,8 +111,16 @@ class DynamicBind(BatchEngine):
         return executable.parent                      # script uses cwd-relative data/ and workdir/
 
     def probe_command(self, executable: Path) -> List[str]:
-        # `executable` is a script; what has to start is the inference env's interpreter.
-        return [str(executable.parents[3] / "envs" / "dynamicbind" / "bin" / "python"), "--version"]
+        # `executable` is a script; what has to start is the inference env's interpreter. Its answer is the engine's version line
+        # (the commit the source folder is at), never the interpreter's own `Python 3.x` banner, which says nothing about DynamicBind.
+        commit = checked_out_commit(executable.parent)
+        return [str(executable.parents[3] / "envs" / "dynamicbind" / "bin" / "python"), "-c",
+                "import sys; print(' '.join(['DynamicBind'] + sys.argv[1:]))", *([commit] if commit else [])]
+
+    def parse_version(self, first_line: Optional[str]) -> Optional[str]:
+        if not first_line or not first_line.startswith("DynamicBind "):
+            return None
+        return first_line.removeprefix("DynamicBind ").strip() or None
 
     def build_batch_command(self, batch: BatchSpec, executable: Path) -> List[str]:
         p = batch.params

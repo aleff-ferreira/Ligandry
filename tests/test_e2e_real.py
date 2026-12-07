@@ -1,7 +1,8 @@
 """Opt-in integration test: raw inputs to ranked hits with the real engines installed in ~/.ligandry.
 
-Skipped unless AutoDock-GPU, GNINA, Meeko/PDB2PQR and AutoGrid4 are all installed and start. It checks plumbing on a
-10-residue receptor fragment, not science: the box is not a binding site.
+These tests dock on the GPU, so they run only when `LIGANDRY_TEST_REAL=1` is set (tests/real_env.py) and are skipped, with that reason,
+in a plain `pytest`. Even then they are skipped unless AutoDock-GPU, GNINA, Meeko/PDB2PQR and AutoGrid4 are all installed and start. They
+check plumbing on a 10-residue receptor fragment, not science: the box is not a binding site.
 
 `LIGANDRY_TEST_PREFIX` points the tests at another prefix (a scratch one with the components linked or installed), so an engine installed
 for the test alone, such as Vina-GPU built into a scratch prefix, is exercised without touching ~/.ligandry.
@@ -14,11 +15,14 @@ from pathlib import Path
 
 import pytest
 
+import real_env
 from ligandry.consensus import Term, combine
 from ligandry.engines import REGISTRY, Box, Ligand
 from ligandry.prep.tools import PrepError, find_tool
 from ligandry.runner import Campaign, EngineRun
 from ligandry.runstore import RunStore
+
+pytestmark = real_env.requires_real                  # docks on the GPU: never in a plain `pytest`
 
 REAL = Path(os.environ.get("LIGANDRY_TEST_PREFIX") or Path.home() / ".ligandry")
 FRAGMENT = Path(__file__).parent / "data" / "receptor_fragment.pdb"      # heavy atoms only: exercises PDB2PQR + Meeko

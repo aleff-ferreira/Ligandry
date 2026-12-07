@@ -79,6 +79,34 @@ def decode_loader_output(text: str, have_glibc: Optional[str] = None) -> Optiona
     return None
 
 
+_NOISE = re.compile(r"warning\b|^traceback \(most recent call last\)|^file \".*\", line \d+", re.I)
+
+
+def banner_line(out: str) -> Optional[str]:
+    """The line of a probe's output that says what the program is: the first one that is not a start-up warning or a traceback
+    (a Python tool that warns on start-up prints the warning, and the source line under it, before its banner, and the first
+    line of the merged output used to be recorded as the version). When every line is such noise, the first line, as before."""
+    lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+    quiet, after_noise = [], False
+    for raw, line in zip([ln for ln in out.splitlines() if ln.strip()], lines):
+        noisy = bool(_NOISE.search(line)) or (after_noise and raw[:1].isspace())     # the indented source line under a warning
+        after_noise = noisy
+        if not noisy:
+            quiet.append(line)
+    return quiet[0] if quiet else (lines[0] if lines else None)
+
+
+def clean_version(text: Optional[str]) -> Optional[str]:
+    """A version recorded from a probe's merged output, made fit to show. Installs made before `banner_line` skipped start-up warnings recorded the first
+    line the probe printed, and a Python tool that warns on start-up (Ligand protonation: `svgutils/compose.py:379: SyntaxWarning: invalid escape
+    sequence`) printed the warning first, so that line is what the card showed as the version. A warning is not a version: the banner when there is one,
+    else None (not known), never the warning."""
+    if not text or not text.strip():
+        return None
+    line = banner_line(text)
+    return None if line is None or _NOISE.search(line) else line
+
+
 def probe_report(cmd: List[str], env: Optional[Dict[str, str]] = None, timeout: float = 30.0,
                  have_glibc: Optional[str] = None) -> ProbeReport:
     """Run `cmd` and report whether it could be loaded and started, with the decoded problem when it could not.
@@ -113,8 +141,7 @@ def probe_report(cmd: List[str], env: Optional[Dict[str, str]] = None, timeout: 
         if problem.code == "E_LIB_MISSING":
             libs = sorted(set(_MISSING_LIB.findall(out)))
         return ProbeReport(Health(False, problem.detail, libs), problem, tail)
-    first = next((ln.strip() for ln in out.splitlines() if ln.strip()), None)
-    return ProbeReport(Health(True, version=first), None, tail)
+    return ProbeReport(Health(True, version=banner_line(out)), None, tail)
 
 
 def probe(cmd: List[str], env: Optional[Dict[str, str]] = None, timeout: float = 30.0) -> Health:

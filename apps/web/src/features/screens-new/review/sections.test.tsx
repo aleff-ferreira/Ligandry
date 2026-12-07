@@ -60,6 +60,31 @@ describe('AC-NEW.REVIEW-07: Heads-ups are grouped by cause; at most five show, w
     expect(document.querySelectorAll('[data-notice]')).toHaveLength(1);
     expect(screen.getByText('1 heads-up is hidden for this session. It stays in the ledger and in every export.')).not.toBeNull();
   });
+
+  // N039: "I understand" hid the card of a heads-up with the fixes it carried (the NA-TZ retype among them) and the line that says how many are hidden could not bring
+  // them back. A person who pressed it by mistake, or who changed their mind, had no way to see the heads-up and its buttons again.
+  it('offers to show the acknowledged heads-ups again, with their fixes, and tells the page', async () => {
+    const onShowAcknowledged = vi.fn();
+    const withFix = f.notice('ADG-NA-TZ', 'heads_up', 'Atoms typed NA sit near a zinc', {
+      id: 'nz',
+      group: 'na-tz',
+      fixes: [{ id: 'retype_rule', label: 'Retype 2 nitrogens to N', kind: 'apply', patch: [{ op: 'add', path: '/molecules/retype_rule', value: 'recommended' }] }],
+    });
+    const plan = f.planDoc({ notices: [withFix, ...heads(1)] });
+    const { rerender } = wrap(<HeadsUps plan={plan} acknowledged={new Set(['nz'])} onAcknowledge={vi.fn()} onFix={vi.fn()} onShowAcknowledged={onShowAcknowledged} />);
+    expect(screen.queryByRole('button', { name: 'Retype 2 nitrogens to N' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Show them again' }));
+    expect(onShowAcknowledged).toHaveBeenCalledTimes(1);
+    rerender(<TooltipProvider><HeadsUps plan={plan} acknowledged={new Set()} onAcknowledge={vi.fn()} onFix={vi.fn()} onShowAcknowledged={onShowAcknowledged} /></TooltipProvider>);
+    expect(screen.getByRole('button', { name: 'Retype 2 nitrogens to N' })).not.toBeNull();
+    expect(screen.queryByRole('button', { name: 'Show them again' })).toBeNull();
+  });
+
+  it('keeps the line as it was where the page offers no way back', () => {
+    wrap(<HeadsUps plan={f.planDoc({ notices: heads(2) })} acknowledged={new Set(['h0'])} onAcknowledge={vi.fn()} onFix={vi.fn()} />);
+    expect(screen.getByText('1 heads-up is hidden for this session. It stays in the ledger and in every export.')).not.toBeNull();
+    expect(screen.queryByRole('button', { name: 'Show them again' })).toBeNull();
+  });
 });
 
 describe('AC-NEW.REVIEW-06: a sampled audit asks what to do with the molecules not checked yet, with no preselection', () => {
@@ -73,9 +98,9 @@ describe('AC-NEW.REVIEW-06: a sampled audit asks what to do with the molecules n
     expect(screen.getByText('We checked a stratified sample of 500 of 16,212 molecules (seed 7). The rest are checked as they are prepared.')).not.toBeNull();
     const group = screen.getByRole('group', { name: "Molecules that turn out to exceed AutoDock-GPU's limit of 57 free bonds:" });
     const radios = within(group).getAllByRole('radio') as HTMLInputElement[];
-    expect(radios.map((r) => r.closest('label')?.textContent)).toEqual(['skip them and list them', 'fail them visibly', 'pause the screen and ask me']);
+    expect(radios.map((r) => r.closest('label')?.textContent)).toEqual(['skip them and list them', 'fail them visibly']);     // no screen waits for a Decision, so no third answer (F257)
     expect(radios.some((r) => r.checked)).toBe(false);
-    expect(screen.getByText('Choose one of the three before you can start.')).not.toBeNull();
+    expect(screen.getByText('Choose one of the two before you can start.')).not.toBeNull();
     // Nothing here is disabled: the radios are open, and the line says why Start waits (AC-NEW-04).
     expect(unexplainedDisabledControls(document.body)).toEqual([]);
     expect(document.querySelectorAll('[disabled], [aria-disabled="true"]')).toHaveLength(0);
@@ -84,10 +109,10 @@ describe('AC-NEW.REVIEW-06: a sampled audit asks what to do with the molecules n
   it('writes the answer it is given, and stops asking once one is chosen', async () => {
     const onChange = vi.fn();
     const { rerender } = wrap(<RemainderRadio plan={sampled()} value={null} onChange={onChange} />);
-    await userEvent.click(screen.getByRole('radio', { name: 'pause the screen and ask me' }));
-    expect(onChange).toHaveBeenCalledWith('pause_and_ask');
-    rerender(<TooltipProvider><RemainderRadio plan={sampled()} value="pause_and_ask" onChange={onChange} /></TooltipProvider>);
-    expect(screen.queryByText('Choose one of the three before you can start.')).toBeNull();
+    await userEvent.click(screen.getByRole('radio', { name: 'fail them visibly' }));
+    expect(onChange).toHaveBeenCalledWith('fail_visibly');
+    rerender(<TooltipProvider><RemainderRadio plan={sampled()} value="fail_visibly" onChange={onChange} /></TooltipProvider>);
+    expect(screen.queryByText('Choose one of the two before you can start.')).toBeNull();
   });
 
   it('says a named Policy answered it, and shows no radio, when one did', () => {
@@ -146,6 +171,14 @@ describe('the other sections render what the Plan holds', () => {
     expect(fixed.textContent).toContain('are free to bend: median 7 free bonds, longest 31.');
   });
 
+  // N008: a Plan whose box carries no `points` is said in the grid AutoGrid builds (31 A at 0.375 A: 84 intervals, 85 points), not rounded over the spacing (84 points).
+  it('What stays fixed: says the grid AutoGrid builds for a box the Plan gave no points for', () => {
+    const noPoints = f.planDoc({ box: { ...plan.box!, size: [31, 31, 31], points: undefined as never } });
+    wrap(<WhatStaysFixed plan={noPoints} />);
+    const text = (document.querySelector('[data-what-stays-fixed]') as HTMLElement).textContent!.replace(/\s/g, ' ');
+    expect(text).toContain('84 × 84 × 84 intervals = 85 × 85 × 85 points at 0.375 Å');
+  });
+
   it('shows the RIGID BODY (your choice) stamp when the Plan carries it, and never otherwise', () => {
     const rigid = f.planDoc({ flexibility: { ...plan.flexibility, stamp: 'rigid_body' } });
     wrap(<WhatStaysFixed plan={rigid} />);
@@ -166,6 +199,14 @@ describe('the other sections render what the Plan holds', () => {
     expect(dl.textContent).toContain('57 free bonds, 256 atoms');
     expect(dl.textContent).toContain('c0ffee');
     expect(dl.textContent).toContain('8415');
+  });
+
+  it('Reproducibility: an engine version the server keys `engine:<id>` is shown under the engine\'s name, never under the key', () => {
+    const keyed = f.planDoc({ reproducibility: { ...plan.reproducibility, versions: { meeko: '0.8.0', 'engine:autodock-gpu': '1.6.0', 'engine:gnina': 'unknown' } } });
+    wrap(<Reproducibility plan={keyed} />);
+    const text = (document.querySelector('[data-reproducibility]') as HTMLElement).textContent ?? '';
+    expect(text).toContain('meeko 0.8.0, AutoDock-GPU 1.6.0, GNINA unknown');
+    expect(text).not.toContain('engine:');
   });
 
   it('Trust checks: three optional checks; one that cannot run says why', async () => {

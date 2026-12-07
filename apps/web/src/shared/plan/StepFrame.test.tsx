@@ -250,4 +250,36 @@ describe('StepFrame', () => {
     await waitFor(() => expect(ids()).toContain('wizard-redo'));
     expect(ids()).toContain('wizard-redo-y');
   });
+
+  // N102: the redo chords were registered with `priority: 1` and a comment that said the map matches `ctrl+z` for `ctrl+shift+z` too. F7 made a chord without Shift not match the
+  // one with it, so the order of the chords decides nothing now. This is the behaviour the priorities were there to protect, through the real map and the real store.
+  it('Ctrl+Z takes the last setting back, Ctrl+Shift+Z and Ctrl+Y put it back, and no chord does the work of another, whatever the order they are listed in', async () => {
+    const s = server([f.draftDoc()], f.planDoc());
+    wizard.bind({ transport: s.transport, timing: { saveDebounceMs: 0, planDebounceMs: 0 } });
+    await renderPage(<StepFrame step="engines" title="A question?">content</StepFrame>);
+    await screen.findByRole('heading', { level: 1 });
+    await waitFor(() => expect(wizard.getState().resolved).toBe(true));
+    const press = (init: KeyboardEventInit) => act(() => void keyboardMap.handle(new KeyboardEvent('keydown', { bubbles: true, ...init })));
+    const padding = () => (wizard.getState().effective?.pocket as { padding?: number } | undefined)?.padding;
+    const before = padding();
+    act(() => wizard.patch({ pocket: { padding: 12 } }, { setting: 'pocket:padding', step: 'pocket', label: 'Padding: 4.0 Å to 12.0 Å' }));
+    await waitFor(() => expect(padding()).toBe(12));
+
+    press({ key: 'Z', ctrlKey: true, shiftKey: true });                      // redo with nothing to redo: not registered, nothing happens
+    expect(padding()).toBe(12);
+    press({ key: 'z', ctrlKey: true });
+    await waitFor(() => expect(padding()).toBe(before));
+    expect(wizard.getState().history.redoCount).toBe(1);
+    press({ key: 'z', ctrlKey: true });                                      // undo with nothing to undo: not registered either
+    expect(padding()).toBe(before);
+
+    press({ key: 'Z', ctrlKey: true, shiftKey: true });
+    await waitFor(() => expect(padding()).toBe(12));
+    expect(wizard.getState().history.undoCount).toBe(1);
+    press({ key: 'z', ctrlKey: true });
+    await waitFor(() => expect(padding()).toBe(before));
+    press({ key: 'y', ctrlKey: true });
+    await waitFor(() => expect(padding()).toBe(12));
+    expect(wizard.getState().history.redoCount).toBe(0);
+  });
 });

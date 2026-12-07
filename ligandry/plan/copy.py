@@ -52,7 +52,8 @@ FLAGS = {                                     # flag -> (severity, final text)
     "FREEZE_NOOP": ("warn", "Your freeze rule matched no bond in this molecule."),
     "FREEZE_NOOP/already_frozen": ("warn", "These bonds were already frozen."),
     "HIGH_TORSIONS": ("warn", "More than {caution} free bonds: scores can move more than 1 kcal/mol between seeds."),
-    "ADG-TORS-UNRELIABLE": ("warn", "Expect 20 to 100 s per molecule; the search gets under 7% of the evaluations it asks for."),
+    # measured at 20 runs on single peptides (engine-params.md 3.1.3): what a preset that runs another number of runs does there is not (`cause` says so)
+    "ADG-TORS-UNRELIABLE": ("warn", "At 20 runs a molecule this size took 20 to 100 s and the search got under 7% of the evaluations it asks for."),
     "PENALTY": ("info", "AutoDock adds +{total} kcal/mol for these {n} free bonds."),
     "UNEXPLAINED_FREEZE": ("fail", "A rotatable bond was left fixed and no rule explains it. This molecule was not prepared, "
                            "rather than prepared with a hidden constraint."),
@@ -94,10 +95,12 @@ ENGINE_SENTENCES = {                          # (protein line, molecule line), U
     "boltz2": ("The protein and the molecule are both predicted from sequence and structure.",
                "There is no box and no flexibility setting."),
     "dynamicbind": ("The protein is allowed to move.", "The molecule is placed anywhere on the protein (no box)."),
+    "cellgemma": ("The protein is not used.", "The molecule is read as a SMILES string: no structure, box or pose is made."),
 }
 GNINA_SDF_NOTE = ("GNINA reads the SDF and decides its own rotatable bonds, so its count here is an estimate. "
                   "Use the prepared PDBQT for GNINA makes its free bonds equal this audit.")
 PROTEIN_RIGID = "The protein is held rigid."
+PROTEIN_NOT_USED = "The protein is not used."
 SAMPLED_AUDIT = "We checked a stratified sample of {audited} of {of} molecules (seed {seed}). The rest are checked as they are prepared."
 REMAINDER_QUESTION = "Molecules that turn out to exceed {engines}'s limit of {limit} free bonds:"
 WORKER_FAILED = "Could not be prepared: {reason}"

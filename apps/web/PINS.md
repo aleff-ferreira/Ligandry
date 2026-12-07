@@ -23,7 +23,8 @@ TanStack Query 5.104.2, TanStack Router 1.170.44 with `@tanstack/router-plugin` 
 `@tanstack/react-virtual` 3.14.18, ECharts 6.1.0 and Mol\* 5.13.1 (both removed on 2026-11-21: see the end of this file), `openapi-fetch` 0.17.0, `openapi-typescript` 7.13.0,
 zustand 5.0.15, zod 4.6.7, cmdk 1.1.1, lucide-react 1.56.0, Vitest 5.0.4, Testing Library 16.3.3, jsdom 30.1.2,
 msw 3.0.3, `@playwright/test` 1.64.0, `@axe-core/playwright` 4.13.0, ESLint 9.39.5, typescript-eslint 8.71.2,
-`eslint-plugin-boundaries` 7.2.0, `eslint-plugin-jsx-a11y` 6.10.2, stylelint 17.16.0, size-limit 14.2.0.
+`eslint-plugin-boundaries` 7.2.0, `eslint-import-resolver-node` 0.3.9 (named in `eslint.config.js`; it is also a dependency of the boundaries plugin),
+`eslint-plugin-jsx-a11y` 6.10.2, stylelint 17.16.0, size-limit 14.2.0.
 
 ## Spike results (UX_SPEC 12)
 
@@ -87,8 +88,8 @@ artefacts are the new file, `cmap.json` (one more entry) and `LICENSE-Newsreader
 
 | Gap | Consequence | Owner |
 |---|---|---|
-| `eslint-plugin-react-hooks` is **not** installed | there is no `react-hooks/exhaustive-deps` or `rules-of-hooks` check; effect dependency mistakes are caught only by review and by the tests | W10 (add the plugin, with a probe run, before M1 ends) |
-| `eslint-plugin-boundaries` 7.2.0 prints deprecation warnings for the v5-shaped `element-types` configuration in `eslint.config.js` | the layering rules still fire (proved by `test/lint-rules.test.ts` and by the import errors they caught during M0), but the configuration must move to `policies`/`dependencies` before the plugin drops the old shape | W10 |
+| `eslint-plugin-react-hooks` is **not** installed (still absent on 2026-12-05, at 0.3.7: nothing in `node_modules` carries it, and adding it needs a download) | there is no `react-hooks/exhaustive-deps` or `rules-of-hooks` check across about 425 `useEffect`/`useCallback`/`useMemo` sites; effect dependency mistakes are caught only by review and by the tests. To close it: `cd apps/web && npm install -D --save-exact eslint-plugin-react-hooks`, then add `import reactHooks from 'eslint-plugin-react-hooks'` to `eslint.config.js` and, in the block for `src/**/*.{ts,tsx}` and `gallery/**/*.{ts,tsx}`, `plugins: { 'react-hooks': reactHooks }` with `rules: { 'react-hooks/rules-of-hooks': 'error', 'react-hooks/exhaustive-deps': 'warn' }`; fix what `npm run lint` reports, then raise `exhaustive-deps` to `'error'` | W10 (the owner: it is one command and one block) |
+| `eslint-plugin-boundaries` 7.2.0 prints deprecation warnings for the v5-shaped `element-types` configuration in `eslint.config.js` | the layering rules fire since 2026-12-05 (they were silent on the whole tree before: no `import/resolver` was named, so no extensionless import was classified; the setting is in `eslint.config.js` now and `test/lint-rules.test.ts` lints files at paths inside each layer with the real config, six crossings reported and three allowed imports accepted). Moving the configuration to `policies`/`dependencies` is **not** mechanical: `partialMatch: false` is not the old `mode: 'full'` (a file can then belong to several elements, and a first attempt made eight of the nine layering fixtures fail), so do it with those fixtures in front of you, before the plugin drops the old shape | W10 |
 | `vitest.config.ts` imports `./vite.config` without an extension | Vite's native config loader warns; harmless today, a break when the native loader becomes the default | W10 |
 | `openapi-typescript` 7.13.0 output is generated from the **committed** `packages/api-client/openapi.json` | the types describe the contract, not a running server; `npm run gen:api -- --live` diffs them against `GET /openapi.json` and CI must run it once the Python side serves the new operations | W9 |
 

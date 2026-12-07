@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, enginesQuery, installCurrentQuery, runsQuery, receptorsQuery, librariesQuery } from '../../shared/api';
 import { copy, glossary } from '../../shared/messages';
 import { useFeature, useUiStore } from '../../shared/shell';
-import { Kbd, useToast } from '../../shared/ui';
+import { Kbd, copyToClipboard, useReturnFocusOnClose, useToast } from '../../shared/ui';
 import { useAppearanceWriter } from '../providers';
 
 interface Entry {
@@ -20,6 +20,15 @@ interface Entry {
   keywords?: string[];
 }
 
+/** "Why is Start blocked?" (2.6): focus the first open Decision of the page; when this page shows none, open the review step (of the draft the
+ *  wizard holds, else the newest), where the Decisions are listed. The plan module loads on demand: the shell does not carry it. */
+async function showWhyStartIsBlocked(navigate: ReturnType<typeof useNavigate>): Promise<void> {
+  const { focusFirstDecision, wizard } = await import('../../shared/plan');
+  if (focusFirstDecision()) return;
+  const draft = wizard.getState().draftId;
+  await navigate({ to: '/screens/new/review', search: (draft ? { draft } : {}) as never });
+}
+
 export function CommandPalette({ open, onOpenChange, scope }: { open: boolean; onOpenChange: (open: boolean) => void; scope: 'all' | 'why' }) {
   const navigate = useNavigate();
   const toast = useToast();
@@ -30,6 +39,8 @@ export function CommandPalette({ open, onOpenChange, scope }: { open: boolean; o
   useEffect(() => {
     if (open) inputRef.current?.focus();
   }, [open]);
+  // ... and goes back to where it was when the palette closes (cmdk's dialog has no `onCloseAutoFocus` for it): the keyboard user keeps their place.
+  useReturnFocusOnClose(open);
   const ui = useUiStore();
   const writeAppearance = useAppearanceWriter();
   const samples = useFeature('samples');
@@ -75,9 +86,13 @@ export function CommandPalette({ open, onOpenChange, scope }: { open: boolean; o
         group: 'show',
         label: copy('ui.palette.show.copy_link'),
         hint: copy('ui.palette.show.copy_link_hint'),
-        run: () => void navigator.clipboard.writeText(window.location.href).then(() => toast(copy('ui.toast.copied'))),
+        // copyToClipboard never throws and never rejects; when the browser will not copy, the message carries the link so that it can be copied by hand (N103).
+        run: () => {
+          const link = window.location.href;
+          void copyToClipboard(link).then((ok) => toast(ok ? copy('ui.toast.copied') : copy('ui.toast.copy_failed', { text: link })));
+        },
       },
-      { id: 'why-start', group: 'why', label: copy('ui.palette.why.start_blocked'), hint: copy('ui.palette.why.start_blocked_hint'), run: () => document.querySelector<HTMLElement>('[data-decision]')?.focus() },
+      { id: 'why-start', group: 'why', label: copy('ui.palette.why.start_blocked'), hint: copy('ui.palette.why.start_blocked_hint'), run: () => void showWhyStartIsBlocked(navigate) },
     ];
     if (install.data?.install && install.data.install.status === 'interrupted') {
       list.push({ id: 'resume-setup', group: 'do', label: copy('ui.palette.do.resume_setup'), hint: copy('ui.palette.do.resume_setup_hint'), run: go('/setup') });

@@ -3,7 +3,7 @@
 // effective parameter, the Methods paragraph). Each renders what the Plan holds and nothing the page worked out itself.
 import { useId, useState, type ReactNode } from 'react';
 import type { Draft, Fix, Notice, Plan } from '../../../shared/api';
-import { formatBox, formatBytes, formatCoordinates, formatCount, formatHash, formatList } from '../../../shared/lib';
+import { formatBox, formatBytes, formatCoordinates, formatCount, formatHash, formatList, gridPoints } from '../../../shared/lib';
 import { copy, copyCode } from '../../../shared/messages';
 import { TRIAL_MOLECULES } from './actions';
 import {
@@ -81,7 +81,20 @@ export function ReadinessList({ plan }: { plan: Plan | null }) {
 /** Heads-ups shown at most this many causes at a time; the rest are a count that opens them (4.6). */
 export const HEADS_UP_SHOWN = 5;
 
-export function HeadsUps({ plan, acknowledged, onAcknowledge, onFix }: { plan: Plan; acknowledged: ReadonlySet<string>; onAcknowledge: (notice: Notice) => void; onFix: (fix: Fix) => void }) {
+export function HeadsUps({
+  plan,
+  acknowledged,
+  onAcknowledge,
+  onFix,
+  onShowAcknowledged,
+}: {
+  plan: Plan;
+  acknowledged: ReadonlySet<string>;
+  onAcknowledge: (notice: Notice) => void;
+  onFix: (fix: Fix) => void;
+  /** Brings the acknowledged ones back (the page forgets what it hid): without it the line that says how many are hidden is only a line. */
+  onShowAcknowledged?: () => void;
+}) {
   const [all, setAll] = useState(false);
   const groups = groupNotices(headsUpsOf(plan)).filter((g) => g.notices.some((n) => !acknowledged.has(n.id)));
   const hiddenByAck = headsUpsOf(plan).filter((n) => acknowledged.has(n.id)).length;
@@ -103,7 +116,16 @@ export function HeadsUps({ plan, acknowledged, onAcknowledge, onFix }: { plan: P
           {copy('plan.review.more_heads_up', { count: rest, n: formatCount(rest) })}
         </Button>
       ) : null}
-      {hiddenByAck > 0 ? <p className="text-xs text-ink-3">{copy('plan.review.acknowledged', { count: hiddenByAck, n: formatCount(hiddenByAck) })}</p> : null}
+      {hiddenByAck > 0 ? (
+        <p className="flex flex-wrap items-center gap-x-2 text-xs text-ink-3" data-heads-up-hidden="">
+          {copy('plan.review.acknowledged', { count: hiddenByAck, n: formatCount(hiddenByAck) })}
+          {onShowAcknowledged ? (
+            <Button size="sm" variant="ghost" onClick={onShowAcknowledged}>
+              {copy('plan.review.acknowledged_show')}
+            </Button>
+          ) : null}
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -204,9 +226,8 @@ export function WhatStaysFixed({ plan }: { plan: Plan }) {
     const size = triple(plan.box.size);
     const spacing = plan.box.spacing || 0.375;
     const rawPoints = plan.box.points as readonly number[] | undefined;
-    const points: [number, number, number] = rawPoints
-      ? triple(rawPoints)
-      : [Math.round(size[0] / spacing) + 1, Math.round(size[1] / spacing) + 1, Math.round(size[2] / spacing) + 1];
+    // Without the Plan's own points the grid is said as AutoGrid builds it (even intervals, one more point), never rounded over the spacing (N008).
+    const points: [number, number, number] = rawPoints ? triple(rawPoints) : [gridPoints(size[0], spacing), gridPoints(size[1], spacing), gridPoints(size[2], spacing)];
     rows.push([
       copy('plan.review.fixed.box'),
       <QuantityFigure
@@ -300,7 +321,8 @@ export function Reproducibility({ plan }: { plan: Plan }) {
       {versions.length > 0 ? (
         <>
           <dt className="text-ink-3">{copy('plan.review.repro.versions')}</dt>
-          <dd className="text-ink">{versions.map(([k, v]) => `${k} ${v}`).join(', ')}</dd>
+          {/* the server keys an engine's version `engine:<id>`; the person reads the engine's name */}
+          <dd className="text-ink">{versions.map(([k, v]) => `${k.startsWith('engine:') ? name(k.slice('engine:'.length)) : k} ${v}`).join(', ')}</dd>
         </>
       ) : null}
       {limits.map(([id, l]) => (
@@ -389,14 +411,14 @@ export function TrustChecks({ plan, draft, patch }: { plan: Plan; draft: Draft; 
 
 // ---- The unchecked remainder of a sampled audit ----------------------------------------------------------------------------------------------
 
-const REMAINDER: { value: 'skip_and_list' | 'fail_visibly' | 'pause_and_ask'; label: () => string }[] = [
+// The two answers the run carries out. A third, "pause the screen and ask me", was taken away: no run waits for a Decision (F257).
+const REMAINDER: { value: 'skip_and_list' | 'fail_visibly'; label: () => string }[] = [
   { value: 'skip_and_list', label: () => copy('plan.over_limit_policy.skip') },
   { value: 'fail_visibly', label: () => copy('plan.over_limit_policy.fail') },
-  { value: 'pause_and_ask', label: () => copy('plan.over_limit_policy.pause') },
 ];
 
 /** `We checked a stratified sample of 500 of 16,212 molecules.` and a radio group with no preselection: Start waits for one (4.6). */
-export function RemainderRadio({ plan, value, onChange }: { plan: Plan; value: string | null; onChange: (value: 'skip_and_list' | 'fail_visibly' | 'pause_and_ask') => void }) {
+export function RemainderRadio({ plan, value, onChange }: { plan: Plan; value: string | null; onChange: (value: 'skip_and_list' | 'fail_visibly') => void }) {
   const uid = useId();
   const audit = plan.flexibility?.audit;
   if (!audit || audit.status !== 'sampled') return null;

@@ -6,7 +6,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useMemo, useState } from 'react';
 import licences from '../../generated/licenses.json';
-import { api, asAppError, keys, settingsQuery, systemQuery, type SettingsDoc } from '../../shared/api';
+import { api, asAppError, keys, settingsQuery, systemQuery, unwrap, type SettingsDoc } from '../../shared/api';
 import { formatBytes, formatInteger } from '../../shared/lib';
 import { copy } from '../../shared/messages';
 import { PoliciesEditor, useDefaults } from '../../shared/plan';
@@ -24,10 +24,12 @@ import {
   Slider,
   Switch,
   TermHelp,
+  TextField,
   cn,
+  useToast,
 } from '../../shared/ui';
 
-import { CheckedNumberSetting, SavedTextField, SectionSummary, SettingMetaLine, useSettingRows } from './rows';
+import { CheckedNumberSetting, SaveError, SavedTextField, SectionSummary, SettingMetaLine, useSettingRows } from './rows';
 
 const SECTIONS = ['appearance', 'computer', 'storage', 'network', 'privacy', 'policies', 'advanced', 'about'] as const;
 type Section = (typeof SECTIONS)[number];
@@ -47,8 +49,11 @@ function Row({ children, className }: { children: React.ReactNode; className?: s
   return <div className={cn('border-b border-line py-4 last:border-0', className)}>{children}</div>;
 }
 
-/** Resets appearance leaves: the interface's copy takes the default at once, and the server's record is sent `null` for them (RFC 7396), so the stored value is dropped. */
-function useAppearanceReset(D: AppearanceRecord) {
+/**
+ * Resets appearance leaves: the interface's copy takes the default at once, and the server's record is sent `null` for them (RFC 7396), so the stored value is dropped.
+ * `onResult` hears the error of a write that failed, or `null` once one worked: the page already shows the default, so it must say that the record did not keep it.
+ */
+function useAppearanceReset(D: AppearanceRecord, onResult: (error: unknown) => void) {
   const ui = useUiStore();
   const queryClient = useQueryClient();
   return (leaves: (keyof AppearanceRecord)[]) => {
@@ -59,14 +64,17 @@ function useAppearanceReset(D: AppearanceRecord) {
       .PUT('/api/settings', { body: patch as never })
       .then((r) => {
         if (r.data) queryClient.setQueryData(keys.settings(), r.data);
+        onResult(null);
       })
-      .catch(() => undefined);
+      .catch((error: unknown) => onResult(error));
   };
 }
 
 function Appearance() {
   const ui = useUiStore();
-  const write = useAppearanceWriter();
+  // A change applies here at once and is then written; when the write fails the page says so, as the other settings pages do (SaveError).
+  const [saveError, setSaveError] = useState<unknown>(null);
+  const write = useAppearanceWriter(setSaveError);
   const a = ui.appearance;
   const serverDefaults = useDefaults();
   // The defaults are the server's (`GET /api/defaults`, appearance.*); the interface's own copy of them (shared/shell/store.ts) stands in only until they arrive (first paint).
@@ -78,7 +86,7 @@ function Appearance() {
     }
     return out as unknown as AppearanceRecord;
   }, [serverDefaults.doc]);
-  const reset = useAppearanceReset(D);
+  const reset = useAppearanceReset(D, setSaveError);
   // Every row shows its default, says when the value differs, and resets it: `Reset` sends `null` for the leaf, so the server's record drops it and the default applies again.
   const changedKeys = (Object.keys(D) as (keyof AppearanceRecord)[]).filter((k) => a[k] !== D[k]);
   const changedCount = changedKeys.length + (ui.showProvenance ? 1 : 0);
@@ -108,6 +116,7 @@ function Appearance() {
           </Button>
         ) : null}
       </div>
+      <SaveError error={saveError} />
       <Row>
         <SettingRow id="theme" {...meta('theme', copy('ui.settings.appearance.theme'), D.theme === 'dark' ? copy('ui.settings.appearance.theme_dark') : D.theme === 'light' ? copy('ui.settings.appearance.theme_light') : copy('ui.settings.appearance.theme_auto'))}>
           <SegmentedControl
@@ -236,18 +245,30 @@ function Appearance() {
   );
 }
 
+/** The mirrors the Network page lists, with their labels (read when drawn, so the catalogue is loaded by then). */
+const MIRRORS = [
+  ['github', () => copy('ui.settings.network.mirror_github')],
+  ['pypi', () => copy('ui.settings.network.mirror_pypi')],
+  ['conda', () => copy('ui.settings.network.mirror_conda')],
+] as const;
+
 const LEAVES = {
   computer: ['computer.gpus_allowed', 'computer.cpu_thread_limit'],
   storage: ['storage.upload_roots'],
   network: ['network.work_offline', 'network.proxy_url', 'network.no_proxy', 'network.mirrors.github', 'network.mirrors.pypi', 'network.mirrors.conda'],
-  privacy: ['privacy.pdb_fetch', 'privacy.msa_server', 'privacy.model_downloads'],
+  privacy: ['privacy.pdb_fetch', 'privacy.compound_lookup', 'privacy.msa_server', 'privacy.model_downloads'],
   advanced: ['advanced.expert_controls', 'advanced.lan_access', 'advanced.port', 'advanced.background_at_login', 'advanced.log_level'],
 } as const;
 
 /** The top of a page: how many of its settings differ from the server's defaults and one button that resets them; the words say when the defaults are not here. */
 function Summary({ rows, leaves }: { rows: ReturnType<typeof useSettingRows>; leaves: readonly string[] }) {
   const sum = rows.summary(leaves);
-  return <SectionSummary count={sum.changed.length} onReset={sum.reset} unavailable={rows.defaults.status === 'ready' ? null : rows.defaults.whyNot('settings', leaves[0] ?? '')} />;
+  return (
+    <>
+      <SectionSummary count={sum.changed.length} onReset={sum.reset} unavailable={rows.defaults.status === 'ready' ? null : rows.defaults.whyNot('settings', leaves[0] ?? '')} />
+      <SaveError error={rows.write.error} />
+    </>
+  );
 }
 
 function Computer({ doc }: { doc: SettingsDoc }) {
@@ -305,6 +326,7 @@ function Computer({ doc }: { doc: SettingsDoc }) {
             min={threads?.minimum ?? 1}
             max={detected.threads}
             step={threads?.step}
+            disabledReason={rows.notApplied('computer.cpu_thread_limit')}
             onSave={(v) => rows.write.mutate({ computer: { cpu_thread_limit: v } })}
           />
           <p className="mt-1 text-xs text-ink-3">{copy('ui.settings.computer.source', { source: detected.source })}</p>
@@ -380,21 +402,15 @@ function Network({ doc }: { doc: SettingsDoc }) {
       </Row>
       <Row>
         <h2 className="mb-2 text-sm font-[500] text-ink">{copy('ui.settings.network.mirrors')}</h2>
-        <dl className="grid gap-1 text-sm sm:grid-cols-[12rem_1fr]">
-          <dt className="text-ink-3">{copy('ui.settings.network.mirror_github')}</dt>
-          <dd className="mono text-ink-2">{n.mirrors.github}</dd>
-          <dt className="text-ink-3">{copy('ui.settings.network.mirror_pypi')}</dt>
-          <dd className="mono text-ink-2">{n.mirrors.pypi}</dd>
-          <dt className="text-ink-3">{copy('ui.settings.network.mirror_conda')}</dt>
-          <dd className="mono text-ink-2">{n.mirrors.conda}</dd>
-        </dl>
-        {[
-          ['github', copy('ui.settings.network.mirror_github')],
-          ['pypi', copy('ui.settings.network.mirror_pypi')],
-          ['conda', copy('ui.settings.network.mirror_conda')],
-        ].map(([m, label]) => {
-          const meta = rows.meta(`network.mirrors.${m}`, label as string);
-          return n.mirrors[m as 'github'] || meta.restore || meta.unavailableReason ? <SettingMetaLine key={m} meta={meta} /> : null;
+        {/* The page offers no way to set a mirror: it shows what is stored, as fields that cannot be edited, and a mirror that nothing reads says so beside its field (UX_SPEC 0.6). */}
+        <div className="space-y-3">
+          {MIRRORS.map(([m, label]) => (
+            <TextField key={m} label={label()} value={n.mirrors[m] ?? ''} readOnly mono disabledReason={rows.notApplied(`network.mirrors.${m}`)} />
+          ))}
+        </div>
+        {MIRRORS.map(([m, label]) => {
+          const meta = rows.meta(`network.mirrors.${m}`, label());
+          return n.mirrors[m] || meta.restore || meta.unavailableReason ? <SettingMetaLine key={m} meta={meta} /> : null;
         })}
       </Row>
       <Row>
@@ -437,11 +453,23 @@ function Privacy({ doc }: { doc: SettingsDoc }) {
         </SettingRow>
       </Row>
       <Row>
+        <SettingRow id="compound_lookup" {...rows.meta('privacy.compound_lookup', copy('ui.settings.privacy.compound_lookup'))}>
+          <Switch
+            label={copy('ui.settings.privacy.compound_lookup')}
+            help={copy('ui.settings.privacy.sends', { what: copy('ui.settings.privacy.compound_lookup_sends') })}
+            // The switch is in the server's document but not in the generated types; a server that sends none keeps the lookup on, which is its default.
+            checked={(p as typeof p & { compound_lookup?: boolean }).compound_lookup !== false}
+            onChange={(v) => rows.write.mutate({ privacy: { compound_lookup: v } })}
+          />
+        </SettingRow>
+      </Row>
+      <Row>
         <SettingRow id="msa_server" {...rows.meta('privacy.msa_server', copy('ui.settings.privacy.msa'))}>
           <Switch
             label={copy('ui.settings.privacy.msa')}
             help={copy('ui.settings.privacy.sends', { what: copy('ui.settings.privacy.msa_sends') })}
             checked={p.msa_server}
+            disabledReason={rows.notApplied('privacy.msa_server')}
             onChange={(v) => rows.write.mutate({ privacy: { msa_server: v } })}
           />
           <p className="mt-1 flex flex-wrap items-center gap-1 text-xs text-ink-3">
@@ -456,6 +484,7 @@ function Privacy({ doc }: { doc: SettingsDoc }) {
             label={copy('ui.settings.privacy.models')}
             help={copy('ui.settings.privacy.sends', { what: copy('ui.settings.privacy.models_sends') })}
             checked={p.model_downloads}
+            disabledReason={rows.notApplied('privacy.model_downloads')}
             onChange={(v) => rows.write.mutate({ privacy: { model_downloads: v } })}
           />
         </SettingRow>
@@ -506,6 +535,17 @@ function Advanced({ doc }: { doc: SettingsDoc }) {
       await api.DELETE('/api/session');
     },
   });
+  // Brings back every notice the person snoozed: the strip and the bell ask for their lists again, and the count of the status poll follows.
+  const toast = useToast();
+  const queryClient = useQueryClient();
+  const resetNotices = useMutation({
+    mutationFn: async () => unwrap(await api.DELETE('/api/home/attention/snoozes')),
+    onSuccess: (r) => {
+      toast(r.cleared > 0 ? copy('ui.settings.advanced.reset_notices_done', { count: r.cleared }) : copy('ui.settings.advanced.reset_notices_none'));
+      void queryClient.invalidateQueries({ queryKey: keys.home() });
+      void queryClient.invalidateQueries({ queryKey: keys.status() });
+    },
+  });
   // The interface keeps its own copy of the expert switch: a Reset (here, or `Reset these settings`) sets it too.
   const expertDefault = rows.defaults.setting('advanced.expert_controls');
   const expertMeta = rows.meta('advanced.expert_controls', copy('ui.settings.advanced.expert'), { afterReset: (def) => ui.setExpertControls(def === true) });
@@ -520,6 +560,7 @@ function Advanced({ doc }: { doc: SettingsDoc }) {
         }}
         unavailable={rows.defaults.status === 'ready' ? null : rows.defaults.whyNot('settings', 'advanced.port')}
       />
+      <SaveError error={rows.write.error} />
       <Row>
         <SettingRow id="expert" {...expertMeta}>
           <Switch
@@ -546,6 +587,7 @@ function Advanced({ doc }: { doc: SettingsDoc }) {
               )
             }
           />
+          <p className="mt-1 text-xs text-ink-3">{copy('ui.settings.advanced.restart_note')}</p>
           {lanToken ? (
             <div className="mt-2 space-y-1">
               <p className="text-sm text-ink-2">{copy('ui.settings.advanced.token_once')}</p>
@@ -557,6 +599,7 @@ function Advanced({ doc }: { doc: SettingsDoc }) {
       <Row>
         <SettingRow id="port" {...rows.meta('advanced.port', copy('ui.settings.advanced.port'))}>
           <CheckedNumberSetting id="settings-port" label={copy('ui.settings.advanced.port')} value={a.port} min={port?.minimum ?? null} max={port?.maximum ?? null} step={port?.step} onSave={(v) => rows.write.mutate({ advanced: { port: v } })} />
+          <p className="mt-1 text-xs text-ink-3">{copy('ui.settings.advanced.restart_note')}</p>
         </SettingRow>
       </Row>
       <Row>
@@ -565,6 +608,7 @@ function Advanced({ doc }: { doc: SettingsDoc }) {
             label={copy('ui.settings.advanced.background')}
             help={copy('ui.settings.advanced.background_help')}
             checked={a.background_at_login}
+            disabledReason={rows.notApplied('advanced.background_at_login')}
             onChange={(v) => rows.write.mutate({ advanced: { background_at_login: v } })}
           />
         </SettingRow>
@@ -583,9 +627,12 @@ function Advanced({ doc }: { doc: SettingsDoc }) {
         </SettingRow>
       </Row>
       <Row>
-        {/* There are no hints or tips to reset (1.5); the snoozed notices are reset through the notices centre, which
-            needs a server endpoint this version does not have, so the control states that instead of pretending. */}
-        <Button disabledReason={copy('ui.state.gated')}>{copy('ui.settings.advanced.reset_hints')}</Button>
+        {/* There are no hints or tips to reset (1.5): what comes back is the notices the person snoozed for 7 days (UX_SPEC 7.3, `DELETE /api/home/attention/snoozes`). */}
+        <p className="mb-2 text-sm text-ink-2">{copy('ui.settings.advanced.reset_notices_help')}</p>
+        <Button onClick={() => resetNotices.mutate()} loading={resetNotices.isPending}>
+          {copy('ui.settings.advanced.reset_notices')}
+        </Button>
+        {resetNotices.error ? <ErrorPanel className="mt-3" error={asAppError(resetNotices.error)} alert /> : null}
       </Row>
       <Row>
         <Button variant="danger" onClick={() => setQuitOpen(true)}>

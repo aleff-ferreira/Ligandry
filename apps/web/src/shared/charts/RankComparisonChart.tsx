@@ -104,8 +104,8 @@ export function RankComparisonChart({ nameA, nameB, points }: RankComparisonChar
                 cx={toX(pt.rankA)}
                 cy={toY(pt.rankB)}
                 r={isHover ? 4.5 : 3}
-                fill="var(--eng-ad)"
-                stroke="var(--surface-1)"
+                fill="var(--ink-2)"
+                stroke="var(--bg-1)"
                 strokeWidth={1}
                 className="cursor-pointer"
                 onMouseEnter={() => setHovered(pt)}

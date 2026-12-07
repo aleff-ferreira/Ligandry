@@ -20,6 +20,10 @@ detail, never a feature limit. This machine is one possible execution target amo
 | Boltz-2 | YAML (protein, ligands, DNA/RNA, ions) | Co-folded complexes (mmCIF/PDB), confidence (pLDDT, pTM, ipTM, PAE), affinity_pred_value, affinity_probability_binary | MSA server or local MSA, templates, pocket and contact constraints, diffusion samples, recycling steps, affinity mode, steering potentials, multi-GPU data-parallel predict |
 | DynamicBind | Protein PDB, SMILES library | Affinity, LDDT, relaxed complexes | Batch `--hts` screening plus configurable inference steps, poses per complex, relaxation, combined-score weights |
 
+A sixth engine, CellGemma, is of another kind: it predicts how a cell's gene expression responds to a molecule, reading
+the molecule as text (its SMILES string and name; no protein, no box, no pose), so it does not dock and its score is
+never combined with docking scores (UX_SPEC 4.4, API_CONTRACT 4.16).
+
 ### Engine plugin interface
 
 ```python
@@ -117,7 +121,8 @@ and OpenAPI-generated types.
 Look and feel:
 
 - Dark-first "lab instrument" aesthetic with a refined light theme. Graphite surfaces, one precise accent colour
-  per engine, and high-contrast accessible tokens.
+  for each of the five structure-based engines (CellGemma, which uses no structure, has none yet and takes the
+  neutral ink), and high-contrast accessible tokens.
 - Variable-font fluid typography, with monospace tabular numerals for data.
 - Purposeful motion: live 5-stage pipeline telemetry, molecule accounting funnel, live leading-hits stream, and
   keyboard-first transitions from table row to 3D pose.
@@ -130,7 +135,7 @@ Screens:
 - **Screen Planning Wizard.** Stepper covering Target, Molecules (with physicochemical filter presets and k-mer generator), Flexibility (2D RDKit/Meeko torsion audit), Pocket (3D box geometry & padding), Engines, and Review.
 - **Live Run Telemetry.** 5-stage pipeline strip, molecule funnel bar, live leading-molecules stream, per-engine progress, and searchable SSE logs.
 - **Results, Compare & Consensus.** Virtualised ranking table with empirical enrichment recall curves (`ROC-AUC`, `BEDROC₂₀`, `EF`), 3D pose viewer with pocket contacts and ranked hit stepper, rank-concordance scatter comparison, and weighted consensus recipes.
-- **Sealed Record & Archival Export.** Cryptographically sealed `record.json`, W3C RO-Crate 1.1 (`ro-crate-metadata.json`), SHA-256 `MANIFEST.json`, `REFERENCES.bib`, and standalone Bash or SLURM scripts.
+- **Sealed Record & Archival Export.** Cryptographically sealed `record.json`, W3C RO-Crate 1.1 (`ro-crate-metadata.json`), SHA-256 `MANIFEST.json`, `citations.bib`, and standalone Bash or SLURM scripts.
 
 ## 5. Milestones
 

@@ -5,7 +5,12 @@ absent; a module whose router is nested in another's, like ``results`` inside ``
 error handlers of ``errors`` wrap every failure into the one error object, the guard of ``session`` runs before any
 router, and the built interface is mounted last so API routes take precedence. A placeholder page
 (``<meta name="ligandry-placeholder">``) is never served: an empty page is worse than an error (UX_SPEC 3.2), and
-``/api/health`` says which of ``built``, ``placeholder`` or ``missing`` this install has.
+``/api/health`` says which of ``built``, ``placeholder`` or ``missing`` the page this process serves is (decided once,
+when the application is built: the answer and the page cannot disagree).
+
+FastAPI's ``/docs`` and ``/redoc`` are not served: they load swagger-ui and redoc from a CDN, unpinned, inside Ligandry's own
+origin, where the session cookie authorises the whole API, and nothing in Settings, Privacy says so. The schema stays at
+``/openapi.json`` for the tooling that diffs it (``npm run gen:api -- --live``); the guard checks its ``Host``.
 """
 
 from __future__ import annotations
@@ -33,7 +38,9 @@ from ..components import Catalog, rate
 from ..installer import Prefix, get_home
 from ..system import detect
 from . import errors
+from .machine import STARTED_MONOTONIC
 from .session import SessionGuard
+from .uploadlimit import UploadLimit
 
 # Included first, in this order, so a more specific router never hides behind a generic one; every other module
 # under ligandry.api with a `router` follows alphabetically.
@@ -44,7 +51,6 @@ PLACEHOLDER_META = 'name="ligandry-placeholder"'
 NO_INTERFACE = "This install has no web interface. Reinstall Ligandry."
 IMMUTABLE = "public, max-age=31536000, immutable"
 FEATURES_URL = "/api/system"
-STARTED_AT = time.time()
 WebState = Literal["placeholder", "built", "missing"]
 
 
@@ -64,10 +70,23 @@ def web_state(directory: Path) -> WebState:
     return "placeholder" if PLACEHOLDER_META in head else "built"
 
 
+def is_page_route(path: str, scope: dict) -> bool:
+    """Whether an unknown path may be answered with the page: a route of the single-page app, not a file that is missing.
+    After an update a tab that stayed open asks for a hashed bundle that is gone; the shell answered 200 text/html and the
+    browser failed on "Unexpected token <" instead of knowing the file was not there. Nothing under ``assets/`` is a route,
+    and neither is a name with an extension unless the browser is opening it as a page (``/targets/1abc.v2``)."""
+    if path.startswith(("api/", "assets/")) or path in ("api", "assets"):
+        return False
+    if "." not in path.rsplit("/", 1)[-1]:
+        return True
+    return "text/html" in Headers(scope=scope).get("accept", "")
+
+
 class SPAFiles(StaticFiles):
-    """Static files with the single-page-app fallback: unknown non-API paths get index.html so client-side routes
-    survive a reload. index.html is never cached (``no-cache``); hashed assets under ``assets/`` never change
-    (``immutable``), which is how the page updates on the next load without a stale shell (10.9)."""
+    """Static files with the single-page-app fallback: unknown paths that are routes of the page (``is_page_route``) get
+    index.html so client-side routes survive a reload; a file that is not there is a 404. index.html is never cached
+    (``no-cache``); hashed assets under ``assets/`` never change (``immutable``), which is how the page updates on the
+    next load without a stale shell (10.9)."""
 
     def file_response(self, full_path, stat_result, scope, status_code=200):
         if Path(full_path).name != "index.html":
@@ -83,12 +102,14 @@ class SPAFiles(StaticFiles):
     async def get_response(self, path, scope):
         try:
             response = await super().get_response(path, scope)
+            missing = response.status_code == 404
         except StarletteHTTPException as exc:
-            if exc.status_code != 404 or path.startswith("api/"):
+            if exc.status_code != 404:
                 raise
-            path = "index.html"
-            response = await super().get_response(path, scope)
-        if response.status_code == 404 and not path.startswith("api/"):
+            missing = True
+        if missing:
+            if not is_page_route(path, scope):
+                raise StarletteHTTPException(404)
             path = "index.html"
             response = await super().get_response(path, scope)
         response.headers["Cache-Control"] = IMMUTABLE if path.startswith("assets/") else "no-cache"
@@ -105,8 +126,7 @@ class NoInterface:
         if scope["type"] == "http" and scope["path"].startswith("/api/"):      # an unknown API path stays a JSON 404
             raise StarletteHTTPException(404)
         body = (f"<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Ligandry</title></head>"
-                f"<body><h1>Ligandry</h1><p>{NO_INTERFACE}</p><p>The API is running: <a href=\"/docs\">/docs</a></p>"
-                f"</body></html>")
+                f"<body><h1>Ligandry</h1><p>{NO_INTERFACE}</p><p>The API is running.</p></body></html>")
         await HTMLResponse(body, status_code=503, headers={"Cache-Control": "no-cache"})(scope, receive, send)
 
 
@@ -137,11 +157,12 @@ def _prefix() -> Prefix:
     return Prefix(get_home())
 
 
-def _core_routes(app: FastAPI, directory: Path, have: set) -> None:
+def _core_routes(app: FastAPI, state: WebState, have: set) -> None:
     @app.get("/api/health", response_model=HealthOut)
     def health() -> HealthOut:
-        """Liveness, version and whether a web interface is built, the placeholder or missing."""
-        return HealthOut(version=__version__, web=web_state(directory), uptime_s=round(time.time() - STARTED_AT, 1))
+        """Liveness, version and whether the web interface this process serves is built, the placeholder or missing. The
+        uptime is measured on the monotonic clock (WSL2 steps the wall clock), from the same start as `/api/status`."""
+        return HealthOut(version=__version__, web=state, uptime_s=round(max(0.0, time.monotonic() - STARTED_MONOTONIC), 1))
 
     if ("GET", "/api/components") not in have:         # until B2's install.py serves the changed version (contract 4.7)
         @app.get("/api/components", response_model=List[ComponentOut])
@@ -212,14 +233,15 @@ def api_routes(app: FastAPI) -> List[ServedRoute]:
 
 def build_app(directory: Optional[Path] = None) -> FastAPI:
     directory = directory or web_dir()
-    app = FastAPI(title="Ligandry", version=__version__)
+    app = FastAPI(title="Ligandry", version=__version__, docs_url=None, redoc_url=None)      # see the module docstring
     errors.install(app)
+    app.add_middleware(UploadLimit)               # the guards are added inside out: the session guard sees a request first, then this one
     app.add_middleware(SessionGuard)
     for _name, router in _routers():
         app.include_router(router)
     have = {(method, route.path) for route in api_routes(app) for method in route.methods}
-    _core_routes(app, directory, have)
-    state = web_state(directory)
+    state = web_state(directory)                 # decided once: the mount below and `/api/health` report the same thing
+    _core_routes(app, state, have)
     if state == "built":
         app.mount("/", SPAFiles(directory=directory, html=True), name="web")
     else:

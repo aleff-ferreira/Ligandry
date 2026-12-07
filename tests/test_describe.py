@@ -7,7 +7,10 @@ instance `id` and its stable `code`. No engine limit is written here as a litera
 """
 
 import json
+import os
 import re
+import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -22,7 +25,7 @@ from ligandry.engines.describe import ORDER, STATES, build_doc, smoke_test
 from ligandry.engines.records import now, write_record
 from ligandry.messages import load, notice
 
-ENGINE_IDS = ("autodock-gpu", "gnina", "vina-gpu", "boltz2", "dynamicbind")
+ENGINE_IDS = ("autodock-gpu", "gnina", "vina-gpu", "boltz2", "dynamicbind", "cellgemma")
 
 
 @pytest.fixture
@@ -53,7 +56,8 @@ def test_every_engine_document_validates_against_the_contract(scratch):
         assert model.health.fixes and model.health.fixes[0].kind == "install"
         assert model.selftest is None and model.selftest_stale is False
         assert model.score.primary.direction in ("lower_better", "higher_better") and model.score.primary.unit is not None
-        assert model.citation.url.startswith("https://doi.org/") and model.citation.bibtex.startswith("@article{")
+        assert model.citation.url.startswith("https://doi.org/") and model.citation.bibtex.startswith("@article{") or (
+            engine_id == "cellgemma" and model.citation.url == "https://huggingface.co/google/cellgemma-e4b" and model.citation.bibtex.startswith("@misc{"))
         for n in model.notices:
             assert n.id and n.code and n.title
 
@@ -89,7 +93,7 @@ def test_card_sentences_are_the_final_copy(scratch):
 
 
 def test_unverified_engines_carry_no_time_estimate(scratch):
-    for engine_id in ("vina-gpu", "boltz2", "dynamicbind"):
+    for engine_id in ("vina-gpu", "boltz2", "dynamicbind", "cellgemma"):
         doc = build_doc(REGISTRY[engine_id], scratch.prefix, None, scratch.data)
         assert doc["verified"] is False
         assert doc["timing"]["per_ligand_s"] is None and doc["timing"]["evidence"] == "unverified"
@@ -104,10 +108,12 @@ def test_unverified_engines_carry_no_time_estimate(scratch):
 
 def test_reads_file_needs_box_pose_and_runtime_model(scratch):
     docs = {e: build_doc(REGISTRY[e], scratch.prefix, None, scratch.data) for e in ENGINE_IDS}
-    assert [docs[e]["reads_file"] for e in ENGINE_IDS] == ["pdbqt", "sdf", "pdbqt", "smiles", "smiles"]
+    assert [docs[e]["reads_file"] for e in ENGINE_IDS] == ["pdbqt", "sdf", "pdbqt", "smiles", "smiles", "smiles"]
     assert docs["gnina"]["reads_file_rule"].startswith("auto: the SDF on plain defaults; the prepared PDBQT when the flexibility settings differ")
-    assert [docs[e]["needs_box"] for e in ENGINE_IDS] == ["required", "box_or_reference", "required", "optional_hint", "none"]
-    assert [docs[e]["runtime_model"] for e in ENGINE_IDS] == ["batch", "per_ligand", "per_ligand", "batch", "batch"]
+    assert [docs[e]["needs_box"] for e in ENGINE_IDS] == ["required", "box_or_reference", "required", "optional_hint", "none", "none"]
+    assert [docs[e]["runtime_model"] for e in ENGINE_IDS] == ["batch", "per_ligand", "per_ligand", "batch", "batch", "batch"]
+    assert docs["cellgemma"]["pose"] == {"format": "none", "collected": False, "frame": "receptor",
+                                         "note": "No pose: this engine predicts gene expression, not a position in the protein."}
     assert docs["dynamicbind"]["pose"] == {"format": "sdf", "collected": True, "frame": "prediction",
                                           "note": "The ligand pose and its predicted receptor are saved together."}
     assert docs["boltz2"]["pose"]["frame"] == "prediction" and docs["autodock-gpu"]["pose"] == {
@@ -115,6 +121,7 @@ def test_reads_file_needs_box_pose_and_runtime_model(scratch):
     assert {n["code"] for n in docs["dynamicbind"]["notices"]} >= {"DB-BLIND", "DB-NO-RELAX", "DB-SCORE-DIR"}
     assert {n["code"] for n in docs["gnina"]["notices"]} >= {"GN-RANK", "X-REC-RIGID"}
     assert {n["code"] for n in docs["boltz2"]["notices"]} == {"B2-NOT-DOCKING"}
+    assert {n["code"] for n in docs["cellgemma"]["notices"]} == {"CG-NOT-DOCKING", "CG-RESEARCH-ONLY"}
 
 
 def test_device_index_bases_and_device_list(scratch):
@@ -123,6 +130,7 @@ def test_device_index_bases_and_device_list(scratch):
     assert (docs["autodock-gpu"]["device_index_base"], docs["autodock-gpu"]["device_kind"]) == (1, "index")
     assert (docs["gnina"]["device_index_base"], docs["gnina"]["device_kind"]) == (0, "index")
     assert (docs["dynamicbind"]["device_index_base"], docs["dynamicbind"]["device_kind"]) == (0, "index")
+    assert (docs["cellgemma"]["device_index_base"], docs["cellgemma"]["device_kind"]) == (0, "index")
     assert (docs["boltz2"]["device_index_base"], docs["boltz2"]["device_kind"]) == (None, "count")
     assert (docs["vina-gpu"]["device_index_base"], docs["vina-gpu"]["device_kind"]) == (None, "none")
     assert docs["autodock-gpu"]["devices"] == [{"id": "gpu-0", "index_for_engine": 1}, {"id": "gpu-1", "index_for_engine": 2}]
@@ -177,9 +185,11 @@ def test_documented_limits_of_the_unverified_engines(scratch):
 def test_presets_hold_the_exact_values_of_the_specification(scratch):
     adg = {p["id"]: p for p in presets.describe_presets("autodock-gpu")}
     assert [p["title"] for p in presets.describe_presets("autodock-gpu")] == ["Fast triage", "Balanced", "Max accuracy"]
-    assert adg["fast_triage"]["values"] == {"nrun": 10, "nev": 1_000_000, "lsit": 100}
+    # The card reads the planner's table (F077): Fast triage's evaluation limit is the `heurmax` the command carries, not a `nev` the form hides
+    # while the automatic budget is on, and Max accuracy's stopstd 0.05 is only the smallest band's (see by_free_bonds), not the headline's.
+    assert adg["fast_triage"]["values"] == {"nrun": 10, "heurmax": 1_000_000, "lsit": 100}
     assert adg["balanced"]["values"] == {"nrun": 50}
-    assert adg["max_accuracy"]["values"] == {"nrun": 200, "heurmax": 50_000_000, "stopstd": 0.05}
+    assert adg["max_accuracy"]["values"] == {"nrun": 200, "heurmax": 50_000_000}
     edges = [b["max_free_bonds"] for b in adg["balanced"]["by_free_bonds"]]
     assert edges == [8, 15, 24, None]
     assert [b["values"] for b in adg["balanced"]["by_free_bonds"]] == [
@@ -224,7 +234,7 @@ def test_schema_annotations_are_complete_and_shaped_by_the_contract(scratch):
             if prop.get("enum"):
                 assert set(x["option_labels"]) == set(prop["enum"]), key
         root = body["x-ligandry"]
-        assert [p["id"] for p in root["presets"]] == ["fast_triage", "balanced", "max_accuracy"]
+        assert [p["id"] for p in root["presets"]] == (["balanced", "max_accuracy"] if engine_id == "cellgemma" else ["fast_triage", "balanced", "max_accuracy"])
         assert [g["order"] for g in root["groups"]] == sorted(g["order"] for g in root["groups"])
         assert set(root["managed"]) == {k for k, p in body["properties"].items() if p["x-ligandry"]["level"] == "managed"}
         assert all(r["id"] in rules.RULE_META and r["text"] for r in root["rules"])
@@ -297,6 +307,7 @@ def test_every_rule_notice_carries_an_id_and_a_code():
     take("vina-gpu", rules.Context(params={}, opencl_available=False, wsl=True, box_size=(100.0, 20.0, 20.0)))
     take("boltz2", rules.Context(params={}, receptor_chains=2, ligand_atoms=[20, 130]))
     take("dynamicbind", rules.Context(gpu_compute_capabilities=["12.0"]))
+    take("cellgemma", rules.Context(params={"readout": "signature"}, gpu_memory_gb=8.0))
     for code in rules.CARD_NOTICE_CODES:
         assert code in fired, f"{code} never fired"
         n = fired[code]
@@ -338,7 +349,7 @@ def test_honours_table_per_engine():
     assert REGISTRY["gnina"].honours("free_bonds", reads_file="pdbqt")["basis"] == "engine"
     assert REGISTRY["gnina"].honours("free_bonds", reads_file="sdf")["basis"] == "estimated"
     assert REGISTRY["vina-gpu"].honours("free_bonds")["evidence"] == "unverified"
-    for engine_id in ("boltz2", "dynamicbind"):
+    for engine_id in ("boltz2", "dynamicbind", "cellgemma"):
         assert all(REGISTRY[engine_id].honours(k)["status"] == "not_applicable"
                    for k in ("free_bonds", "opened_ring", "frozen_bonds", "rigid_body", "protein"))
     with pytest.raises(ValueError):
@@ -376,7 +387,7 @@ def install_stub(prefix: Path, body: str) -> Path:
 
 def test_state_follows_health_and_the_recorded_selftest(scratch):
     gnina = REGISTRY["gnina"]
-    install_stub(scratch.prefix, "echo 'gnina v9.9 master:abc'")
+    exe = install_stub(scratch.prefix, "echo 'gnina v9.9 master:abc'")
     doc = build_doc(gnina, scratch.prefix, fake_system(), scratch.data)
     assert doc["installed"] is True and doc["state"] == "check_again" and doc["version"] == "v9.9"
     assert doc["health"]["ok"] is True and doc["health"]["code"] is None and doc["health"]["version"] == "gnina v9.9 master:abc"
@@ -386,7 +397,12 @@ def test_state_follows_health_and_the_recorded_selftest(scratch):
     assert doc["state"] == "ready" and doc["selftest"]["status"] == "ok" and doc["selftest"]["seconds"] == 3.9
     assert doc["selftest"]["id"] == "gnina-dock" and doc["selftest"]["gpu"] == "Fake GPU 0" and doc["selftest_stale"] is False
     api_engines.SmokeTestOut.model_validate(doc["selftest"])
-    write_record("gnina", "selftest", {"engine": "gnina", "ok": True, "finished_at": "2020-01-01T00:00:00+00:00", "seconds": 4.1,
+    # A week-old test of a program that has not changed since is stale. (This record used to be dated 2020 while the program was
+    # written today; a record older than its program is not read at all since F075, so the program is made older than the record.)
+    long_ago = time.time() - 30 * 86400
+    os.utime(exe, (long_ago, long_ago))
+    eight_days = (datetime.now(timezone.utc) - timedelta(days=8)).replace(microsecond=0).isoformat()
+    write_record("gnina", "selftest", {"engine": "gnina", "ok": True, "finished_at": eight_days, "seconds": 4.1,
                                        "sentence": "Docked.", "device": {"name": "Fake GPU 0"}}, scratch.data)
     doc = build_doc(gnina, scratch.prefix, fake_system(), scratch.data)
     assert doc["state"] == "check_again" and doc["selftest_stale"] is True

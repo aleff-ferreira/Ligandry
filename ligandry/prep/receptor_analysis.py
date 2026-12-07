@@ -1,7 +1,8 @@
 """Receptor analysis and cleaning worker (NEW.TARGET, UX_SPEC 4.1). Self-contained: no `ligandry` imports.
 
     python receptor_analysis.py analyse STRUCTURE [--atoms]        -> JSON analysis document on stdout
-    python receptor_analysis.py clean STRUCTURE CHOICES.json OUT.pdb -> JSON "what we changed" on stdout
+    python receptor_analysis.py clean STRUCTURE CHOICES.json OUT.pdb [ATOMS.json] -> JSON "what we changed" on stdout;
+                                                                      ATOMS.json is the box tools' atom table of the result
 
 It is meant to run with the `rdkit-meeko` env's interpreter, where gemmi reads PDB, mmCIF and gzip files. Without
 gemmi (the API's own env) the pure-Python reader handles `.pdb`/`.ent` (and `.gz` of those); mmCIF then needs the
@@ -15,15 +16,16 @@ Decisions are the API's business (`ligandry/targets.py`); the worker never decid
 
 from __future__ import annotations
 
-import gzip
 import json
 import math
 import re
 import sys
+import zlib
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+MAX_UNCOMPRESSED_BYTES = 512 << 20   # a structure that unpacks to more is no receptor (the 64 MB upload limit allows 10:1 compression)
 MIN_H_FRACTION = 0.2          # same rule as ligandry/prep/receptor.py: below this the file counts as stripped
 PEPTIDE_MAX_RESIDUES = 30     # a polymer this short is reported as a peptide, not a protein chain
 CA_BREAK_ANGSTROM = 4.5       # consecutive CA atoms further apart than this are a chain break
@@ -40,6 +42,14 @@ ONE_LETTER = {"ALA": "A", "ARG": "R", "ASN": "N", "ASP": "D", "CYS": "C", "GLN":
 NONSTANDARD = {"MSE": "MET", "SEP": "SER", "TPO": "THR", "PTR": "TYR", "CSO": "CYS", "CME": "CYS", "CSD": "CYS",
                "OCS": "CYS", "HYP": "PRO", "KCX": "LYS", "MLY": "LYS", "M3L": "LYS", "LLP": "LYS", "PCA": "GLU",
                "CGU": "GLU", "ALY": "LYS", "MLZ": "LYS", "SAC": "SER", "FME": "MET", "ABA": "ALA", "AIB": "ALA"}
+# the heavy atoms of the standard residues a modified residue is treated as: what "treat as" keeps, anything else is dropped
+_BACKBONE = ("N", "CA", "C", "O", "OXT")
+PARENT_ATOMS = {
+    "ALA": _BACKBONE + ("CB",), "SER": _BACKBONE + ("CB", "OG"), "THR": _BACKBONE + ("CB", "OG1", "CG2"),
+    "CYS": _BACKBONE + ("CB", "SG"), "MET": _BACKBONE + ("CB", "CG", "SD", "CE"), "PRO": _BACKBONE + ("CB", "CG", "CD"),
+    "LYS": _BACKBONE + ("CB", "CG", "CD", "CE", "NZ"), "GLU": _BACKBONE + ("CB", "CG", "CD", "OE1", "OE2"),
+    "TYR": _BACKBONE + ("CB", "CG", "CD1", "CD2", "CE1", "CE2", "CZ", "OH"),
+}
 NUCLEIC = {"A", "C", "G", "U", "I", "N", "DA", "DC", "DG", "DT", "DI", "DU", "DN"}
 WATER = {"HOH", "WAT", "H2O", "DOD", "TIP", "TIP3", "SOL", "OH2"}
 # OD14: the initial list of common crystallisation additives, each shown to the user by name
@@ -93,10 +103,21 @@ _COORD_RE = re.compile(r"-?\d+\.\d+")
 
 class Unreadable(ValueError):
     """The file is not a structure we can read; `line` (1-based) and `reason` feed `T-UNREADABLE`."""
+    code: Optional[str] = None          # a more specific stable code than T-UNREADABLE, when there is one
 
     def __init__(self, reason: str, line: Optional[int] = None):
         super().__init__(reason)
         self.reason, self.line = reason, line
+
+
+class ChainLimit(Unreadable):
+    """More kept chains than the PDB text format has letters for."""
+    code = "T-CHAINS-TOO-MANY"
+
+
+class TooBig(Unreadable):
+    """A compressed file that unpacks to more than a structure can be (`MAX_UNCOMPRESSED_BYTES`)."""
+    code = "T-TOO-BIG"
 
 
 # ---- atom records -------------------------------------------------------------------------------
@@ -131,10 +152,41 @@ def _element_from_name(name: str, resname: str) -> str:
     return stripped[:1].upper() if stripped else "X"
 
 
+def gunzip(raw: bytes, limit: Optional[int] = None, keep: bool = True) -> bytes:
+    """The bytes of a gzip file (members concatenated, as `gzip.decompress` reads them), refusing to produce more than `limit`
+    (`MAX_UNCOMPRESSED_BYTES` when not given): the stream is unpacked in pieces and stops at the limit, so a file of a megabyte that
+    claims to hold gigabytes never gets them into memory. A damaged or cut-off file is `Unreadable`, a too large one `TooBig`.
+    With `keep=False` the pieces are only counted and checked (a reader that unpacks the file itself, gemmi, is let in after this)."""
+    limit = MAX_UNCOMPRESSED_BYTES if limit is None else limit
+    out: List[bytes] = []
+    total = 0
+    rest = raw
+    try:
+        while rest:
+            stream = zlib.decompressobj(31)                          # 31: gzip framing
+            data = rest
+            while data and not stream.eof:
+                piece = stream.decompress(data, limit - total + 1)
+                total += len(piece)
+                if total > limit:
+                    raise TooBig(f"this file is larger than {limit >> 20} MB once uncompressed")
+                if keep:
+                    out.append(piece)
+                data = stream.unconsumed_tail
+            if not stream.eof:
+                raise Unreadable("the gzip file is cut off: it ends before the end of its data")
+            rest = stream.unused_data
+            if rest[:2] != b"\x1f\x8b":                              # padding after the last member is not another file
+                break
+    except zlib.error as exc:
+        raise Unreadable(f"the gzip file is damaged ({str(exc)[:80]})") from None
+    return b"".join(out)
+
+
 def _open_text(path: Path):
     raw = Path(path).read_bytes()
     if raw[:2] == b"\x1f\x8b":
-        raw = gzip.decompress(raw)
+        raw = gunzip(raw)
     return raw.decode("utf-8", errors="replace")
 
 
@@ -170,6 +222,8 @@ def read_pdb_text(text: str, pdbqt: bool = False) -> Tuple[List[Atom], Dict[str,
                 if len(floats) < 3:
                     raise Unreadable(f"the coordinates of this {rec.strip()} record are not numbers", n)
                 x, y, z = (float(v) for v in floats[:3])
+            if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
+                raise Unreadable(f"the coordinates of this {rec.strip()} record are not finite numbers", n)
             try:
                 serial = int(line[6:11])
             except ValueError:
@@ -206,6 +260,10 @@ def _gemmi_line(message: str) -> Optional[int]:
 
 def _read_gemmi(path: Path):
     import gemmi                                                      # only in the rdkit-meeko env
+    raw = Path(path).read_bytes()
+    if raw[:2] == b"\x1f\x8b":                                        # gemmi unpacks a gzip file whole: check what it holds first
+        gunzip(raw, keep=False)
+    del raw
     try:
         st = gemmi.read_structure(str(path))
     except Exception as exc:                                          # noqa: BLE001  gemmi raises plain RuntimeError
@@ -219,6 +277,9 @@ def _read_gemmi(path: Path):
         for ch in model:
             for res in ch:
                 for a in res:
+                    if not (math.isfinite(a.pos.x) and math.isfinite(a.pos.y) and math.isfinite(a.pos.z)):
+                        raise Unreadable(f"the coordinates of atom {a.name} of residue {res.name} {ch.name}:{res.seqid.num} "
+                                         "are not finite numbers")
                     serial += 1
                     atoms.append(Atom("HETATM" if res.het_flag == "H" else "ATOM", serial, a.name,
                                       a.altloc if a.altloc != "\0" else "", res.name, ch.name, res.seqid.num,
@@ -281,6 +342,12 @@ def _is_polymer_residue(resname: str, atoms: Sequence[Atom]) -> bool:
     return {"N", "CA", "C"} <= names                                    # an unknown residue with a backbone is polymer
 
 
+def water_aliases(resname: str, chain: str, resseq: int, icode: str = "") -> set:
+    """The ways a water can be named in a choice of selected waters (`HOH:A:70`, `HOH:A:70`, `A:70`...): the cleaner keeps a water
+    when any of them is chosen, and a choice is checked against the same set."""
+    return {f"{resname}:{chain}:{resseq}{icode}", f"{resname}:{chain}:{resseq}", f"{chain}:{resseq}{icode}", f"{chain}:{resseq}"}
+
+
 def _centroid(atoms: Sequence[Atom]) -> List[float]:
     n = len(atoms) or 1
     return [round(sum(a.x for a in atoms) / n, 3), round(sum(a.y for a in atoms) / n, 3), round(sum(a.z for a in atoms) / n, 3)]
@@ -288,6 +355,50 @@ def _centroid(atoms: Sequence[Atom]) -> List[float]:
 
 def _dist(a: Atom, b: Atom) -> float:
     return math.sqrt((a.x - b.x) ** 2 + (a.y - b.y) ** 2 + (a.z - b.z) ** 2)
+
+
+def nearest_distances(points: Sequence[Tuple[float, float, float]], atoms: Sequence[Atom], cell: float = 4.0) -> List[Optional[float]]:
+    """The distance from each point to the nearest of `atoms` (None when there are no atoms), exact.
+
+    The atoms are binned in cells of `cell` angstrom; a point looks at its own cell and then at the shells of cells around it, and
+    stops when no cell it has not seen can hold a nearer atom (those are at least `r * cell` away after `r` shells). A water
+    beside the protein meets a few dozen atoms instead of all of them: 1,800 waters against 37,000 atoms was a minute of pure Python
+    as a scan of everything against everything."""
+    if not atoms:
+        return [None] * len(points)
+    grid: Dict[Tuple[int, int, int], List[Tuple[float, float, float]]] = {}
+    for a in atoms:
+        grid.setdefault((math.floor(a.x / cell), math.floor(a.y / cell), math.floor(a.z / cell)), []).append((a.x, a.y, a.z))
+    lo = [min(k[i] for k in grid) for i in range(3)]
+    hi = [max(k[i] for k in grid) for i in range(3)]
+    cap = int(math.sqrt(len(grid) / 6.0)) + 1          # beyond this many shells they hold more cells than there are atoms' cells
+    out: List[Optional[float]] = []
+    for px, py, pz in points:
+        cx, cy, cz = math.floor(px / cell), math.floor(py / cell), math.floor(pz / cell)
+        last = max(max(abs(c - lo[i]), abs(hi[i] - c)) for i, c in enumerate((cx, cy, cz)))      # the farthest occupied cell, in shells
+        best = math.inf
+        r = 0
+        while r <= last:
+            if r > cap:                                 # a point far from everything: look at every atom once instead of empty shells
+                for members in grid.values():
+                    for ax, ay, az in members:
+                        d2 = (ax - px) ** 2 + (ay - py) ** 2 + (az - pz) ** 2
+                        if d2 < best:
+                            best = d2
+                break
+            for dx in range(-r, r + 1):
+                for dy in range(-r, r + 1):
+                    face = abs(dx) == r or abs(dy) == r
+                    for dz in ((-r, r) if not face and r else range(-r, r + 1)):                 # only the cells at distance r: the shell
+                        for ax, ay, az in grid.get((cx + dx, cy + dy, cz + dz), ()):
+                            d2 = (ax - px) ** 2 + (ay - py) ** 2 + (az - pz) ** 2
+                            if d2 < best:
+                                best = d2
+            if best < math.inf and math.sqrt(best) <= r * cell:
+                break
+            r += 1
+        out.append(math.sqrt(best))
+    return out
 
 
 def _histidine_state(atoms: Sequence[Atom]) -> Optional[str]:
@@ -306,6 +417,7 @@ def analyse_atoms(atoms: List[Atom], seqres: Dict[str, List[str]], n_models: int
     chains: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
     hetero_instances: "OrderedDict[Tuple[str, str], List[Tuple[Tuple[str, str, int, str], List[Atom]]]]" = OrderedDict()
     waters: Dict[str, int] = {}
+    water_by_chain: Dict[str, int] = {}
     water_raw: List[Tuple[Tuple[str, str, int, str], List[Atom]]] = []
     nonstandard: Dict[str, int] = {}
     histidines: List[Dict[str, Any]] = []
@@ -314,7 +426,11 @@ def analyse_atoms(atoms: List[Atom], seqres: Dict[str, List[str]], n_models: int
         chain, resname, resseq, icode = key
         if resname in WATER:
             waters[resname] = waters.get(resname, 0) + 1
+            water_by_chain[chain] = water_by_chain.get(chain, 0) + 1
             water_raw.append((key, ratoms))
+            if chain:                                           # a chain of waters only is a chain too (kind "other"), kept by default
+                chains.setdefault(chain, {"id": chain, "residues": [], "kinds": {"protein": 0, "nucleic": 0, "other": 0},
+                                          "hetero_groups": 0, "atoms": 0})
             continue
         if _is_polymer_residue(resname, ratoms):
             entry = chains.setdefault(chain, {"id": chain, "residues": [], "kinds": {"protein": 0, "nucleic": 0, "other": 0},
@@ -434,13 +550,10 @@ def analyse_atoms(atoms: List[Atom], seqres: Dict[str, List[str]], n_models: int
         bbox = None
     poly_heavy = [a for a in polymer_atoms if not a.is_hydrogen]
     water_candidates: List[Tuple[float, Dict[str, Any]]] = []
-    for (chain, resname, resseq, icode), ratoms in water_raw:
-        centroid = _centroid(ratoms)
-        min_d: Optional[float] = None
-        if poly_heavy and centroid:
-            cx, cy, cz = centroid
-            best_sq = min((a.x - cx) ** 2 + (a.y - cy) ** 2 + (a.z - cz) ** 2 for a in poly_heavy)
-            min_d = round(math.sqrt(best_sq), 2)
+    water_centroids = [_centroid(ratoms) for _, ratoms in water_raw]
+    water_distances = nearest_distances([tuple(c) for c in water_centroids], poly_heavy)           # type: ignore[arg-type]
+    for ((chain, resname, resseq, icode), ratoms), centroid, nearest in zip(water_raw, water_centroids, water_distances):
+        min_d: Optional[float] = round(nearest, 2) if nearest is not None else None
         wid = f"{resname}:{chain}:{resseq}{icode}"
         water_candidates.append((
             min_d if min_d is not None else 9999.0,
@@ -469,6 +582,7 @@ def analyse_atoms(atoms: List[Atom], seqres: Dict[str, List[str]], n_models: int
                       "fraction": round(fraction, 3), "rule": f"at least {int(MIN_H_FRACTION * 100)} percent of the protein atoms"},
         "waters": {
             "count": sum(waters.values()),
+            "by_chain": water_by_chain,
             "resnames": sorted(waters),
             "instances": water_instances,
             "instances_total": len(water_candidates),
@@ -510,19 +624,174 @@ def analyse_file(path: Path, with_atoms: bool = False) -> Dict[str, Any]:
 
 
 # ---- cleaning: apply the user's choices and write the structure the viewer and the preparation read -----------
+PDB_RESSEQ_MIN, PDB_RESSEQ_MAX = -999, 9999           # what columns 23-26 of an ATOM record can hold
+CHAIN_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+_ID_RE = re.compile(r"^(?P<chain>.*):(?P<num>-?\d+)(?P<ic>[A-Za-z]?)$")
+_ID_IN_TEXT = re.compile(r"(?<![\w:])([A-Za-z0-9]{1,4}):(-?\d+)([A-Za-z]?)(?![\w:])")
+
+
+class IdMap:
+    """Where the chains and residues of a cleaned structure came from.
+
+    The PDB text format holds one-letter chain ids and residue numbers from -999 to 9999, while mmCIF (and so the analysis,
+    the histidine ids, the box tools) knows longer chain names and any number. When a cleaned file is written, a chain whose
+    id is longer than one letter gets a free letter and a chain with a number it cannot hold is renumbered from 1 in file
+    order; chains and residues that fit keep their identity. The map below says how, in both directions, so every identity
+    can be carried across: `{"chains": {file chain: cleaned chain}, "residues": [[file chain, resseq, icode, cleaned chain,
+    resseq, n], ...]}`, each residue row a run of `n` consecutive residues (the first may have an insertion code).
+    """
+
+    def __init__(self, doc: Optional[Dict[str, Any]] = None):
+        doc = doc or {}
+        self.chains: Dict[str, str] = dict(doc.get("chains") or {})
+        self.runs: List[List[Any]] = [list(r) for r in (doc.get("residues") or [])]
+        self._chains_back = {v: k for k, v in self.chains.items()}
+        self._fwd: Dict[Tuple[str, int, str], Tuple[str, int]] = {}
+        self._back: Dict[Tuple[str, int], Tuple[str, int, str]] = {}
+        self._renumbered = set()
+        for fc, rs, ic, nc, nr, n in self.runs:
+            self._renumbered.add(fc)
+            for k in range(int(n)):
+                self._fwd[(fc, rs + k, ic if k == 0 else "")] = (nc, nr + k)
+                self._back[(nc, nr + k)] = (fc, rs + k, ic if k == 0 else "")
+
+    def __bool__(self) -> bool:
+        return bool(self.chains or self.runs)
+
+    def to_dict(self) -> Optional[Dict[str, Any]]:
+        return {"chains": dict(self.chains), "residues": [list(r) for r in self.runs]} if self else None
+
+    def to_cleaned(self, chain: str, resseq: int, icode: str = "") -> Optional[Tuple[str, int, str]]:
+        """The cleaned structure's (chain, resseq, icode) of a residue of the file; None for a residue of a renumbered chain that
+        the cleaned structure does not have."""
+        hit = self._fwd.get((chain, resseq, icode))
+        if hit is not None:
+            return hit[0], hit[1], ""
+        if chain in self._renumbered:
+            return None
+        return self.chains.get(chain, chain), resseq, icode
+
+    def to_file(self, chain: str, resseq: int, icode: str = "") -> Optional[Tuple[str, int, str]]:
+        """The file's (chain, resseq, icode) of a residue of the cleaned structure."""
+        hit = self._back.get((chain, resseq))
+        if hit is not None:
+            return hit
+        if chain in self._chains_back and self._chains_back[chain] in self._renumbered:
+            return None
+        return self._chains_back.get(chain, chain), resseq, icode
+
+    def chain_to_cleaned(self, chain: str) -> str:
+        """The letter the cleaned structure gives a chain of the file (the chain itself when it fits)."""
+        return self.chains.get(chain, chain)
+
+    def chain_to_file(self, chain: str) -> str:
+        return self._chains_back.get(chain, chain)
+
+    def id_to_cleaned(self, text: str) -> Optional[str]:
+        """`AB:10001` -> `B:1` (the residue ids of the analysis and of the histidine choices); None when there is no such residue."""
+        m = _ID_RE.match(text)
+        if not m:
+            return text
+        got = self.to_cleaned(m.group("chain"), int(m.group("num")), m.group("ic"))
+        return None if got is None else f"{got[0]}:{got[1]}{got[2]}"
+
+    def id_to_file(self, text: str) -> Optional[str]:
+        m = _ID_RE.match(text)
+        if not m:
+            return text
+        got = self.to_file(m.group("chain"), int(m.group("num")), m.group("ic"))
+        return None if got is None else f"{got[0]}:{got[1]}{got[2]}"
+
+    his_to_cleaned = id_to_cleaned
+    his_to_file = id_to_file
+
+    def text_to_file(self, text: str) -> str:
+        """The residue ids written in a sentence of the cleaned structure's frame (`HIS A:1 near ZN A:200`), in the file's."""
+        if not self:
+            return text
+
+        def swap(m: "re.Match[str]") -> str:
+            got = self.to_file(m.group(1), int(m.group(2)), m.group(3))
+            return m.group(0) if got is None else f"{got[0]}:{got[1]}{got[2]}"
+
+        return _ID_IN_TEXT.sub(swap, text)
+
+
+def _assign_frame(order: Sequence[Tuple[str, str, int, str]]) -> Tuple[Dict[Tuple[str, str, int, str], Tuple[str, int, str]], Optional[Dict[str, Any]]]:
+    """For the residues of the cleaned structure in file order (their keys: chain, resname, resseq, icode) the chain, number and
+    insertion code to write, and the `IdMap` document (None when every id fits the PDB text format as it is)."""
+    chains: List[str] = []
+    for key in order:
+        if key[0] not in chains:
+            chains.append(key[0])
+    free = [c for c in CHAIN_LETTERS if c not in {c for c in chains if len(c) == 1}]
+
+    def next_letter() -> str:
+        if not free:
+            raise ChainLimit(f"The structure has more kept chains than the PDB format has letters for ({len(CHAIN_LETTERS)}): "
+                             "keep at most 62 chains.")
+        return free.pop(0)
+
+    letter = {c: (c if len(c) <= 1 else next_letter()) for c in chains}
+    assign: Dict[Tuple[str, str, int, str], Tuple[str, int, str]] = {}
+    runs: List[List[Any]] = []
+    for chain in chains:
+        keys = [k for k in order if k[0] == chain]
+        if all(PDB_RESSEQ_MIN <= k[2] <= PDB_RESSEQ_MAX for k in keys):
+            for k in keys:
+                assign[k] = (letter[chain], k[2], k[3])
+            continue
+        current, number = letter[chain], 0
+        previous: Optional[Tuple[str, str, int, str]] = None
+        for k in keys:
+            number += 1
+            if number > PDB_RESSEQ_MAX:                                       # more residues than one chain can number: continue in a free letter
+                current, number = next_letter(), 1
+            assign[k] = (current, number, "")
+            extends = (previous is not None and runs and runs[-1][0] == chain and runs[-1][3] == current
+                       and k[2] == previous[2] + 1 and not k[3] and runs[-1][4] + runs[-1][5] == number)
+            if extends:
+                runs[-1][5] += 1
+            else:
+                runs.append([chain, k[2], k[3], current, number, 1])
+            previous = k
+    renamed = {c: letter[c] for c in chains if letter[c] != c}
+    return assign, ({"chains": renamed, "residues": runs} if renamed or runs else None)
+
+
+class _Out:
+    """One atom of the cleaned structure, or of a hetero group the user removed (kept for the box tools, never written)."""
+    __slots__ = ("atom", "resname", "name", "element", "polymer", "water", "removed")
+
+    def __init__(self, atom: Atom, resname: Optional[str] = None, name: Optional[str] = None, element: Optional[str] = None,
+                 polymer: bool = False, water: bool = False, removed: bool = False):
+        self.atom, self.polymer, self.water, self.removed = atom, polymer, water, removed
+        self.resname = resname or atom.resname
+        self.name = name if name is not None else atom.name
+        self.element = (element if element is not None else atom.element) or ""
+
+
 def _pdb_line(a: Atom, resname: Optional[str] = None, name: Optional[str] = None, element: Optional[str] = None,
-              serial: Optional[int] = None) -> str:
-    """One ATOM/HETATM line in PDB columns (the original line's columns are rebuilt, never copied)."""
+              serial: Optional[int] = None, chain: Optional[str] = None, resseq: Optional[int] = None,
+              icode: Optional[str] = None) -> str:
+    """One ATOM/HETATM line in PDB columns (the original line's columns are rebuilt, never copied). The chain, number and
+    insertion code are the ones to write (`_assign_frame`); the atom's own when not given."""
     nm = name if name is not None else a.name
     nm = f" {nm:<3s}" if len(nm) < 4 and not nm[:1].isdigit() else f"{nm:<4s}"
     el = (element if element is not None else a.element) or ""
+    ch = a.chain if chain is None else chain
+    rs = a.resseq if resseq is None else resseq
+    ic = a.icode if icode is None else icode
+    if not PDB_RESSEQ_MIN <= rs <= PDB_RESSEQ_MAX:
+        raise ValueError(f"residue number {rs} does not fit the PDB format")
     return (f"{a.record:<6s}{(serial if serial is not None else a.serial) % 100000:5d} {nm[:4]} {(resname or a.resname)[:3]:>3s} "
-            f"{a.chain[:1]:1s}{a.resseq % 10000:4d}{a.icode[:1]:1s}   {a.x:8.3f}{a.y:8.3f}{a.z:8.3f}{a.occ:6.2f}{0.0:6.2f}"
+            f"{ch[:1]:1s}{rs:4d}{ic[:1]:1s}   {a.x:8.3f}{a.y:8.3f}{a.z:8.3f}{a.occ:6.2f}{0.0:6.2f}"
             f"          {el[:2]:>2s}")
 
 
-def clean_atoms(atoms: List[Atom], choices: Dict[str, Any]) -> Tuple[List[str], Dict[str, Any]]:
-    """PDB lines after the choices, plus the "what we changed" record.
+def clean_structure(atoms: List[Atom], choices: Dict[str, Any]) -> Tuple[List[str], Dict[str, Any], List[_Out]]:
+    """PDB lines after the choices, the "what we changed" record, and every atom of the result as `_Out` records (the hetero
+    groups the user removed among them, flagged, so the box tools can still be drawn around them).
 
     choices: {"model": 1, "chains": ["A", "B"], "altloc": "highest_occupancy"|"A"|...,
               "waters": "remove"|"keep"|"selected", "selected_waters": ["HOH:A:70", ...],
@@ -538,7 +807,7 @@ def clean_atoms(atoms: List[Atom], choices: Dict[str, Any]) -> Tuple[List[str], 
     hetero = {k.upper(): v for k, v in (choices.get("hetero") or {}).items()}
     nonstd = {k.upper(): v for k, v in (choices.get("nonstandard") or {}).items()}
     changes: Dict[str, Any] = {"model": model, "removed_waters": 0, "kept_waters": 0, "removed_groups": {}, "kept_groups": {},
-                               "removed_chains": [], "altloc_atoms_resolved": 0, "converted_residues": {},
+                               "removed_chains": [], "altloc_atoms_resolved": 0, "converted_residues": {}, "trimmed_atoms": {},
                                "removed_residues": {}, "atoms_in": 0, "atoms_out": 0}
     model_atoms = [a for a in atoms if a.model == model] or [a for a in atoms if a.model == 1]
     changes["atoms_in"] = len(model_atoms)
@@ -549,7 +818,7 @@ def clean_atoms(atoms: List[Atom], choices: Dict[str, Any]) -> Tuple[List[str], 
             chains_present.append(key[0])
     if kept_chains is not None:
         changes["removed_chains"] = [c for c in chains_present if c not in kept_chains]
-    out_atoms: List[Tuple[Atom, Optional[str], Optional[str], Optional[str]]] = []
+    outs: List[_Out] = []
     for key, ratoms in residues.items():
         chain, resname, resseq, icode = key
         if resname in WATER:
@@ -560,18 +829,11 @@ def clean_atoms(atoms: List[Atom], choices: Dict[str, Any]) -> Tuple[List[str], 
                 changes["removed_waters"] += 1
                 continue
             if water_policy == "selected":
-                aliases = {
-                    f"{resname}:{chain}:{resseq}{icode}",
-                    f"{resname}:{chain}:{resseq}",
-                    f"{chain}:{resseq}{icode}",
-                    f"{chain}:{resseq}",
-                }
-                if not (aliases & selected_waters):
+                if not (water_aliases(resname, chain, resseq, icode) & selected_waters):
                     changes["removed_waters"] += 1
                     continue
             changes["kept_waters"] += 1
-            for a in _resolve_altlocs(ratoms, altloc_policy, changes):
-                out_atoms.append((a, None, None, None))
+            outs.extend(_Out(a, water=True) for a in _resolve_altlocs(ratoms, altloc_policy, changes))
         elif _is_polymer_residue(resname, ratoms):
             if kept_chains is not None and chain not in kept_chains:
                 continue
@@ -583,38 +845,69 @@ def clean_atoms(atoms: List[Atom], choices: Dict[str, Any]) -> Tuple[List[str], 
                 target = decision if decision and decision != "keep" else None
                 if target:
                     changes["converted_residues"][resname] = changes["converted_residues"].get(resname, 0) + 1
+                    parent = PARENT_ATOMS.get(target)
                     for a in _resolve_altlocs(ratoms, altloc_policy, changes):
                         name, element = a.name, a.element
                         if resname == "MSE" and a.name == "SE":
                             name, element = "SD", "S"
-                        out_atoms.append((a, target, name, element))
+                        if parent is not None and not a.is_hydrogen and name not in parent:
+                            # an atom the standard residue does not have (the phosphate of SEP, the acetyl of ALY): the receptor
+                            # preparation would drop it without a word, so it is dropped here and counted in the record
+                            changes["trimmed_atoms"][resname] = changes["trimmed_atoms"].get(resname, 0) + 1
+                            continue
+                        outs.append(_Out(a, target, name, element, polymer=True))
                     continue
-            for a in _resolve_altlocs(ratoms, altloc_policy, changes):
-                out_atoms.append((a, None, None, None))
+            outs.extend(_Out(a, polymer=True) for a in _resolve_altlocs(ratoms, altloc_policy, changes))
         else:
             if kept_chains is not None and chain and chain not in kept_chains:
                 continue
             decision = hetero.get(resname)
             if decision == "remove":
                 changes["removed_groups"][resname] = changes["removed_groups"].get(resname, 0) + 1
+                outs.extend(_Out(a, removed=True) for a in _resolve_altlocs(ratoms, altloc_policy, {"altloc_atoms_resolved": 0}))
                 continue
             changes["kept_groups"][resname] = changes["kept_groups"].get(resname, 0) + 1
-            for a in _resolve_altlocs(ratoms, altloc_policy, changes):
-                out_atoms.append((a, None, None, None))
+            outs.extend(_Out(a) for a in _resolve_altlocs(ratoms, altloc_policy, changes))
+    written = [o for o in outs if not o.removed]
+    order: List[Tuple[str, str, int, str]] = []
+    seen = set()
+    for o in written:
+        k = o.atom.residue_key
+        if k not in seen:
+            seen.add(k)
+            order.append(k)
+    assign, id_map = _assign_frame(order)
     lines: List[str] = []
     last_chain = None
-    serial = 0
-    for a, resname, name, element in out_atoms:
-        if last_chain is not None and a.chain != last_chain:
+    for serial, o in enumerate(written, 1):
+        chain_out, resseq_out, icode_out = assign[o.atom.residue_key]
+        if last_chain is not None and chain_out != last_chain:
             lines.append("TER")
-        serial += 1
-        lines.append(_pdb_line(a, resname, name, element, serial))
-        last_chain = a.chain
+        lines.append(_pdb_line(o.atom, o.resname, o.name, o.element, serial, chain_out, resseq_out, icode_out))
+        last_chain = chain_out
     if lines:
         lines.append("TER")
     lines.append("END")
-    changes["atoms_out"] = serial
+    changes["atoms_out"] = len(written)
+    changes["id_map"] = id_map
+    return lines, changes, outs
+
+
+def clean_atoms(atoms: List[Atom], choices: Dict[str, Any]) -> Tuple[List[str], Dict[str, Any]]:
+    """PDB lines after the choices, plus the "what we changed" record (see `clean_structure` for the choices)."""
+    lines, changes, _ = clean_structure(atoms, choices)
     return lines, changes
+
+
+def atom_table_of(outs: Sequence[_Out]) -> Dict[str, list]:
+    """Column-wise atom table of the cleaned structure for the box tools (`ligandry/pocket.py`): the atoms the receptor will have,
+    plus the hetero groups the user removed (a box can be drawn around the molecule that was taken out). Chains, numbers and
+    insertion codes are the file's own, never the renumbered ones of the cleaned PDB text; the residue is polymer, hetero
+    or water as the analysis classified it."""
+    return {"x": [round(o.atom.x, 3) for o in outs], "y": [round(o.atom.y, 3) for o in outs], "z": [round(o.atom.z, 3) for o in outs],
+            "chain": [o.atom.chain for o in outs], "resseq": [o.atom.resseq for o in outs], "icode": [o.atom.icode for o in outs],
+            "resname": [o.resname for o in outs], "name": [o.name for o in outs], "element": [o.element for o in outs],
+            "hetero": [not o.polymer and not o.water for o in outs], "water": [o.water for o in outs]}
 
 
 def _resolve_altlocs(ratoms: Sequence[Atom], policy: str, changes: Dict[str, Any]) -> List[Atom]:
@@ -650,12 +943,15 @@ def _resolve_altlocs(ratoms: Sequence[Atom], policy: str, changes: Dict[str, Any
     return out
 
 
-def clean_file(path: Path, choices: Dict[str, Any], out: Path) -> Dict[str, Any]:
+def clean_file(path: Path, choices: Dict[str, Any], out: Path, atoms_out: Optional[Path] = None) -> Dict[str, Any]:
+    """Clean the structure at `path` into the PDB file `out`; with `atoms_out` also write the box tools' atom table (JSON)."""
     atoms, _, _, _ = read_structure(path)
-    lines, changes = clean_atoms(atoms, choices)
+    lines, changes, outs = clean_structure(atoms, choices)
     if changes.get("atoms_out", 0) == 0:
         raise Unreadable("no atoms remain after applying cleaning choices")
     Path(out).write_text("\n".join(lines) + "\n")
+    if atoms_out is not None:
+        Path(atoms_out).write_text(json.dumps(atom_table_of(outs)))
     return changes
 
 
@@ -670,7 +966,7 @@ def main(argv: List[str]) -> int:
             sys.stdout.write(json.dumps({"ok": True, "analysis": doc}) + "\n")
         elif op == "clean":
             choices = json.loads(Path(argv[2]).read_text())
-            changes = clean_file(Path(argv[1]), choices, Path(argv[3]))
+            changes = clean_file(Path(argv[1]), choices, Path(argv[3]), Path(argv[4]) if len(argv) > 4 else None)
             sys.stdout.write(json.dumps({"ok": True, "changes": changes}) + "\n")
         elif op == "convert":
             Path(argv[2]).write_text(convert_to_mmcif(Path(argv[1])))
@@ -679,7 +975,8 @@ def main(argv: List[str]) -> int:
             sys.stderr.write(f"unknown operation {op}\n")
             return 2
     except Unreadable as exc:
-        sys.stdout.write(json.dumps({"ok": False, "error": "unreadable", "reason": exc.reason, "line": exc.line}) + "\n")
+        sys.stdout.write(json.dumps({"ok": False, "error": "unreadable", "reason": exc.reason, "line": exc.line,
+                                     "code": exc.code}) + "\n")
     return 0
 
 

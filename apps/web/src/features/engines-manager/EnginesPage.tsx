@@ -6,7 +6,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { useMemo, useRef, useState } from 'react';
-import { api, asAppError, componentsQuery, enginesQuery, fetchText, keys, statusQuery, systemQuery, unwrap, type ComponentDoc, type EngineDoc } from '../../shared/api';
+import { api, asAppError, componentsQuery, enginesQuery, keys, statusQuery, systemQuery, unwrap, type ComponentDoc, type EngineDoc } from '../../shared/api';
 import { formatBytes } from '../../shared/lib';
 import { copy, copyCode } from '../../shared/messages';
 import { useBreadcrumb, useFeature } from '../../shared/shell';
@@ -42,11 +42,20 @@ export function EnginesPage() {
     onSuccess: (next) => queryClient.setQueryData(keys.components(), next),
   });
   const save = useMutation({
-    mutationFn: async () => saveTextFile('components.lock', await fetchText('/api/components/lock?format=toml')),
+    // The JSON setup (the same file Setup Review's `Save lock` writes): it is what `Restore a setup` reads, so a setup saved here can be restored here.
+    mutationFn: async () => saveTextFile('components.lock', JSON.stringify(unwrap(await api.GET('/api/components/lock')), null, 2), 'application/json;charset=utf-8'),
   });
   const restoreMutation = useMutation({
     mutationFn: async (file: File) => ({ plan: await restoreLock(await file.text()), name: file.name }),
     onSuccess: (r) => setRestore(r),
+  });
+  // Starting the restore can be refused (another installation is running, the plan changed): the dialog stays open and says why.
+  const startRestore = useMutation({
+    mutationFn: async (planHash: string) => unwrap(await api.POST('/api/install', { body: { plan_hash: planHash, source: 'browser' } })),
+    onSuccess: (r) => {
+      setRestore(null);
+      void navigate({ to: '/setup/install/$installId', params: { installId: r.install_id } });
+    },
   });
 
   const grouped = ENGINES_GROUPS.map((g) => ({ group: g, items: list.filter((c) => groupOf(c) === g) }));
@@ -79,7 +88,7 @@ export function EnginesPage() {
         </h1>
       </div>
 
-      {actions.error ? <p className="text-sm text-crit-text" role="alert">{actions.error}</p> : null}
+      {actions.error ? <ErrorPanel error={actions.error} alert /> : null}
 
       {loading ? (
         <div className="grid gap-4 md:grid-cols-2" aria-busy="true">
@@ -169,7 +178,8 @@ export function EnginesPage() {
             {copy('engines.manage.updates.checked', { count: list.filter((c) => updateVersion(c)).length })}
           </p>
         ) : null}
-        {restoreMutation.error ? <p className="text-sm text-crit-text" role="alert">{asAppError(restoreMutation.error).title}</p> : null}
+        {save.error ? <ErrorPanel error={asAppError(save.error)} alert /> : null}
+        {restoreMutation.error ? <ErrorPanel error={asAppError(restoreMutation.error)} alert /> : null}
         <ul className="space-y-1 text-sm text-ink-2" aria-label={copy('engines.manage.updates.pinned')}>
           {list
             .filter((c) => versionOf(c, engineOf(c)))
@@ -186,22 +196,28 @@ export function EnginesPage() {
       {restore ? (
         <Dialog
           open
-          onOpenChange={(open) => !open && setRestore(null)}
+          onOpenChange={(open) => {
+            if (open) return;
+            setRestore(null);
+            startRestore.reset();
+          }}
           title={copy('engines.manage.restore.title', { name: restore.name })}
           description={copy('engines.manage.restore.body')}
           actions={
             <>
-              <Button onClick={() => setRestore(null)}>{copy('ui.action.cancel')}</Button>
+              <Button
+                onClick={() => {
+                  setRestore(null);
+                  startRestore.reset();
+                }}
+              >
+                {copy('ui.action.cancel')}
+              </Button>
               <Button
                 variant="primary"
+                loading={startRestore.isPending}
                 disabledReason={restore.plan.can_start ? undefined : (restore.plan.blockers[0]?.title ?? copy('ui.status.blocker'))}
-                onClick={() => {
-                  const plan = restore.plan;
-                  void api.POST('/api/install', { body: { plan_hash: plan.plan_hash, source: 'browser' } }).then((r) => {
-                    setRestore(null);
-                    void navigate({ to: '/setup/install/$installId', params: { installId: unwrap(r).install_id } });
-                  });
-                }}
+                onClick={() => startRestore.mutate(restore.plan.plan_hash)}
               >
                 {copy('engines.manage.restore.confirm', { count: restore.plan.totals.parts })}
               </Button>
@@ -216,6 +232,7 @@ export function EnginesPage() {
               </li>
             ))}
           </ul>
+          {startRestore.error ? <ErrorPanel className="mt-4" error={asAppError(startRestore.error)} alert /> : null}
         </Dialog>
       ) : null}
     </div>

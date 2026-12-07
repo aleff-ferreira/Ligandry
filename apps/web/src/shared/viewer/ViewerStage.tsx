@@ -134,14 +134,20 @@ export const ViewerStage = forwardRef<ViewerStageHandle, ViewerStageProps>(funct
         if (cancelled) return;
         try {
           viewer = createGlViewer({ elements, hooks });
-        } catch {
+        } catch (error) {
+          console.error('[viewer] the 3D view could not be started', error);
           hooks.onLifecycle('failed');
           return;
         }
         viewerRef.current = viewer;
         viewer.update(inputRef.current);
       })
-      .catch(() => hooks.onLifecycle('failed'));
+      .catch((error) => {
+        // The renderer's chunk did not load, or the first update threw: the person is told the view could not start, and the
+        // cause is in the console for whoever looks (it used to be swallowed).
+        console.error('[viewer] the 3D view could not be started', error);
+        hooks.onLifecycle('failed');
+      });
     return () => {
       cancelled = true;
       viewerRef.current = null;
@@ -180,6 +186,10 @@ export const ViewerStage = forwardRef<ViewerStageHandle, ViewerStageProps>(funct
     let blob: Blob | null = null;
     try {
       blob = (await viewerRef.current?.snapshot(variant)) ?? null;
+    } catch (error) {
+      // The controller answers null when it cannot make the image; a rejection from anything else is the same answer. The page
+      // says so (onSnapshot) instead of leaving the status hanging and the rejection to nobody.
+      console.error('[viewer] the image could not be made', error);
     } finally {
       setSaving(false);
     }
@@ -197,7 +207,14 @@ export const ViewerStage = forwardRef<ViewerStageHandle, ViewerStageProps>(funct
       resetView: () => viewerRef.current?.resetView(),
       focus: (target) => viewerRef.current?.focus(target),
       zoomBy: (factor) => viewerRef.current?.zoomBy(factor),
-      snapshot: async (variant) => (await viewerRef.current?.snapshot(variant)) ?? null,
+      snapshot: async (variant) => {
+        try {
+          return (await viewerRef.current?.snapshot(variant)) ?? null;
+        } catch (error) {
+          console.error('[viewer] the image could not be made', error);
+          return null;
+        }
+      },
     }),
     [],
   );

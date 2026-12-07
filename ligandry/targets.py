@@ -4,8 +4,11 @@ One target lives in `<home>/targets/<id>/`:
 
     original.<ext>     the file as uploaded or fetched (never changed; its sha256 is the target identity)
     target.json        this document: analysis, choices, decisions, prepared card, saved pockets, reference files
-    atoms.json         the atom table the box tools read (`ligandry.pocket.AtomTable`)
     cleaned.pdb        the structure after the choices (the viewer's "As prepared" view, the preparation input)
+    cleaned.json       what was changed to make it, the id map of chains and residues the PDB format could not hold, and the
+                       hash of the choices it was made for
+    atoms.json         the atom table the box tools read (`ligandry.pocket.AtomTable`), made with cleaned.pdb: the same model,
+                       chains and residues, with the file's own ids
     prepared/          `<stem>.pdbqt` written by `ligandry.prep.receptor.prepare_receptor`, plus PDB2PQR output
     references/        reference molecule files placed in the protein frame (box suggestion, GNINA autobox, redock)
     pockets.json       the geometric pocket scan, once run
@@ -17,23 +20,26 @@ has them (the 20 percent rule of `prep/receptor.py`), else added at the chosen p
 
 from __future__ import annotations
 
-import gzip
 import hashlib
 import json
 import math
+import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import threading
 import time
 import uuid
+import zlib
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .paths import get_data, get_home
 from .pocket import AtomTable
 from .prep import receptor_analysis as ra
-from .prep.receptor import MIN_H_FRACTION, has_hydrogens, histidine_states, prepare_receptor, protonate_pdb
+from .prep.receptor import (MIN_H_FRACTION, apply_chosen_histidines, apply_histidine_states, has_hydrogens, histidine_states,
+                            metal_override_warnings, prepare_receptor, protonate_pdb, replace_guard_warnings, warnings_to_file)
 from .prep.tools import PrepError, find_tool, run_tool
 
 WORKER = Path(ra.__file__)
@@ -43,8 +49,10 @@ DEFAULT_PH = 7.4
 RECOMMENDED_PH = (6.0, 8.0)
 HIS_STATES = ("HID", "HIE", "HIP")
 RIGID_ENGINES = "AutoDock-GPU, Vina-GPU and GNINA"
+CLEAN_VERSION = 2                    # bump when the cleaned structure or its sidecars change: older ones are rebuilt on next use
 _LOCK = threading.Lock()
-_TABLES: Dict[str, Tuple[float, AtomTable]] = {}
+_TABLES: Dict[str, Tuple[Tuple[int, int], AtomTable]] = {}
+_BUILD_LOCKS: Dict[str, threading.Lock] = {}
 
 
 class TargetError(Exception):
@@ -75,7 +83,9 @@ def load(target_id: str) -> Dict[str, Any]:
 
 def save(doc: Dict[str, Any]) -> None:
     """Atomic write; a preparation job and a request may save the same target, so each writer has its own temporary
-    file and the rename happens under the lock."""
+    file and the rename happens under the lock. The write is atomic, not the read-change-write around it: a writer that
+    loads the document, changes it and saves it must hold `doc_lock(id)` for all three (or use `update`), or the last
+    writer silently undoes the other's change."""
     d = root() / doc["id"]
     doc["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     tmp = d / f"target.json.{threading.get_ident()}.tmp"
@@ -84,21 +94,41 @@ def save(doc: Dict[str, Any]) -> None:
         tmp.replace(d / "target.json")
 
 
+_DOC_LOCKS: Dict[str, threading.RLock] = {}
+
+
+def doc_lock(target_id: str) -> "threading.RLock":
+    """The lock of one target's document: held while loading it, changing it and saving it, so two writers (a request and a
+    preparation job, two requests) never overwrite each other's change. Re-entrant; never held across a long tool run."""
+    with _LOCK:
+        return _DOC_LOCKS.setdefault(target_id, threading.RLock())
+
+
+def update(target_id: str, change: Any) -> Dict[str, Any]:
+    """Load the target's document, apply `change(doc)` and save it, all under `doc_lock`; returns the saved document."""
+    with doc_lock(target_id):
+        doc = load(target_id)
+        change(doc)
+        save(doc)
+        return doc
+
+
 def list_targets() -> List[Dict[str, Any]]:
+    usage = run_usage()                                            # one read of the run store for every target of the list
     out = []
     for f in sorted(root().glob("*/target.json"), key=lambda p: p.stat().st_mtime, reverse=True):
-        out.append(summary(json.loads(f.read_text())))
+        out.append(summary(json.loads(f.read_text()), usage))
     return out
 
 
-def summary(doc: Dict[str, Any]) -> Dict[str, Any]:
+def summary(doc: Dict[str, Any], usage: Optional["RunUsage"] = None) -> Dict[str, Any]:
     a = doc.get("analysis") or {}
     return {"id": doc["id"], "name": doc["name"], "created": doc["created"], "created_at": doc["created_at"],
             "format": doc["format"], "sha256": doc["sha256"], "bytes": doc["bytes"], "source": doc["source"],
             "chains": len(a.get("chains", [])), "residues": a.get("residues", 0), "atoms": (a.get("atoms") or {}).get("total", 0),
             "status": doc["status"], "prepared": bool(doc.get("prepared") and doc["prepared"].get("state") == "done"),
             "open_decisions": sum(1 for d in doc.get("decisions", []) if not d.get("answered_by")),
-            "saved_boxes": len(doc.get("saved_boxes", [])), "used_by": referenced_by(doc["id"])}
+            "saved_boxes": len(doc.get("saved_boxes", [])), "used_by": referenced_by(doc["id"], usage)}
 
 
 # ---- intake ----------------------------------------------------------------------------------------
@@ -111,7 +141,12 @@ def detect_format(filename: str, data: bytes) -> Tuple[str, bool]:
     for ext, fmt in ((".pdbqt", "pdbqt"), (".pdb", "pdb"), (".ent", "pdb"), (".cif", "cif"), (".mmcif", "cif")):
         if name.endswith(ext):
             return fmt, gz
-    head = (gzip.decompress(data[:4096 + 1024]) if gz and data[:2] == b"\x1f\x8b" else data[:4096])
+    head = data[:4096]
+    if gz and data[:2] == b"\x1f\x8b":                       # the first bytes of a stream only: a partial gzip is no error here
+        try:
+            head = zlib.decompressobj(31).decompress(data[:4096 + 1024], 4096)
+        except zlib.error:
+            head = b""                                       # a damaged stream is refused by the analysis, with its own words
     try:
         text = head.decode("utf-8", errors="replace")
     except Exception:            # noqa: BLE001
@@ -153,6 +188,10 @@ def create(filename: str, data: bytes, source: Dict[str, Any], prefix: Optional[
         doc["analysis"], doc["analysis_backend"] = analysis, backend
         doc["choices"] = default_choices(analysis, fmt)
         doc["status"] = "ready"
+    except ra.TooBig as exc:                                  # a gzip that unpacks to more than any structure: 413, like an upload that is too big
+        shutil.rmtree(d, ignore_errors=True)
+        raise TargetError(413, "T-TOO-BIG", f"This file is larger than the {ra.MAX_UNCOMPRESSED_BYTES >> 20} MB limit once uncompressed.",
+                          effect="Nothing was stored.") from exc
     except ra.Unreadable as exc:
         if not keep_blocked:
             shutil.rmtree(d, ignore_errors=True)
@@ -175,20 +214,20 @@ def create(filename: str, data: bytes, source: Dict[str, Any], prefix: Optional[
 
 
 def analyse(original: Path, prefix: Optional[Path]) -> Tuple[Dict[str, Any], str]:
-    """The analysis document plus the atom table on disk; the worker env when present, else in-process."""
+    """The analysis document; the worker env when present, else in-process. The atom table the box tools read is not made
+    here: it is a by-product of cleaning (`cleaned_pdb`), so it always describes the structure the choices give."""
     python = _worker_python(prefix)
     if python and not original.name.startswith("original.pdbqt"):
-        proc = subprocess.run([str(python), str(WORKER), "analyse", str(original), "--atoms"], capture_output=True,
+        proc = subprocess.run([str(python), str(WORKER), "analyse", str(original)], capture_output=True,
                               text=True, timeout=600)
         if proc.returncode != 0 or not proc.stdout.strip():
             raise ra.Unreadable("the analysis worker failed: " + " | ".join(proc.stderr.strip().splitlines()[-2:]))
         out = json.loads(proc.stdout.splitlines()[-1])
         if not out.get("ok"):
-            raise ra.Unreadable(out.get("reason", "unreadable"), out.get("line"))
+            raise (ra.TooBig if out.get("code") == ra.TooBig.code else ra.Unreadable)(out.get("reason", "unreadable"), out.get("line"))
         analysis, backend = out["analysis"], "worker"
     else:
-        analysis, backend = ra.analyse_file(original, with_atoms=True), "in-process"
-    (original.parent / "atoms.json").write_text(json.dumps(analysis.pop("atom_table")))
+        analysis, backend = ra.analyse_file(original), "in-process"
     return analysis, backend
 
 
@@ -199,10 +238,14 @@ def _worker_python(prefix: Optional[Path]) -> Optional[Path]:
         return None
 
 
-def atom_table(doc: Dict[str, Any]) -> AtomTable:
-    """The target's atoms as arrays, cached per file version."""
+def atom_table(doc: Dict[str, Any], prefix: Optional[Path] = None) -> AtomTable:
+    """The atoms the box tools read, as arrays: the model, chains, residues and groups the choices give (what is prepared and
+    docked, plus the hetero groups taken out, which a box can still surround), with the file's own chain ids and residue
+    numbers. Rebuilt with `cleaned_pdb` whenever the choices that change the structure change; cached per file version."""
+    cleaned_pdb(doc, prefix)                                       # makes atoms.json for the current choices when it is out of date
     path = root() / doc["id"] / "atoms.json"
-    stamp = path.stat().st_mtime
+    st = path.stat()
+    stamp = (st.st_mtime_ns, st.st_size)
     with _LOCK:
         cached = _TABLES.get(doc["id"])
         if cached and cached[0] == stamp:
@@ -216,7 +259,10 @@ def atom_table(doc: Dict[str, Any]) -> AtomTable:
 # ---- choices, decisions and notices ------------------------------------------------------------------
 def default_choices(analysis: Dict[str, Any], fmt: str) -> Dict[str, Any]:
     """Safe, reversible, recorded defaults (4.7); anything without a safe value is left `null` (a Decision)."""
+    # The protein chains, and the chains that hold no polymer at all (an ion, a cofactor or the waters in a chain id of their own):
+    # those hold what a Decision is about, so they start kept; taking such a chain off takes its groups with it, like any chain.
     protein_chains = [c["id"] for c in analysis["chains"] if c["kind"] in ("protein", "peptide")]
+    protein_chains += [c["id"] for c in analysis["chains"] if c["kind"] == "other"]
     additives = {g["resname"]: "remove" for g in analysis["hetero_groups"] if g.get("additive")}
     hetero: Dict[str, Optional[str]] = {g["resname"]: None for g in analysis["hetero_groups"] if not g.get("additive")}
     hetero.update({g["resname"]: None for g in analysis["ions"]})
@@ -238,6 +284,47 @@ def _fix(fix_id: str, label: str, patch: List[Dict[str, Any]]) -> Dict[str, Any]
 
 def _plural(n: int, word: str) -> str:
     return f"{n:,} {word}{'' if n == 1 else 's'}"
+
+
+def waters_in_kept_chains(a: Dict[str, Any], kept_chains: set) -> int:
+    """How many waters keeping all of them keeps: those of kept chains, and those that name no chain (what the cleaner does)."""
+    w = a.get("waters") or {}
+    by_chain = w.get("by_chain")
+    if by_chain is None:                                              # an analysis made before the count by chain: the whole count
+        return int(w.get("count", 0))
+    return sum(n for c, n in by_chain.items() if not c or c in kept_chains)
+
+
+def _water_instances(a: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
+    """The waters the analysis lists, when the list is the whole set (it holds the 120 nearest the protein, and says when it left some out)."""
+    w = a.get("waters") or {}
+    instances = w.get("instances")
+    return None if instances is None or w.get("instances_truncated") else list(instances)
+
+
+def known_water_ids(a: Dict[str, Any]) -> Optional[set]:
+    """Every name a water of the file answers to in a choice of selected waters; None when the analysis cannot say."""
+    instances = _water_instances(a)
+    if instances is None:
+        return None
+    return set().union(*(ra.water_aliases(i["resname"], i["chain"], i["resseq"], i.get("icode", "")) for i in instances)) if instances else set()
+
+
+def selected_waters_kept(a: Dict[str, Any], selected: Sequence[str], kept_chains: set) -> Tuple[int, List[str]]:
+    """`(how many waters a choice of selected waters keeps, the chosen names that match no water of a kept chain)`. When the
+    analysis lists only some of the waters the names cannot be checked: every one counts."""
+    instances = _water_instances(a)
+    if instances is None:
+        return len(selected), []
+    chosen, hit, kept = set(selected), set(), 0
+    for inst in instances:
+        if inst.get("chain") and inst["chain"] not in kept_chains:
+            continue
+        got = ra.water_aliases(inst["resname"], inst["chain"], inst["resseq"], inst.get("icode", "")) & chosen
+        if got:
+            kept += 1
+            hit |= got
+    return kept, [s for s in selected if s not in hit]
 
 
 def refresh(doc: Dict[str, Any]) -> None:
@@ -267,22 +354,31 @@ def refresh(doc: Dict[str, Any]) -> None:
                                fixes=[_fix("choose-model", "Choose another", [{"op": "replace", "path": "/model", "value": ch["model"]}])]))
     if a["altlocs"]["atoms"]:
         which = "the more likely one (A)" if ch["altloc"] == "highest_occupancy" else f"position {ch['altloc']}"
-        notices.append(_notice("T-ALTLOC", "info", f"{a['altlocs']['atoms']} atoms have two possible positions. Using {which}."))
+        n_alt = a["altlocs"]["atoms"]
+        notices.append(_notice("T-ALTLOC", "info", f"{n_alt:,} atom{' has' if n_alt == 1 else 's have'} two possible positions. Using {which}."))
+    kept_chains = set(ch.get("chains") or [])
     if a["waters"]["count"]:
+        remove_fix = [_fix("remove-waters", "Remove waters", [{"op": "replace", "path": "/waters", "value": "remove"}])]
         if ch["waters"] == "remove":
-            notices.append(_notice("T-WATER", "info", f"{a['waters']['count']:,} waters are removed. Keep crystallographic waters "
+            n_water = a["waters"]["count"]
+            notices.append(_notice("T-WATER", "info", f"{n_water:,} water{' is' if n_water == 1 else 's are'} removed. Keep crystallographic waters "
                                    "only if you know a bridging water matters.",
                                    fixes=[_fix("keep-waters", "Keep waters", [{"op": "replace", "path": "/waters", "value": "keep"}])]))
         elif ch["waters"] == "selected":
             sel = list(ch.get("selected_waters") or [])
             preview = ", ".join(sel[:5]) + ("..." if len(sel) > 5 else "")
-            notices.append(_notice("T-WATER", "heads_up",
-                                   f"{len(sel):,} selected water(s) kept as part of the protein ({preview or 'none'}).",
-                                   fixes=[_fix("remove-waters", "Remove waters", [{"op": "replace", "path": "/waters", "value": "remove"}])]))
+            found, missing = selected_waters_kept(a, sel, kept_chains)
+            text = f"{found:,} selected water(s) kept as part of the protein ({preview or 'none'})."
+            if missing:
+                text += f" Not among the waters of the kept chains: {', '.join(missing[:5])}{'...' if len(missing) > 5 else ''}."
+            notices.append(_notice("T-WATER", "heads_up", text, fixes=remove_fix))
         else:
-            notices.append(_notice("T-WATER", "heads_up", f"{a['waters']['count']:,} waters are kept as part of the protein.",
-                                   fixes=[_fix("remove-waters", "Remove waters", [{"op": "replace", "path": "/waters", "value": "remove"}])]))
-    kept_chains = set(ch.get("chains") or [])
+            n_kept = waters_in_kept_chains(a, kept_chains)
+            if n_kept:
+                notices.append(_notice("T-WATER", "heads_up", f"{n_kept:,} water{' is' if n_kept == 1 else 's are'} kept as part of the protein.", fixes=remove_fix))
+            else:
+                notices.append(_notice("T-WATER", "info", "The waters of this file belong to chains you removed, so none are kept.",
+                                       fixes=remove_fix))
     additives_by_name: Dict[str, Dict[str, Any]] = {}
     for g in a["hetero_groups"]:
         if not g.get("additive"):
@@ -350,7 +446,8 @@ def refresh(doc: Dict[str, Any]) -> None:
             "question": f"{r['resname']} x{r['count']} found. Treat them as {label}?", "required": True,
             "options": [
                 {"id": "treat", "label": f"Treat as {label}",
-                 "consequence": f"The residue is renamed {treat} and its extra atom replaced (MSE: selenium becomes sulfur).",
+                 "consequence": (f"The residue is renamed {treat}, and the atoms {treat} does not have are dropped"
+                                 + (" (its selenium becomes sulfur)." if r["resname"] == "MSE" else ".")),
                  "patch": [{"op": "add", "path": f"/nonstandard/{r['resname']}", "value": treat}]},
                 {"id": "remove", "label": "Remove", "consequence": "The residue is deleted, leaving a gap in the chain.",
                  "patch": [{"op": "add", "path": f"/nonstandard/{r['resname']}", "value": "remove"}]}],
@@ -372,12 +469,10 @@ def refresh(doc: Dict[str, Any]) -> None:
                                "Your file already has hydrogens, so pH is not used."))
     else:
         notices.append(_notice("T-HYDROGENS", "info", f"Hydrogens will be added at pH {ch['ph']:g} with PDB2PQR and PROPKA."))
-    kept_his_ids = {hs["id"] for hs in a.get("histidines", [])
-                    if not (hs.get("chain") and kept_chains and hs["chain"] not in kept_chains)}
-    active_his = {k: v for k, v in (ch.get("histidines") or {}).items() if k in kept_his_ids}
-    if active_his and not h["present"]:
-        notices.append(_notice("T-HIS-OVERRIDE", "info", f"{len(active_his)} histidine forms chosen by you; applied after "
-                               "hydrogens are added."))
+    active_his = active_histidines(doc)
+    if active_his and doc["format"] != "pdbqt":                        # applied whether or not the file brought its hydrogens
+        when = "applied after hydrogens are added." if not h["present"] else "applied to the hydrogens of your file."
+        notices.append(_notice("T-HIS-OVERRIDE", "info", f"{_plural(len(active_his), 'histidine form')} chosen by you; {when}"))
     if not ch["chains"] and protein:
         notices.append(_notice("T-CHAINS-NONE", "blocker", "Keep at least one protein chain."))
     nucleic = [c["id"] for c in a["chains"] if c["kind"] == "nucleic"]
@@ -426,7 +521,13 @@ def apply_choices(doc: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any]:
             raise TargetError(422, "T-WATER-CHOICE", "Waters can be 'remove', 'keep', or 'selected'.")
         ch["waters"] = patch["waters"]
     if "selected_waters" in patch:
-        ch["selected_waters"] = [str(w).strip() for w in (patch.get("selected_waters") or []) if str(w).strip()]
+        chosen = [str(w).strip() for w in (patch.get("selected_waters") or []) if str(w).strip()]
+        known = known_water_ids(a)
+        unknown = [w for w in chosen if known is not None and w not in known]
+        if unknown:
+            raise TargetError(422, "T-WATER-UNKNOWN", f"No water {', '.join(unknown[:3])}{'...' if len(unknown) > 3 else ''} in this file.",
+                              effect="Nothing was changed.")
+        ch["selected_waters"] = chosen
     for field, allowed, known_names, prefix in (
             ("additives", ("keep", "remove"), {g["resname"] for g in a["hetero_groups"] if g.get("additive")}, "additives"),
             ("hetero", ("keep", "remove"), {g["resname"] for g in a["hetero_groups"] if not g.get("additive")} | {g["resname"] for g in a["ions"]}, "hetero")):
@@ -470,12 +571,22 @@ def apply_choices(doc: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any]:
     if json.dumps(ch, sort_keys=True) != before:
         if doc.get("prepared") and doc["prepared"].get("state") == "done":
             doc["prepared"] = {"state": "stale", "text": "The choices changed after the protein was prepared. Prepare it again."}
-        for stale in ("cleaned.pdb", "cleaned.json"):
-            p = root() / doc["id"] / stale
-            if p.exists():
-                p.unlink()
+        drop_derived(doc["id"])
     refresh(doc)
     return doc
+
+
+def drop_derived(target_id: str) -> None:
+    """Forget what was made from the earlier choices: the cleaned structure and its record, the pocket scan and the P2Rank
+    predictions. (The atom table is replaced, never removed, when the cleaned structure is made again; each of these also
+    carries the hash of the choices it was made for, so a stale one is never served even if this is missed.)"""
+    d = root() / target_id
+    for name in ("cleaned.pdb", "cleaned.json", "pockets.json"):
+        (d / name).unlink(missing_ok=True)
+    for p2 in d.glob("p2rank-*.json"):
+        p2.unlink(missing_ok=True)
+    with _LOCK:
+        _TABLES.pop(target_id, None)
 
 
 # ---- cleaning and preparation ---------------------------------------------------------------------------
@@ -507,7 +618,7 @@ def supplied_pdbqt(doc: Dict[str, Any]) -> Path:
     if not doc.get("gzipped"):
         return source
     dst = source.with_name("supplied.pdbqt")
-    data = gzip.decompress(source.read_bytes())
+    data = gunzip(source.read_bytes())
     if not dst.exists() or dst.read_bytes() != data:
         from tempfile import NamedTemporaryFile
         with NamedTemporaryFile(dir=dst.parent, delete=False) as handle:
@@ -517,96 +628,213 @@ def supplied_pdbqt(doc: Dict[str, Any]) -> Path:
     return dst
 
 
+def gunzip(data: bytes) -> bytes:
+    """The bytes of a gzip file of a target, bounded (`ra.gunzip`); a stored file that cannot be unpacked is a `TargetError`."""
+    try:
+        return ra.gunzip(data)
+    except ra.Unreadable as exc:
+        raise TargetError(413 if exc.code == ra.TooBig.code else 422, exc.code or "T-UNREADABLE", f"This file cannot be unpacked: {exc.reason}.",
+                          effect="Nothing was changed.") from exc
+
+
 def _without_paths(text: str, prefix: Optional[Path] = None) -> str:
     for folder, name in ((root(), "<data>/targets"), (prefix or get_home(), "<prefix>"), (Path.home(), "~")):
         text = text.replace(str(folder), name)
     return text
 
 
-def cleaned_pdb(doc: Dict[str, Any], prefix: Optional[Path] = None) -> Tuple[Path, Dict[str, Any]]:
-    """The structure after the choices (rebuilt when the choices changed), with the "what we changed" counts."""
-    d = root() / doc["id"]
-    out = d / "cleaned.pdb"
-    changes_file = d / "cleaned.json"
-    if out.is_file() and changes_file.is_file():
-        return out, json.loads(changes_file.read_text())
+def cleaning_hash(doc: Dict[str, Any]) -> str:
+    """What `cleaned.pdb`, its atom table and the pocket scan depend on: the cleaning choices of the file. The pH and the histidine
+    forms change the preparation, not the geometry, so they are not in it (`options_hash` has them)."""
+    body = {"clean": clean_choices(doc), "format": doc["format"], "version": CLEAN_VERSION}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:16]
+
+
+def _build_lock(target_id: str) -> threading.Lock:
+    with _LOCK:
+        return _BUILD_LOCKS.setdefault(target_id, threading.Lock())
+
+
+def _clean_failure(reason: str, code: Optional[str], stderr: str, prefix: Optional[Path], what: str) -> TargetError:
+    """The refusal for a cleaning that did not produce a structure: nothing left, too many chains, or a tool failure."""
+    reason = (reason or "").strip()
+    if "no atoms remain" in reason.lower():
+        return TargetError(422, "T-EMPTY", reason or "Cleaning removed all atoms.")
+    if code == ra.ChainLimit.code:
+        return TargetError(422, code, "This structure has more kept chains than the PDB format has letters for.", cause=reason,
+                           effect="Nothing was changed.")
+    return TargetError(500, "E_CLEAN_FAILED", what, cause=_without_paths(reason or (stderr or "").strip()[-400:], prefix))
+
+
+def _run_cleaner(doc: Dict[str, Any], choices: Dict[str, Any], out: Path, atoms_out: Optional[Path], prefix: Optional[Path],
+                 what: str = "Cleaning the structure failed.") -> Dict[str, Any]:
+    """Clean the original structure with `choices` into the PDB file `out` (and the box tools' atom table into `atoms_out`) and
+    return the "what we changed" record. The worker env reads mmCIF; without it the in-process reader does PDB. Each output is
+    written under a temporary name and moved into place, so a reader never meets a half-written file."""
     original = original_path(doc)
     python = _worker_python(prefix)
-    choices = clean_choices(doc)
-    if python and doc["format"] != "pdbqt":
-        cj = d / "choices.json"
-        cj.write_text(json.dumps(choices))
-        proc = subprocess.run([str(python), str(WORKER), "clean", str(original), str(cj), str(out)], capture_output=True,
-                              text=True, timeout=600)
-        if proc.returncode != 0 or not proc.stdout.strip():
-            raise TargetError(
-                500,
-                "E_CLEAN_FAILED",
-                "Cleaning the structure failed.",
-                cause=_without_paths((proc.stderr or "").strip()[-400:], prefix),
-            )
-        try:
-            payload = json.loads(proc.stdout.splitlines()[-1])
-        except ValueError:
-            payload = {"ok": False, "reason": "invalid worker output"}
-        if not isinstance(payload, dict):
-            payload = {"ok": False, "reason": "invalid worker output"}
-        if not payload.get("ok") or "changes" not in payload:
-            reason = str(payload.get("reason") or "").strip()
-            if "no atoms remain" in reason.lower():
-                raise TargetError(422, "T-EMPTY", reason or "Cleaning removed all atoms.")
-            raise TargetError(
-                500,
-                "E_CLEAN_FAILED",
-                "Cleaning the structure failed.",
-                cause=_without_paths(reason or (proc.stderr or "").strip()[-400:], prefix),
-            )
-        changes = payload["changes"]
-    else:
-        try:
-            changes = ra.clean_file(original, choices, out)
-        except ra.Unreadable as exc:
-            reason = str(exc.reason or "").strip()
-            if "no atoms remain" in reason.lower():
-                raise TargetError(422, "T-EMPTY", reason or "Cleaning removed all atoms.") from exc
-            raise TargetError(
-                500,
-                "E_CLEAN_FAILED",
-                "Cleaning the structure failed.",
-                cause=_without_paths(reason, prefix),
-            ) from exc
-    changes_file.write_text(json.dumps(changes))
-    return out, changes
+    tag = f"{os.getpid()}-{threading.get_ident()}"
+    tmp_out = out.with_name(f"{out.name}.{tag}.tmp")
+    tmp_atoms = atoms_out.with_name(f"{atoms_out.name}.{tag}.tmp") if atoms_out is not None else None
+    choices_file = out.with_name(f"choices-{tag}.json")
+    try:
+        if python and doc["format"] != "pdbqt":
+            choices_file.write_text(json.dumps(choices))
+            cmd = [str(python), str(WORKER), "clean", str(original), str(choices_file), str(tmp_out)] + ([str(tmp_atoms)] if tmp_atoms else [])
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+            if proc.returncode != 0 or not proc.stdout.strip():
+                raise TargetError(500, "E_CLEAN_FAILED", what, cause=_without_paths((proc.stderr or "").strip()[-400:], prefix))
+            try:
+                payload = json.loads(proc.stdout.splitlines()[-1])
+            except ValueError:
+                payload = {"ok": False, "reason": "invalid worker output"}
+            if not isinstance(payload, dict):
+                payload = {"ok": False, "reason": "invalid worker output"}
+            if not payload.get("ok") or "changes" not in payload:
+                raise _clean_failure(str(payload.get("reason") or ""), payload.get("code"), proc.stderr, prefix, what)
+            changes = payload["changes"]
+        else:
+            try:
+                changes = ra.clean_file(original, choices, tmp_out, tmp_atoms)
+            except ra.Unreadable as exc:
+                raise _clean_failure(str(exc.reason or ""), exc.code, "", prefix, what) from exc
+        tmp_out.replace(out)
+        if tmp_atoms is not None:
+            tmp_atoms.replace(atoms_out)
+        return changes
+    finally:
+        for leftover in (tmp_out, tmp_atoms, choices_file):
+            if leftover is not None:
+                leftover.unlink(missing_ok=True)
+
+
+def cleaned_pdb(doc: Dict[str, Any], prefix: Optional[Path] = None) -> Tuple[Path, Dict[str, Any]]:
+    """The structure after the choices, with the "what we changed" record (rebuilt when the choices changed).
+
+    `cleaned.pdb` is what the viewer shows and the preparation reads; `cleaned.json` is the record, with the map of the
+    chains and residues the PDB format could not hold as they were (`changes["id_map"]`) and the hash of the choices it was
+    made for; `atoms.json` is the box tools' atom table of the same result. They are made together, and a set made for other
+    choices is never served."""
+    d = root() / doc["id"]
+    out, changes_file, atoms_file = d / "cleaned.pdb", d / "cleaned.json", d / "atoms.json"
+    want = cleaning_hash(doc)
+
+    def current() -> Optional[Dict[str, Any]]:
+        if out.is_file() and changes_file.is_file() and atoms_file.is_file():
+            try:
+                changes = json.loads(changes_file.read_text())
+            except ValueError:
+                return None
+            if isinstance(changes, dict) and changes.get("cleaning_hash") == want:
+                return changes
+        return None
+
+    changes = current()
+    if changes is not None:
+        return out, changes
+    with _build_lock(doc["id"]):
+        changes = current()                                            # another request may have made it while this one waited
+        if changes is not None:
+            return out, changes
+        changes = _run_cleaner(doc, clean_choices(doc), out, atoms_file, prefix)
+        changes["cleaning_hash"] = want
+        tmp = changes_file.with_name(f"cleaned.json.{os.getpid()}-{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps(changes))
+        tmp.replace(changes_file)                                      # last: its presence says the other two are complete
+        return out, changes
 
 
 def open_decisions(doc: Dict[str, Any]) -> List[str]:
     return [d["id"] for d in doc.get("decisions", []) if not d.get("answered_by")]
 
 
-def prepare(doc: Dict[str, Any], prefix: Optional[Path] = None, log: Optional[Any] = None) -> Dict[str, Any]:
-    """Prepare the receptor with the choices applied; the prepared card says exactly what changed."""
-    if open_decisions(doc):
-        raise TargetError(409, "DECISIONS_OPEN", f"{len(open_decisions(doc))} decision{'s' if len(open_decisions(doc)) != 1 else ''} "
-                          "to make first.", effect="The protein is not prepared until every non-protein group has a Keep or Remove answer.",
-                          cause="Open: " + ", ".join(open_decisions(doc)), current={"decisions": open_decisions(doc)})
+def active_histidines(doc: Dict[str, Any]) -> Dict[str, str]:
+    """The histidine forms the user chose for histidines of kept chains (a choice for a removed chain changes nothing)."""
+    a, ch = doc.get("analysis") or {}, doc.get("choices") or {}
+    kept_chains = set(ch.get("chains") or [])
+    kept = {hs["id"] for hs in a.get("histidines", []) if not (hs.get("chain") and kept_chains and hs["chain"] not in kept_chains)}
+    return {k: v for k, v in (ch.get("histidines") or {}).items() if v and k in kept}
+
+
+def _refuse_unanswered(doc: Dict[str, Any]) -> None:
+    """What stops a protein from being prepared: a Decision that has no answer, or a blocker the analysis found."""
+    open_ids = open_decisions(doc)
+    if open_ids:
+        raise TargetError(409, "DECISIONS_OPEN", f"{len(open_ids)} decision{'s' if len(open_ids) != 1 else ''} to make first.",
+                          effect="The protein is not prepared until every non-protein group has a Keep or Remove answer.",
+                          cause="Open: " + ", ".join(open_ids), current={"decisions": open_ids})
     blockers = [n for n in doc["notices"] if n["severity"] == "blocker"]
     if blockers:
         raise TargetError(409, blockers[0]["id"], blockers[0]["title"])
+
+
+def _require_tools(prefix: Path) -> None:
+    """The preparation tools must be installed (the same refusal `POST /prepare` gives, with the install fix)."""
+    try:
+        find_tool(prefix, "mk_prepare_receptor")
+    except PrepError as exc:
+        raise TargetError(503, "E_WORKER_UNAVAILABLE", "Preparing a protein needs the rdkit-meeko environment, which is not installed.",
+                          cause=str(exc), effect="Nothing was prepared.",
+                          fixes=[{"id": "install_rdkit", "label": "Install the RDKit environment", "kind": "install",
+                                  "component": "rdkit-meeko"}])
+
+
+def _swap_in(staging: Path, final: Path) -> None:
+    """Make the whole `staging` folder the folder `final` in one rename (the old one is set aside and removed after), so the files
+    that finished screens point at (`final/<file>`) are never missing while a new preparation runs, and a preparation that fails
+    leaves them as they were."""
+    trash = final.with_name(f"{final.name}.{uuid.uuid4().hex[:8]}.old")
+    with _LOCK:
+        if final.exists():
+            final.rename(trash)
+        try:
+            staging.rename(final)
+        except OSError:
+            if trash.exists():
+                trash.rename(final)                                    # put the earlier preparation back
+            raise
+    shutil.rmtree(trash, ignore_errors=True)
+
+
+def _finish_preparation(target_id: str, options: str, card: Dict[str, Any]) -> Dict[str, Any]:
+    """Merge the outcome of a preparation into the target's document as it is *now*: only `prepared` (and the job) are the
+    preparation's to write, so a choice, a saved pocket or a reference file saved while it ran is kept. A result made for choices
+    that are no longer the document's is stored as out of date, not passed off as current."""
+    with doc_lock(target_id):
+        fresh = load(target_id)
+        if card["state"] == "done" and options_hash(fresh) != options:
+            fresh["prepared"] = {"state": "stale", "text": "The choices changed while the protein was being prepared. Prepare it again."}
+        else:
+            fresh["prepared"] = card
+        if card["state"] == "done":
+            fresh["prepare_job"] = None
+        refresh(fresh)
+        save(fresh)
+        return fresh
+
+
+def prepare(doc: Dict[str, Any], prefix: Optional[Path] = None, log: Optional[Any] = None) -> Dict[str, Any]:
+    """Prepare the receptor with the choices applied; the prepared card says exactly what changed.
+
+    `doc` is the document as it was when the preparation began. The work is made in a folder of its own and swapped in when it is
+    whole (a failed preparation leaves the previous files), and the outcome is merged into the stored document (`_finish_preparation`),
+    which is returned."""
+    _refuse_unanswered(doc)
     prefix = prefix or get_home()
     options = options_hash(doc)
     d = root() / doc["id"]
-    outdir = d / "prepared"
-    shutil.rmtree(outdir, ignore_errors=True)
-    t0 = time.time()
-    doc["prepared"] = {"state": "running", "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "job_id": doc.get("prepare_job")}
-    save(doc)
+    outdir = d / f"prepared.{uuid.uuid4().hex[:8]}.tmp"
+    t0 = time.monotonic()                                            # the seconds shown on the prepared card: a clock that does not step back
+    running = {"state": "running", "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "job_id": doc.get("prepare_job")}
+    update(doc["id"], lambda fresh: fresh.update(prepared=running))
     pdb_source: Optional[str] = None
+    his_unmatched: List[str] = []
     try:
         if doc["format"] == "pdbqt":
             original = original_path(doc)
             src = outdir / f"{Path(doc['filename']).stem or 'receptor'}.pdbqt"
             outdir.mkdir(parents=True)
-            src.write_bytes(gzip.decompress(original.read_bytes()) if doc["gzipped"] else original.read_bytes())
+            src.write_bytes(gunzip(original.read_bytes()) if doc["gzipped"] else original.read_bytes())
             pdbqt = prepare_receptor(src, outdir, prefix, log=log)
             changes, hydrogens_added, his_applied, his_propka, metal_warnings = {"as_is": True}, False, {}, {}, []
         else:
@@ -620,43 +848,43 @@ def prepare(doc: Dict[str, Any], prefix: Optional[Path] = None, log: Optional[An
             his_applied: Dict[str, str] = {}
             his_propka: Dict[str, str] = {}
             metal_warnings: List[Dict[str, str]] = []
+            id_map = ra.IdMap(changes.get("id_map"))                    # the file's chain and residue ids <-> the cleaned structure's
             if hydrogens_added:
                 source = protonate_pdb(source, outdir, prefix, ph=doc["choices"]["ph"], keep_waters=keep_waters,
                                        log=log, metal_warnings=metal_warnings)
-                his_propka = histidine_states(source)
-            if doc["choices"]["histidines"]:
-                his_applied = apply_histidine_states(source, doc["choices"]["histidines"])
+                his_propka = {id_map.id_to_file(k) or k: v for k, v in histidine_states(source).items()}
+            chosen = active_histidines(doc)
+            if chosen:
+                his_applied, his_unmatched, overrides = apply_chosen_histidines(source, chosen, cleaned, id_map)
+                replace_guard_warnings(metal_warnings, overrides)
+            warnings_to_file(metal_warnings, id_map)
             pdbqt = prepare_receptor(source, outdir, prefix, ph=doc["choices"]["ph"], keep_waters=keep_waters,
                                      log=log, metal_warnings=metal_warnings)
             pdb_source = source.name
+        data = pdbqt.read_bytes()
+        _swap_in(outdir, d / "prepared")
     except (PrepError, OSError, TargetError) as exc:
-        doc["prepared"] = {"state": "failed", "error": str(exc), "text": f"Preparation failed: {exc}"}
-        refresh(doc)
-        save(doc)
-        return doc
-    data = pdbqt.read_bytes()
+        shutil.rmtree(outdir, ignore_errors=True)
+        return _finish_preparation(doc["id"], options, {"state": "failed", "error": str(exc), "text": f"Preparation failed: {exc}"})
     lines = [l for l in data.decode(errors="ignore").splitlines() if l.startswith(("ATOM", "HETATM"))]
     atom_types = [pdbqt_atom_type(l) for l in lines]
     types = sorted(set(atom_types) - {""})
-    actions = changed_actions(doc, changes, hydrogens_added)
+    actions = changed_actions(doc, changes, hydrogens_added, his_applied, his_unmatched)
     for w in metal_warnings:
         if w.get("text") and w["text"] not in actions:
             actions.append(w["text"])
-    doc["prepared"] = {
+    card = {
         "state": "done", "file": pdbqt.name, "sha256": hashlib.sha256(data).hexdigest(), "atoms": len(lines),
         "atom_types": types, "polar_hydrogens": sum(1 for t in atom_types if t == "HD"),
         "hydrogens_added": hydrogens_added, "ph_used": doc["choices"]["ph"] if hydrogens_added else None,
         "histidines_applied": his_applied, "histidines_propka": his_propka, "metal_warnings": metal_warnings,
-        "changes": changes, "seconds": round(time.time() - t0, 2),
-        "text": what_we_changed(doc, changes, hydrogens_added, hashlib.sha256(data).hexdigest()),
+        "changes": changes, "seconds": round(time.monotonic() - t0, 2),
+        "text": what_we_changed(doc, changes, hydrogens_added, hashlib.sha256(data).hexdigest(), his_applied, his_unmatched),
         "actions": actions,
         "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "evidence": "measured_here", "options_hash": options,
         "tool_versions": tool_versions(prefix), "log_tail": [], "pdb_file": pdb_source,
     }
-    doc["prepare_job"] = None
-    refresh(doc)
-    save(doc)
-    return doc
+    return _finish_preparation(doc["id"], options, card)
 
 
 def pdbqt_atom_type(line: str) -> str:
@@ -688,15 +916,20 @@ def tool_versions(prefix: Path) -> Dict[str, Optional[str]]:
     return out
 
 
-def changed_actions(doc: Dict[str, Any], changes: Dict[str, Any], hydrogens_added: bool) -> List[str]:
+def changed_actions(doc: Dict[str, Any], changes: Dict[str, Any], hydrogens_added: bool,
+                    histidines: Optional[Dict[str, str]] = None, unmatched: Sequence[str] = ()) -> List[str]:
     """The parts of the "what we changed" sentence as a list (contract `PreparedReceptor.actions`)."""
-    sentence = what_we_changed(doc, changes, hydrogens_added, "0" * 64)
+    sentence = what_we_changed(doc, changes, hydrogens_added, "0" * 64, histidines, unmatched)
     body = sentence[len("What we changed: "):].rsplit(". Prepared protein sha256", 1)[0]
     return [p.strip() for p in body.split(";") if p.strip()]
 
 
-def what_we_changed(doc: Dict[str, Any], changes: Dict[str, Any], hydrogens_added: bool, sha: str) -> str:
-    """`What we changed: removed 312 waters and 4 additives; kept FAD x2, NDP x2; kept your hydrogens. Prepared protein sha256 c41a...`"""
+def what_we_changed(doc: Dict[str, Any], changes: Dict[str, Any], hydrogens_added: bool, sha: str,
+                    histidines: Optional[Dict[str, str]] = None, unmatched: Sequence[str] = ()) -> str:
+    """`What we changed: removed 312 waters and 4 additives; kept FAD x2, NDP x2; kept your hydrogens. Prepared protein sha256 c41a...`
+
+    `histidines` are the forms that were set (`{his_id: state}`) and `unmatched` the ids that could not be; without them the
+    sentence reports the forms the user chose, as it did before a preparation tells which of them took effect."""
     if changes.get("as_is"):
         return f"What we changed: nothing, the file was already prepared. Prepared protein sha256 {sha[:8]}..."
     a = doc["analysis"]
@@ -715,17 +948,32 @@ def what_we_changed(doc: Dict[str, Any], changes: Dict[str, Any], hydrogens_adde
     for k, v in changes.get("removed_residues", {}).items():
         removed.append(f"{k} x{v}")
     kept = [f"{k} x{v}" for k, v in changes.get("kept_groups", {}).items()]
+    if changes.get("kept_waters"):
+        kept.append(_plural(changes["kept_waters"], "water"))
     parts = []
     parts.append("removed " + " and ".join(removed) if removed else "removed nothing")
     if kept:
         parts.append("kept " + ", ".join(kept))
     for k, v in changes.get("converted_residues", {}).items():
-        parts.append(f"treated {k} x{v} as {doc['choices']['nonstandard'].get(k)}")
+        dropped = (changes.get("trimmed_atoms") or {}).get(k)
+        parts.append(f"treated {k} x{v} as {doc['choices']['nonstandard'].get(k)}"
+                     + (f" (dropped {_plural(dropped, 'extra atom')})" if dropped else ""))
     if changes.get("altloc_atoms_resolved"):
         parts.append(f"chose one position for {_plural(changes['altloc_atoms_resolved'], 'atom')} with alternates")
+    id_map = changes.get("id_map") or {}
+    if id_map.get("chains"):
+        parts.append("renamed " + ", ".join(f"chain {k} as {v}" for k, v in id_map["chains"].items())
+                     + " (the PDB format holds one letter)")
+    renumbered = list(dict.fromkeys(row[0] for row in id_map.get("residues") or []))
+    if renumbered:
+        parts.append(f"renumbered chain{'s' if len(renumbered) > 1 else ''} {', '.join(renumbered)} from 1 "
+                     "(the PDB format holds residue numbers from -999 to 9999)")
     parts.append(f"added hydrogens at pH {doc['choices']['ph']:g}" if hydrogens_added else "kept your hydrogens")
-    if doc["choices"]["histidines"]:
-        parts.append(f"set {_plural(len(doc['choices']['histidines']), 'histidine form')} as you chose")
+    chosen = histidines if histidines is not None else active_histidines(doc)
+    if chosen:
+        parts.append(f"set {_plural(len(chosen), 'histidine form')} as you chose")
+    if unmatched:
+        parts.append(f"could not set {', '.join(unmatched)} (not found in the prepared structure)")
     return "What we changed: " + "; ".join(parts) + f". Prepared protein sha256 {sha[:8]}..."
 
 
@@ -735,84 +983,23 @@ def _protonate(pdb: Path, outdir: Path, prefix: Path, ph: float, log: Optional[A
     return protonate_pdb(pdb, outdir, prefix, ph=ph, keep_waters=keep_waters, log=log)
 
 
-def apply_histidine_states(pdb: Path, states: Dict[str, str]) -> Dict[str, str]:
-    """Rewrite the ring hydrogens of chosen histidines in place (HID: HD1 only, HIE: HE2 only, HIP: both).
-
-    A missing ring hydrogen is placed 1.01 Å from its nitrogen, in the ring plane, away from the two ring neighbours.
-    The residue is named HIS so Meeko reads the form from the hydrogens, as it does for files that bring their own.
-    """
-    lines = pdb.read_text().splitlines()
-    applied: Dict[str, str] = {}
-    by_res: Dict[str, List[int]] = {}
-    for i, line in enumerate(lines):
-        if line.startswith(("ATOM", "HETATM")) and line[17:20] in ("HIS", "HID", "HIE", "HIP", "HSD", "HSE", "HSP"):
-            by_res.setdefault(f"{line[21].strip()}:{int(line[22:26])}{line[26].strip()}", []).append(i)
-    out = list(lines)
-    for his_id, state in states.items():
-        idx = by_res.get(his_id)
-        if not idx:
-            continue
-        atoms = {lines[i][12:16].strip(): i for i in idx}
-        want = {"HD1": state in ("HID", "HIP"), "HE2": state in ("HIE", "HIP")}
-        for i in idx:
-            out[i] = out[i][:17] + "HIS" + out[i][20:]
-        for hname, keep in want.items():
-            if not keep and hname in atoms:
-                out[atoms[hname]] = None                                   # type: ignore[call-overload]
-            elif keep and hname not in atoms:
-                n_name, nb = ("ND1", ("CG", "CE1")) if hname == "HD1" else ("NE2", ("CD2", "CE1"))
-                if n_name in atoms and all(n in atoms for n in nb):
-                    n_line = lines[atoms[n_name]]
-                    pos = _place_ring_h(n_line, lines[atoms[nb[0]]], lines[atoms[nb[1]]])
-                    new = (f"ATOM  {0:5d}  {hname:<3s} HIS {n_line[21]}{n_line[22:27]}   {pos[0]:8.3f}{pos[1]:8.3f}{pos[2]:8.3f}"
-                           f"  1.00  0.00           H")
-                    out[atoms[n_name]] = out[atoms[n_name]] + "\n" + new
-        applied[his_id] = state
-    text = "\n".join(l for l in out if l is not None) + "\n"
-    pdb.write_text(_renumber(text))
-    return applied
-
-
-def _xyz(line: str) -> Tuple[float, float, float]:
-    return float(line[30:38]), float(line[38:46]), float(line[46:54])
-
-
-def _place_ring_h(n_line: str, a_line: str, b_line: str, length: float = 1.01) -> Tuple[float, float, float]:
-    n, a, b = _xyz(n_line), _xyz(a_line), _xyz(b_line)
-    ua = [(n[i] - a[i]) for i in range(3)]
-    ub = [(n[i] - b[i]) for i in range(3)]
-    for u in (ua, ub):
-        norm = math.sqrt(sum(c * c for c in u)) or 1.0
-        for i in range(3):
-            u[i] /= norm
-    d = [ua[i] + ub[i] for i in range(3)]
-    norm = math.sqrt(sum(c * c for c in d)) or 1.0
-    return tuple(n[i] + length * d[i] / norm for i in range(3))       # type: ignore[return-value]
-
-
-def _renumber(text: str) -> str:
-    out, serial = [], 0
-    for line in text.splitlines():
-        if line.startswith(("ATOM", "HETATM")):
-            serial += 1
-            line = line[:6] + f"{serial % 100000:5d}" + line[11:]
-        out.append(line)
-    return "\n".join(out) + "\n"
-
-
 # ---- named pockets and reference files ------------------------------------------------------------------------
 def add_box(doc: Dict[str, Any], name: str, center: List[float], size: List[float], spacing: float, source: str,
             note: Optional[str] = None, evidence: str = "your_history", size_as_given: Optional[List[float]] = None,
             padding: Optional[float] = None) -> Dict[str, Any]:
-    """Save a named pocket (a box) for reuse; the name is unique within the target (422 otherwise)."""
-    if any(b["name"].strip().lower() == name.strip().lower() for b in doc.get("saved_boxes", [])):
-        raise TargetError(422, "E_VALIDATION", f"A pocket named '{name}' already exists on this target.",
-                          fields=[{"type": "value_error", "loc": ["body", "name"], "msg": "duplicate name", "input": name}])
-    box = {"id": "pk_" + uuid.uuid4().hex[:8], "name": name, "center": center, "size": size, "size_as_given": size_as_given or size,
-           "spacing": spacing, "padding": padding, "source": source, "note": note, "evidence": evidence,
-           "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
-    doc.setdefault("saved_boxes", []).append(box)
-    save(doc)
+    """Save a named pocket (a box) for reuse; the name is unique within the target (422 otherwise). It is added to the stored
+    document as it is now (under its lock), and `doc` follows it."""
+    with doc_lock(doc["id"]):
+        fresh = load(doc["id"])
+        if any(b["name"].strip().lower() == name.strip().lower() for b in fresh.get("saved_boxes", [])):
+            raise TargetError(422, "E_VALIDATION", f"A pocket named '{name}' already exists on this target.",
+                              fields=[{"type": "value_error", "loc": ["body", "name"], "msg": "duplicate name", "input": name}])
+        box = {"id": "pk_" + uuid.uuid4().hex[:8], "name": name, "center": center, "size": size, "size_as_given": size_as_given or size,
+               "spacing": spacing, "padding": padding, "source": source, "note": note, "evidence": evidence,
+               "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+        fresh.setdefault("saved_boxes", []).append(box)
+        save(fresh)
+        doc["saved_boxes"], doc["updated_at"] = fresh["saved_boxes"], fresh["updated_at"]
     return box
 
 
@@ -835,8 +1022,11 @@ def add_reference(doc: Dict[str, Any], filename: str, data: bytes) -> Dict[str, 
     entry = {"id": ref_id, "filename": Path(filename).name, "format": {"sd": "sdf", "mol": "sdf"}.get(ext, ext), "atoms": int(len(xyz)),
              "extent": [round(float(v), 3) for v in (hi - lo)], "centroid": [round(float(v), 3) for v in xyz.mean(axis=0)],
              "sha256": hashlib.sha256(data).hexdigest(), "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "file": f"{ref_id}.{ext}"}
-    doc.setdefault("references", []).append(entry)
-    save(doc)
+    with doc_lock(doc["id"]):                                            # added to the stored document as it is now; `doc` follows it
+        fresh = load(doc["id"])
+        fresh.setdefault("references", []).append(entry)
+        save(fresh)
+        doc["references"], doc["updated_at"] = fresh["references"], fresh["updated_at"]
     return entry
 
 
@@ -855,35 +1045,115 @@ def reference_xyz(doc: Dict[str, Any], ref_id: str):
     return reference_coordinates(path.read_text(errors="ignore"), entry["filename"]), entry
 
 
-def run_configs() -> List[Dict[str, Any]]:
-    """Every stored run with its configuration, from the run store wherever it lives (the data folder, or the prefix
-    for a legacy layout)."""
-    from .runstore import RunStore                                      # local import: the store opens the file
-    seen, out = set(), []
-    for db in (get_data() / "ligandry.db", get_home() / "ligandry.db"):
-        if not db.is_file() or db.resolve() in seen:
-            continue
-        seen.add(db.resolve())
-        st = RunStore(db)
+def _run_db() -> Path:
+    """The run database the run APIs see: the data folder's. (A legacy layout keeps it in the prefix, and then the data folder *is* the
+    prefix; with the data folder elsewhere, a `ligandry.db` left in the prefix belongs to no run API and is not read.)"""
+    return get_data() / "ligandry.db"
+
+
+def _read_runs(columns: str, json_paths: Sequence[str] = ()) -> Tuple[List[str], List[Tuple[Any, ...]]]:
+    """`(column names, rows)` of the runs of the data folder, newest first, read through a read-only connection: no schema work, no
+    journal-mode change, no write of any kind, and nothing at all when there is no run database yet. `columns` are plain columns of
+    `runs` (those the file does not have yet, as in a database from before they were added, read as 0/NULL); `json_paths` are keys of
+    the run's `config`, taken by SQLite so the rows stay small (and, where SQLite has no JSON functions, by Python)."""
+    db = _run_db()
+    if not db.is_file():
+        return [], []
+    con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=5.0)
+    try:
+        have = {r[1] for r in con.execute("PRAGMA table_info(runs)")}
+        if not have:                                                       # a database that exists but holds no `runs` table (yet): no runs
+            return [], []
+        wanted = [c.strip() for c in columns.split(",") if c.strip()]
+        select = [c if c in have else f"NULL AS {c}" for c in wanted]
+        names = list(wanted)
         try:
-            out.extend(st.list_runs())
-        finally:
-            st.close()
-    return out
+            for key in json_paths:
+                select.append(f"CASE WHEN json_valid(config) THEN json_extract(config, '$.{key}') END")
+                names.append(f"config.{key}")
+            rows = con.execute(f"SELECT {', '.join(select)} FROM runs ORDER BY created DESC").fetchall()
+        except sqlite3.OperationalError:                                   # no JSON functions in this SQLite: parse the config here
+            rows = con.execute(f"SELECT {', '.join([c if c in have else f'NULL AS {c}' for c in wanted] + ['config'])} FROM runs "
+                               "ORDER BY created DESC").fetchall()
+            parsed = []
+            for row in rows:
+                try:
+                    cfg = json.loads(row[-1]) if row[-1] else {}
+                except ValueError:
+                    cfg = {}
+                parsed.append(tuple(row[:-1]) + tuple((cfg or {}).get(key) if isinstance(cfg, dict) else None for key in json_paths))
+            rows = parsed
+        return names, rows
+    finally:
+        con.close()
 
 
-def referenced_by(target_id: str) -> List[Dict[str, str]]:
-    """Runs whose stored configuration names this target (by id, or by a receptor path inside its folder)."""
-    folder = str((root() / target_id).resolve())
+def run_configs() -> List[Dict[str, Any]]:
+    """Every stored run of the data folder with its configuration, newest first: `id`, `name`, `status`, `created`, `started`,
+    `finished`, `is_trust_check` and the parsed `config` (the record and the run's meta are not read). Read-only."""
+    names, rows = _read_runs("id, name, status, created, started, finished, is_trust_check, config")
     out = []
-    for run in run_configs():
-        if run.get("is_trust_check"):
-            continue
-        cfg = run.get("config") or {}
-        receptor = str(cfg.get("receptor") or "")
-        if cfg.get("target_id") == target_id or cfg.get("receptor_id") == target_id or receptor.startswith(folder):
-            out.append({"id": run["id"], "name": run.get("name") or run["id"], "status": run.get("status") or ""})
+    for row in rows:
+        run = dict(zip(names, row))
+        try:
+            run["config"] = json.loads(run["config"]) if run.get("config") else {}
+        except ValueError:
+            run["config"] = {}
+        run["is_trust_check"] = bool(run.get("is_trust_check"))
+        out.append(run)
     return out
+
+
+class RunUsage:
+    """Which stored runs name which target and which molecule set, from one pass over the run store.
+
+    A listing used to open the run database for every target and every set it summarised (a schema write transaction and a read of every
+    run's configuration, record and meta each time: twelve seconds for a few dozen sets beside 331 runs). One `RunUsage` is built
+    per request (`run_usage()`) and answers every target and set of it. Runs come newest first."""
+
+    def __init__(self, rows: Sequence[Tuple[Any, ...]] = ()):
+        self.runs: List[Dict[str, Any]] = []
+        self._by_id: Dict[str, List[int]] = {}
+        self._by_folder: Dict[str, List[int]] = {}
+        self._by_library: Dict[str, List[int]] = {}
+        for pos, (rid, name, status, trust, target_id, receptor_id, receptor, library_id) in enumerate(rows):
+            self.runs.append({"id": rid, "name": name or rid, "status": status or "", "trust": bool(trust)})
+            for key in {target_id, receptor_id}:
+                if key:
+                    self._by_id.setdefault(str(key), []).append(pos)
+            if receptor:                                                   # a receptor path inside the target's folder names the target too
+                text = str(receptor)
+                self._by_folder.setdefault(text, []).append(pos)
+                for parent in Path(text).parents:
+                    self._by_folder.setdefault(str(parent), []).append(pos)
+            if library_id:
+                self._by_library.setdefault(str(library_id), []).append(pos)
+
+    def of_target(self, target_id: str) -> List[Dict[str, str]]:
+        """`[{id, name, status}]` of the screens that use the target (trust checks are not screens), newest first."""
+        if not ID_RE.fullmatch(target_id):
+            return []
+        folder = str((root() / target_id).resolve())
+        hits = set(self._by_id.get(target_id, ())) | set(self._by_folder.get(folder, ()))
+        return [{"id": r["id"], "name": r["name"], "status": r["status"]} for r in (self.runs[p] for p in sorted(hits)) if not r["trust"]]
+
+    def of_library(self, library_id: str) -> List[Dict[str, str]]:
+        """`[{id, name, status}]` of the stored runs whose configuration names the molecule set, newest first."""
+        return [{"id": r["id"], "name": r["name"], "status": r["status"]} for r in (self.runs[p] for p in self._by_library.get(library_id, ()))]
+
+
+def run_usage() -> RunUsage:
+    """The reverse index of the runs of the data folder: one read-only pass (`RunUsage`)."""
+    _, rows = _read_runs("id, name, status, is_trust_check", ("target_id", "receptor_id", "receptor", "library_id"))
+    return RunUsage(rows)
+
+
+def referenced_by(target_id: str, usage: Optional[RunUsage] = None) -> List[Dict[str, str]]:
+    """Runs whose stored configuration names this target (by id, or by a receptor path inside its folder). Pass the `usage` of
+    the request when summarising several targets."""
+    if not ID_RE.fullmatch(target_id):                                  # not an id of ours: no run names it (and no path is resolved)
+        return []
+    return (usage or run_usage()).of_target(target_id)
 
 
 def folder_bytes(target_id: str) -> int:
@@ -892,6 +1162,7 @@ def folder_bytes(target_id: str) -> int:
 
 def delete(target_id: str) -> int:
     """Remove a target and everything under it; returns the bytes freed. Refused while a screen references it."""
+    target_dir(target_id)                                               # the id is validated first: a malformed one is a 404, nothing else
     users = referenced_by(target_id)
     if users:
         names = ", ".join(u["name"] for u in users)
@@ -912,18 +1183,30 @@ def materialize_variant(
     prefix: Optional[Path] = None,
     prepare_pdbqt: bool = True,
 ) -> Dict[str, Any]:
-    """Materialize and cache a deterministic receptor water-treatment variant under `targets/<id>/variants/<hash>/`."""
+    """Materialize and cache a deterministic receptor water-treatment variant under `targets/<id>/variants/<hash>/`.
+
+    The variant is keyed on everything its files depend on: the file, the cleaning choices with the water treatment, and for
+    a structure that is prepared (not a supplied PDBQT) the pH and the histidine forms. With `prepare_pdbqt` the protein
+    must be preparable the way `prepare` needs it (every Decision answered, no blocker, the tools installed), and a
+    preparation that fails is an error, never a variant without its PDBQT."""
     if waters not in ("remove", "keep", "selected"):
         raise TargetError(422, "T-WATER-CHOICE", "Waters can be 'remove', 'keep', or 'selected'.")
     doc = load(target_id)
     prefix = prefix or get_home()
+    ch = doc.get("choices") or {}
+    if prepare_pdbqt:
+        _refuse_unanswered(doc)
+        if doc["format"] != "pdbqt":
+            _require_tools(prefix)
     sel_clean = sorted({str(w).strip() for w in selected_waters if str(w).strip()})
     base_choices = clean_choices(doc)
     base_choices["waters"] = waters
     base_choices["selected_waters"] = sel_clean if waters == "selected" else []
-    variant_key = hashlib.sha256(
-        json.dumps({"sha256": doc["sha256"], "choices": base_choices}, sort_keys=True).encode("utf-8")
-    ).hexdigest()[:16]
+    key_body: Dict[str, Any] = {"sha256": doc["sha256"], "choices": base_choices}
+    if doc["format"] != "pdbqt":
+        key_body["ph"] = float(ch.get("ph", DEFAULT_PH))
+        key_body["histidines"] = active_histidines(doc)
+    variant_key = hashlib.sha256(json.dumps(key_body, sort_keys=True).encode("utf-8")).hexdigest()[:16]
     vdir = root() / target_id / "variants" / variant_key
     cleaned_out = vdir / "cleaned.pdb"
     pdbqt_out = vdir / "receptor.pdbqt"
@@ -934,26 +1217,13 @@ def materialize_variant(
         meta = json.loads(meta_file.read_text())
     else:
         vdir.mkdir(parents=True, exist_ok=True)
-        original = original_path(doc)
-        python = _worker_python(prefix)
         if doc["format"] == "pdbqt":
             src = supplied_pdbqt(doc)
             shutil.copy2(src, cleaned_out)
             changes = {"as_is": True, "kept_waters": 0, "removed_waters": 0}
-        elif python:
-            cj = vdir / "choices.json"
-            cj.write_text(json.dumps(base_choices))
-            proc = subprocess.run([str(python), str(WORKER), "clean", str(original), str(cj), str(cleaned_out)],
-                                  capture_output=True, text=True, timeout=600)
-            if proc.returncode != 0 or not proc.stdout.strip():
-                raise TargetError(500, "E_CLEAN_FAILED", "Cleaning the receptor variant failed.",
-                                  cause=_without_paths((proc.stderr or "").strip()[-400:], prefix))
-            payload = json.loads(proc.stdout.splitlines()[-1])
-            if not payload.get("ok"):
-                raise TargetError(422, "T-EMPTY", str(payload.get("reason") or "Cleaning removed all atoms."))
-            changes = payload["changes"]
         else:
-            changes = ra.clean_file(original, base_choices, cleaned_out)
+            changes = _run_cleaner(doc, base_choices, cleaned_out, None, prefix, what="Cleaning the receptor variant failed.")
+        (vdir / "cleaned.json").write_text(json.dumps(changes))        # beside cleaned.pdb, as for the target: the id map travels with it
         meta = {
             "target_id": target_id,
             "variant_id": variant_key,
@@ -961,6 +1231,7 @@ def materialize_variant(
             "selected_waters": sel_clean if waters == "selected" else [],
             "waters_kept": int(changes.get("kept_waters", 0)),
             "waters_removed": int(changes.get("removed_waters", 0)),
+            "id_map": changes.get("id_map"),
         }
         meta_file.write_text(json.dumps(meta))
 
@@ -969,22 +1240,33 @@ def materialize_variant(
             shutil.copy2(cleaned_out, pdbqt_out)
         else:
             keep_w = waters in ("keep", "selected")
+            ph = float(ch.get("ph", DEFAULT_PH))
+            prep_dir = vdir / "prep"
+            shutil.rmtree(prep_dir, ignore_errors=True)                  # nothing of an earlier attempt is reused
+            metal_warnings: List[Dict[str, str]] = []
+            his_applied: Dict[str, str] = {}
+            his_unmatched: List[str] = []
             try:
-                prep_dir = vdir / "prep"
-                prep_dir.mkdir(parents=True, exist_ok=True)
-                ph = float((doc.get("choices") or {}).get("ph", DEFAULT_PH))
-                source = cleaned_out
-                if not has_hydrogens(cleaned_out):
-                    source = protonate_pdb(cleaned_out, prep_dir, prefix, ph=ph, keep_waters=keep_w)
-                his_choices = (doc.get("choices") or {}).get("histidines") or {}
-                if his_choices:
-                    from .prep.receptor import apply_histidine_states
-                    apply_histidine_states(source, his_choices)
-                built = prepare_receptor(source, prep_dir, prefix, ph=ph, keep_waters=keep_w)
-                if built.is_file():
-                    shutil.copy2(built, pdbqt_out)
-            except PrepError:
-                pass
+                prep_dir.mkdir(parents=True)
+                source = prep_dir / "receptor_in.pdb"
+                shutil.copy2(cleaned_out, source)                        # the cached cleaned file is never edited
+                if not has_hydrogens(source):
+                    source = protonate_pdb(source, prep_dir, prefix, ph=ph, keep_waters=keep_w, metal_warnings=metal_warnings)
+                id_map = ra.IdMap(meta.get("id_map"))
+                chosen = active_histidines(doc)
+                if chosen:
+                    his_applied, his_unmatched, overrides = apply_chosen_histidines(source, chosen, cleaned_out, id_map)
+                    replace_guard_warnings(metal_warnings, overrides)
+                warnings_to_file(metal_warnings, id_map)
+                built = prepare_receptor(source, prep_dir, prefix, ph=ph, keep_waters=keep_w, metal_warnings=metal_warnings)
+                shutil.copy2(built, pdbqt_out)
+            except (PrepError, OSError) as exc:
+                raise TargetError(500, "E_PREPARE_FAILED", "Preparing the receptor variant failed.",
+                                  cause=_without_paths(str(exc)[-400:], prefix),
+                                  effect="No prepared receptor was stored for this variant.") from exc
+            meta = {**meta, "ph": ph, "histidines_applied": his_applied, "histidines_unmatched": his_unmatched,
+                    "metal_warnings": metal_warnings}
+            meta_file.write_text(json.dumps(meta))
     return {
         **meta,
         "cleaned_pdb": str(cleaned_out),
