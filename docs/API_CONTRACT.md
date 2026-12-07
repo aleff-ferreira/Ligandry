@@ -2,7 +2,7 @@
 
 Status: binding contract for every endpoint and event the interface specified in `docs/UX_SPEC.md` needs and the
 current API does not provide or provides differently. Written 2026-10-14 against the uncommitted working tree of
-`/home/aleff/vs/Ligandry` (version 0.1.0). Owner review pending. The application (version 0.3.7) serves every operation
+`/home/aleff/vs/Ligandry` (version 0.1.0). Owner review pending. The application (version 0.3.8) serves every operation
 below; the operations, status codes and response fields were reconciled with its OpenAPI document on 2026-12-05 and again
 after the fixes of that day's third and fourth waves, CellGemma and the browser pass (section 0.1).
 
