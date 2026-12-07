@@ -1600,6 +1600,21 @@ def csv_header_comments(run: Dict[str, Any], sentence: Optional[str] = None, tab
     return lines
 
 
+class _CsvWriter:
+    """`csv.writer` with `\\n` row ends that always quotes a cell holding a carriage return.
+
+    Python 3.10 quotes a cell for the characters of the row terminator only, so with `\\n` a bare `\\r` in a molecule name went out
+    unquoted and a reader split the row at it (3.11 and later quote it). A row with such a cell is written with every cell quoted."""
+
+    def __init__(self, buf: io.StringIO) -> None:
+        self._plain = csv.writer(buf, lineterminator="\n")
+        self._quoted = csv.writer(buf, lineterminator="\n", quoting=csv.QUOTE_ALL)
+
+    def writerow(self, cells: Sequence[Any]) -> Any:
+        cells = list(cells)
+        return (self._quoted if any(isinstance(c, str) and "\r" in c for c in cells) else self._plain).writerow(cells)
+
+
 def csv_text(run: Dict[str, Any], table: ResultsTable, score_table: Optional[Dict[str, Dict[str, Optional[float]]]] = None,
              terms: Optional[Sequence[Any]] = None, method: str = "minmax", names: Optional[Sequence[str]] = None,
              header_comments: bool = False, bom: bool = False) -> str:
@@ -1620,7 +1635,7 @@ def csv_text(run: Dict[str, Any], table: ResultsTable, score_table: Optional[Dic
     wanted = None if names is None else set(names)
     rows_by_name = {r["ligand"]: r for r in table.rows}
     buf = io.StringIO()
-    writer = csv.writer(buf, lineterminator="\n")
+    writer = _CsvWriter(buf)
     if header_comments:
         for line in csv_header_comments(run, table=table):
             buf.write(line + "\n")

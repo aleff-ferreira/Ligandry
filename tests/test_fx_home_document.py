@@ -5,6 +5,7 @@ the install rules could not fire; the Snooze button of the strip and the notices
 tests pin each part of the document to the state it stands for (UX_SPEC 2.5, 7.3).
 """
 
+import dataclasses
 import json
 import os
 import re
@@ -26,8 +27,9 @@ from ligandry.engines.health import EngineHealth
 from ligandry.engines.records import write_record
 from ligandry.installer import Prefix
 from ligandry.paths import get_data
+from ligandry.system import GPU
 
-WIRE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
+WIRE =re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
 DAY = 86400
 
 
@@ -79,7 +81,11 @@ def test_a_failed_self_test_without_an_error_object_still_says_so(client, scratc
     assert attention(client)[0]["S35:gnina"]["text"] == "GNINA was installed but cannot start"
 
 
-def test_a_stale_or_missing_self_test_is_a_snoozable_item_in_the_words_of_the_cause(client, scratch):
+def test_a_stale_or_missing_self_test_is_a_snoozable_item_in_the_words_of_the_cause(client, scratch, monkeypatch):
+    real_detect = machine.detect                                                   # a computer with a graphics card, whatever this one has: a CI runner has none,
+    monkeypatch.setattr(machine, "detect", lambda prefix: dataclasses.replace(     # and a self-test made on another card is stale only against a card that is there
+        real_detect(prefix), gpus=[GPU(name="Fake GPU 0", memory_mb=8192, driver="1.0", compute_cap="8.6")]))
+    machine.forget_cache()
     adopt_as_installed(scratch)
     items, _ = attention(client)
     assert items["ENG-STALE:gnina"]["text"] == "GNINA has not been tested on this computer yet" and items["ENG-STALE:gnina"]["blocking"] is False

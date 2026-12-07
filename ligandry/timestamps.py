@@ -18,6 +18,7 @@ from typing import Any, Optional
 
 _NOW = object()
 _OFFSET_WITHOUT_COLON = re.compile(r"([+-]\d{2})(\d{2})$")
+_FRACTION = re.compile(r"\.\d+")
 
 
 def parse_iso(value: Any) -> Optional[datetime]:
@@ -37,7 +38,9 @@ def parse_iso(value: Any) -> Optional[datetime]:
             text = text[:-1] + "+00:00"
         head, separator, tail = text.partition("T")
         if separator:                                           # `+0000` and `-0300` (strftime `%z`) are not ISO-8601 extended offsets
-            text = head + separator + _OFFSET_WITHOUT_COLON.sub(r"\1:\2", tail)
+            tail = _OFFSET_WITHOUT_COLON.sub(r"\1:\2", tail)
+            tail = _FRACTION.sub(lambda m: m.group(0)[:7].ljust(7, "0"), tail, count=1)   # Python 3.10 reads 3 or 6 fraction digits only
+            text = head + separator + tail
         try:
             moment = datetime.fromisoformat(text)
         except ValueError:
