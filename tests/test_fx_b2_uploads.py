@@ -73,7 +73,7 @@ def test_gunzip_is_bounded_and_says_what_is_wrong():
     assert ra.gunzip(gzip.compress(b"abc" * 1000)) == b"abc" * 1000
     assert ra.gunzip(gzip.compress(b"one\n") + gzip.compress(b"two\n")) == b"one\ntwo\n"                  # concatenated members, as gzip.decompress reads them
     with pytest.raises(ra.TooBig) as big:
-        ra.gunzip(zlib.compress(b"\n" * (50 << 20), 9, wbits=31), limit=1 << 20)                          # 50 MiB of newlines in 50 KB
+        ra.gunzip(gzip.compress(b"\n" * (50 << 20), 9), limit=1 << 20)                                    # 50 MiB of newlines in 50 KB (zlib.compress takes wbits from 3.11)
     assert big.value.code == "T-TOO-BIG" and "uncompressed" in big.value.reason
     noisy = gzip.compress(random.Random(1).randbytes(5000))                                                  # does not shrink: a cut really cuts
     for broken in (noisy[:60], noisy[:-8], b"\x1f\x8b" + b"junk" * 20):
