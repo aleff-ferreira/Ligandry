@@ -1,0 +1,11 @@
+<figure class="viewer" data-viewer data-reference="{% url 'reference' %}">
+  <div class="viewer-top"><span>{% if view_models %}Pose calculada{% else %}Estrutura cristalográfica{% endif %}</span><span>PDB 1STP</span></div>
+  <svg viewBox="0 0 480 300"
+       role="img"
+       aria-label="Vista tridimensional do ligante no sítio de ligação da estreptavidina">
+    <g class="drawing">
+    </g>
+  </svg>
+  <figcaption><span class="view-label">{% if view_models %}{{ view_models.0.label }}{% else %}Biotina · estreptavidina{% endif %}</span><div class="rotations" hidden><button type="button" data-turn="-1" aria-label="Girar para a esquerda">←</button><button type="button" data-turn="1" aria-label="Girar para a direita">→</button></div></figcaption>
+  <noscript>A visualização interativa requer JavaScript. As coordenadas de cada pose estão disponíveis em PDBQT nos resultados.</noscript>
+</figure>

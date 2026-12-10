@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}{% if register %}Criar conta{% else %}Entrar{% endif %} · Ligandry{% endblock %}
+{% block head %}<script defer src="/ligandry/static/viewer.js"></script>{% endblock %}
+{% block content %}
+  <div class="access-grid">
+    <section class="intro"><h1>Triagem molecular</h1><p>Teste moléculas no sítio de ligação da biotina. A estação da AMAZONIA WORKS calcula as poses com AutoDock-GPU.</p>{% include "viewer.html" %}</section>
+    <section class="panel access"><h2>{% if register %}Crie sua conta{% else %}Entre no Ligandry{% endif %}</h2><p class="muted">{% if register %}Use sua conta para executar triagens e consultar os seus resultados.{% else %}Acesse suas triagens com seu usuário de teste.{% endif %}</p>
+      <form method="post">{% csrf_token %}{{ form.as_div }}<button class="primary" type="submit">{% if register %}Criar conta{% else %}Entrar{% endif %}</button></form>
+      {% if register %}<p class="storage-note">Seu acesso usa cookies. A estação guarda o cadastro e conserva suas triagens por 30 dias.</p>{% endif %}
+      <p class="switch">{% if register %}Já tem uma conta? <a href="{% url 'login' %}">Entrar</a>{% else %}Primeiro acesso? <a href="{% url 'register' %}">Criar conta</a>{% endif %}</p>
+    </section>
+  </div>
+{% endblock %}

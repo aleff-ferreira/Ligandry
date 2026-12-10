@@ -1,0 +1,20 @@
+[Unit]
+Description=Ligandry registered-user pilot
+After=network.target
+[Service]
+WorkingDirectory=@PILOT_DIR@
+EnvironmentFile=%h/.config/amazoniaworks-ligandry/pilot.env
+ExecStart=%h/.local/share/amazoniaworks-ligandry/venv/bin/gunicorn --bind 127.0.0.1:19460 --workers 2 --timeout 30 --limit-request-line 4094 pilot.wsgi:application
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=tmpfs
+ProtectSystem=strict
+BindReadOnlyPaths=@REPO_DIR@ %h/.local/share/amazoniaworks-ligandry/venv
+BindPaths=%h/.local/state/amazoniaworks-ligandry
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryMax=512M
+[Install]
+WantedBy=default.target

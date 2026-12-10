@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}Resultado da triagem · Ligandry{% endblock %}
+{% block head %}
+  {% if pending %}<meta http-equiv="refresh" content="4">{% endif %}
+  <script defer src="/ligandry/static/viewer.js"></script>
+{% endblock %}
+{% block content %}
+  <a class="back" href="{% url 'home' %}">← Minha bancada</a>
+  <div class="page-heading">
+    <h1>Resultado da triagem</h1>
+    <span class="signal">{{ job.get_status_display }}</span>
+  </div>
+  {% if pending %}<section class="panel"><h2>{% if offline %}Estação offline{% elif job.status == "queued" %}Aguardando a estação{% else %}Calculando poses{% endif %}</h2>{% if offline %}<p>A triagem continuará quando a estação voltar.</p>{% endif %}<p>Esta página atualiza automaticamente. Você também pode acompanhar a triagem na sua bancada.</p></section>
+{% elif job.error %}<section class="panel"><h2>A triagem não foi concluída</h2><p>{{ job.error }}</p><a href="{% url 'home' %}">Voltar à bancada</a></section>
+{% else %}
+  <div class="bench-grid">
+    <section class="panel">
+      <h2>Classificação</h2>
+      <p class="muted">O menor escore indica a pose mais favorável no modelo. A afinidade experimental requer medição em laboratório.</p>
+      <table><thead><tr><th>Molécula</th><th>Escore<br><small>kcal/mol</small></th><th>Pose</th></tr></thead><tbody>{% for row in result.rows %}<tr><th scope="row">{{ row.label }}</th><td>{{ row.score|floatformat:2 }}</td><td><a href="{% url 'download' job.pk row.id|add:'.pdbqt' %}">PDBQT</a></td></tr>{% endfor %}</tbody></table>
+      <div class="downloads"><a href="{% url 'download' job.pk 'csv' %}">Baixar tabela CSV</a><a href="{% url 'download' job.pk 'json' %}">Baixar registro JSON</a></div></section>
+    <section class="target">
+      <h2>Pose no sítio</h2>
+      <div class="field" data-pose-select hidden><label for="pose">Molécula</label><select id="pose">{% for row in result.rows %}<option value="{{ forloop.counter0 }}">{{ row.label }}</option>{% endfor %}</select></div>
+    {{ view_models|json_script:"calculated-poses" }}{% include "viewer.html" %}</section></div>
+    <section class="history">
+      <h2>Registro da execução</h2>
+      <dl class="facts">
+        <div>
+          <dt>Motor</dt>
+          <dd>
+            {{ result.engine }} {{ result.version }}
+          </dd>
+        </div>
+        <div>
+          <dt>Dispositivo</dt>
+          <dd>
+            {{ result.device|default:"Não informado pelo motor" }}
+          </dd>
+        </div>
+        <div>
+          <dt>Semente</dt>
+          <dd>
+            {{ job.seed|stringformat:"d" }}
+          </dd>
+        </div>
+        <div>
+          <dt>Tempo na estação</dt>
+          <dd>
+            {{ result.seconds }} s
+          </dd>
+        </div>
+      </dl>
+    </section>
+{% endif %}
+{% endblock %}
