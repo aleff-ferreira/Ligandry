@@ -15,6 +15,7 @@ on:
       - 'setup.py'
       - 'install.sh'
       - 'CITATION.cff'
+      - 'apps/pilot/**'
       - 'apps/web/**'
       - 'packages/**'
       - '.github/workflows/python.yml'
@@ -27,6 +28,7 @@ on:
       - 'setup.py'
       - 'install.sh'
       - 'CITATION.cff'
+      - 'apps/pilot/**'
       - 'apps/web/**'
       - 'packages/**'
       - '.github/workflows/python.yml'
@@ -72,3 +74,14 @@ jobs:
         run: .venv/bin/python -m pytest -q -rs --junitxml=junit.xml
       - name: Skip budget (a test that stopped running is a regression)
         run: .venv/bin/python scripts/check_skip_budget.py junit.xml
+      - name: Check hosted pilot migrations and account isolation
+        if: matrix.python == '3.12'
+        env:
+          LIGANDRY_HOME: ${{ runner.temp }}/pilot-prefix
+          LIGANDRY_PILOT_STATE: ${{ runner.temp }}/pilot-state
+          LIGANDRY_PILOT_KEY: isolated-pilot-unit-tests
+        run: |
+          mkdir -p "$LIGANDRY_PILOT_STATE"
+          uv pip install --python .venv/bin/python -r apps/pilot/requirements.txt
+          .venv/bin/python apps/pilot/manage.py makemigrations --check --dry-run
+          .venv/bin/python apps/pilot/manage.py test pilot
