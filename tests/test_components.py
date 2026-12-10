@@ -125,10 +125,10 @@ def test_cuda_core_is_a_dependency_only_where_it_is_used():
     def plan(h):
         return [c.id for c in cat.resolve(["autodock-gpu"], h.capabilities)]
 
-    assert plan(host(gpus=[AMPERE])) == ["core", "cuda-core", "autodock-gpu"]
-    assert plan(host(gpus=[BLACKWELL])) == ["core", "autodock-gpu"]       # the source build links its own libraries
-    assert plan(host()) == ["core", "autodock-gpu"]
-    assert [c.id for c in cat.resolve(["autodock-gpu"])] == ["core", "autodock-gpu"]    # no host: unconditional only
+    assert plan(host(gpus=[AMPERE])) == ["core", "autogrid4", "cuda-core", "autodock-gpu"]
+    assert plan(host(gpus=[BLACKWELL])) == ["core", "autogrid4", "autodock-gpu"]  # the source build links its own libraries
+    assert plan(host()) == ["core", "autogrid4", "autodock-gpu"]
+    assert [c.id for c in cat.resolve(["autodock-gpu"])] == ["core", "autogrid4", "autodock-gpu"]
     assert "autodock-gpu" in cat.dependents("cuda-core")
     # GNINA's binary always loads cuDNN and the rest, whatever the GPU generation
     assert "gnina" in cat.dependents("cuda-dnn") and "gnina" in cat.dependents("cuda-core")

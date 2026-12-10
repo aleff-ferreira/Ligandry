@@ -19,7 +19,7 @@ selftest = "autodock-gpu-dock"
 hosts = ["github.com", "release-assets.githubusercontent.com"]
 needs_libs = ["libgomp.so.1"]  # every AutoDock-GPU binary [N ELF]
 apt = { git = "git", make = "build-essential", "g++" = "build-essential", "libgomp.so.1" = "libgomp1", "libOpenCL.so.1" = "ocl-icd-libopencl1" }
-requires = ["core"]
+requires = ["core", "autogrid4"]  # the installation verifier builds scoring maps before it docks
 # The prebuilt CUDA binary loads cudart and curand from cuda-core. Source builds link against their own build env.
 [[dependency]]
 id = "cuda-core"
