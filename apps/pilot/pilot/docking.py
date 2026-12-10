@@ -1,0 +1,153 @@
+import hashlib
+import json
+import math
+import os
+import subprocess
+import tempfile
+import time
+from functools import lru_cache
+from pathlib import Path
+
+from django.conf import settings
+from ligandry import __version__
+from ligandry.engines import REGISTRY, BatchSpec, Box, Ligand
+from ligandry.engines import adg_log
+from ligandry.engines.autodock_gpu import best_pose_pdbqt
+from ligandry.prep.grid import GridSpec, ensure_grid
+from ligandry.prep.ligands import prepare_ligands
+from ligandry.prep.tools import find_tool
+
+from .example import BOX_EDGE, EVALUATIONS, MAP_TYPES, MOLECULES, RUNS, SOURCE_SHA256, atom, structure
+
+
+class MoleculeError(Exception):
+    pass
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+@lru_cache(maxsize=1)
+def scene():
+    return json.loads((settings.STATE / "example" / "scene.json").read_text())
+
+
+def run_screen(screen):
+    started = time.monotonic()
+    example = settings.STATE / "example"
+    receptor = example / "1stp.pdbqt"
+    prefix = settings.PREFIX
+    box = Box(tuple(scene()["center"]), (BOX_EDGE,) * 3)
+    grid = GridSpec.from_box(box)
+    maps = ensure_grid(
+        receptor,
+        grid,
+        settings.STATE / "grids",
+        find_tool(prefix, "autogrid4"),
+        ligand_types=MAP_TYPES,
+        timeout=180,
+    )
+    engine = REGISTRY["autodock-gpu"]
+    exe = engine.detect(prefix).executable
+    if exe is None:
+        raise RuntimeError("AutoDock-GPU is unavailable")
+    ligands = [Ligand(key, path=example / (key + ".pdbqt")) for key in screen.molecules]
+    with tempfile.TemporaryDirectory(dir=settings.STATE / "work") as temp:
+        wd = Path(temp)
+        if screen.smiles:
+            check = subprocess.run(
+                [find_tool(prefix, "meeko-python"), Path(__file__).with_name("validate_molecule.py")],
+                input=screen.smiles,
+                text=True,
+                capture_output=True,
+                timeout=20,
+            )
+            if check.returncode:
+                raise MoleculeError(
+                    "Revise o SMILES. Use uma molécula orgânica com 2 a 50 átomos pesados e até 12 ligações rotacionáveis."
+                )
+            prep = prepare_ligands(
+                [Ligand("custom", smiles=screen.smiles)],
+                wd / "prep",
+                prefix,
+                workers=1,
+                seed=screen.seed,
+                timeout=90,
+            )
+            if prep.errors:
+                raise MoleculeError("O Ligandry não conseguiu preparar a estrutura 3D desse SMILES.")
+            ligands.append(Ligand("custom", path=prep.ligands[0].file_for(("pdbqt",))))
+        params = {
+            "maps_fld": str(maps.fld),
+            "device": 1,
+            "nrun": RUNS,
+            "seed": screen.seed,
+            "nev": EVALUATIONS,
+            "heuristics": False,
+            "autostop": False,
+        }
+        batch = BatchSpec(receptor, ligands, wd / "dock", box, params)
+        engine.prepare_batch(batch)
+        done = subprocess.run(
+            engine.build_batch_command(batch, exe),
+            cwd=batch.workdir,
+            stdin=subprocess.DEVNULL,
+            env={**os.environ, **engine.environment(prefix)},
+            capture_output=True,
+            text=True,
+            timeout=180,
+            check=True,
+        )
+        rows = []
+        for result in engine.parse_batch(batch, done.stdout):
+            if (
+                result.error
+                or result.score is None
+                or not math.isfinite(result.score)
+                or result.extras.get("n_poses") != RUNS
+            ):
+                raise RuntimeError("The engine did not return a complete result")
+            pose = best_pose_pdbqt(batch.workdir / (result.ligand + ".dlg"))
+            if not pose:
+                raise RuntimeError("The best pose is missing")
+            model = structure(
+                [
+                    atom(line, pdbqt=True)
+                    for line in pose.splitlines()
+                    if line.startswith(("ATOM", "HETATM"))
+                ]
+            )
+            if not model["atoms"]:
+                raise RuntimeError("The best pose contains no displayable heavy atoms")
+            rows.append(
+                {
+                    "id": result.ligand,
+                    "label": MOLECULES.get(result.ligand, ("Molécula enviada",))[0],
+                    "score": result.score,
+                    "poses": int(result.extras["n_poses"]),
+                    "model": model,
+                    "pdbqt": pose,
+                }
+            )
+        return {
+            "target": "1STP",
+            "assembly": 1,
+            "source_sha256": SOURCE_SHA256,
+            "receptor_sha256": digest(receptor),
+            "ligands_sha256": {lig.name: digest(lig.path) for lig in ligands},
+            "ligandry": __version__,
+            "engine": "AutoDock-GPU",
+            "version": adg_log.version(done.stdout),
+            "executable_sha256": digest(exe),
+            "device": adg_log.device(done.stdout),
+            "seed": screen.seed,
+            "runs_per_molecule": RUNS,
+            "evaluations_per_run": EVALUATIONS,
+            "center_angstrom": box.center,
+            "grid_spacing_angstrom": grid.spacing,
+            "grid_intervals": grid.npts,
+            "unit": "kcal/mol",
+            "seconds": round(time.monotonic() - started, 2),
+            "rows": sorted(rows, key=lambda row: row["score"]),
+        }

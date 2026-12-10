@@ -1,0 +1,11 @@
+[Unit]
+Description=Cloudflare Tunnel for the AMAZÔNIA WORKS Ligandry pilot
+After=network-online.target
+[Service]
+ExecStart=%h/.local/share/amazoniaworks-ligandry/cloudflared --no-autoupdate tunnel run --token-file %h/.config/amazoniaworks-ligandry/tunnel.token
+Restart=always
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+[Install]
+WantedBy=default.target

@@ -91,6 +91,10 @@ ligandry stop     # Stops the local background server
 
 ---
 
+## Registered workstation pilot
+
+[Try Ligandry on AMAZONIA WORKS](https://ligandry.amazoniaworks.com/ligandry/). Create a tester account to screen the biotin pocket of streptavidin with the prepared library or your own small molecule. The workstation runs AutoDock-GPU and returns private rankings, interactive poses and downloads. [Pilot scope and workstation setup](apps/pilot/README.md).
+
 ## Workbench Tour
 
 ### 1. Zero-Silent-Rigid Flexibility & 2D Torsion Audit

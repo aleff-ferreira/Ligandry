@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Minha bancada · Ligandry{% endblock %}
+{% block head %}<script defer src="/ligandry/static/viewer.js"></script>{% endblock %}
+{% block content %}
+  <div class="page-heading"><h1>Minha bancada</h1><span class="signal {% if online %}online{% endif %}">Estação {% if online %}online{% else %}offline{% endif %}</span></div>
+  <div class="bench-grid">
+    <section class="panel">
+      <h2>Nova triagem</h2>
+      <p class="muted">Escolha os ligantes para testar no sítio da biotina, na estreptavidina.</p>
+      <form method="post">{% csrf_token %}{{ form.submission }}{{ form.submission.errors }}{{ form.non_field_errors }}
+        <fieldset>
+          <legend>{{ form.molecules.label }}</legend>
+          {{ form.molecules.errors }}{{ form.molecules }}
+        </fieldset>
+        <div class="field">{{ form.smiles.label_tag }}{{ form.smiles.errors }}{{ form.smiles }}<small>Uma estrutura, até 50 átomos pesados e 12 ligações rotacionáveis.</small></div>
+        <div class="field">{{ form.seed.label_tag }}{{ form.seed.errors }}{{ form.seed }}</div>
+        <button class="primary"
+                {% if not online %}disabled aria-describedby="offline-note"{% endif %}>Executar triagem</button>{% if not online %}<p id="offline-note">A estação está offline. Atualize a página para verificar.</p>{% endif %}</form></section>
+      <section class="target"><h2>Estreptavidina</h2>{% include "viewer.html" %}<dl><div><dt>Alvo</dt><dd>Tetrâmero · PDB 1STP</dd></div><div><dt>Motor</dt><dd>AutoDock-GPU · 10 buscas por molécula</dd></div></dl></section></div>
+    <section class="history"><h2>Minhas triagens</h2>{% if jobs %}<ul class="jobs">{% for job in jobs %}<li><a href="{% url 'screen' job.pk %}">{{ job.created|date:"d/m/Y · H:i:s" }}</a><span>{{ job.get_status_display }}</span></li>{% endfor %}</ul>{% else %}<p class="muted">Suas triagens aparecerão aqui após a primeira execução.</p>{% endif %}<small>Resultados privados por 30 dias. Até {{ daily }} triagens por conta a cada 24 horas.</small></section>
+    {% if jobs.has_other_pages %}<nav class="downloads" aria-label="Páginas de triagens">{% if jobs.has_previous %}<a href="?page={{ jobs.previous_page_number }}">Mais recentes</a>{% endif %}{% if jobs.has_next %}<a href="?page={{ jobs.next_page_number }}">Mais antigas</a>{% endif %}</nav>{% endif %}
+{% endblock %}
