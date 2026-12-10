@@ -6,12 +6,14 @@ and probe the limits of the installed AutoDock-GPU build. They dock on the GPU, 
 (tests/real_env.py) and are skipped, with that reason, in a plain `pytest`; they skip too when the engines are not installed here.
 """
 
+import gzip
 import json
 import os
 import re
 import stat
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -21,6 +23,7 @@ from ligandry.api.app import app
 from ligandry.api.engines import EngineDoc, EngineHealthOut, SmokeTestOut
 from ligandry.api.session import make_client
 from ligandry.engines import REGISTRY
+from ligandry.engines import selftest
 from ligandry.engines.health import diagnose
 from ligandry.plan import limits as plan_limits
 from ligandry.prep.tools import PrepError, find_tool
@@ -121,6 +124,25 @@ def test_health_of_a_healthy_stub_and_the_endpoint_records_it(scratch):
 
 
 # ---- refusals (4.19) ---------------------------------------------------------------------------------------------------
+def test_autodock_selftest_rejects_partial_docking_output(scratch, tmp_path, monkeypatch):
+    fixture = Path(__file__).parent / "data/dlg/benznidazole_v16.dlg.gz"
+    with gzip.open(fixture, "rt") as stream:
+        partial = stream.read().rsplit("\nRun time", 1)[0]
+    assert selftest.parse_dlg(partial).complete is False
+    engine = REGISTRY["autodock-gpu"]
+    monkeypatch.setattr(selftest, "find_tool", lambda *_: tmp_path / "autogrid4")
+    monkeypatch.setattr(selftest, "ensure_grid", lambda *a, **kw: SimpleNamespace(fld=tmp_path / "maps.fld", ligand_types=[]))
+    monkeypatch.setattr(engine, "prepare_batch", lambda batch: batch.workdir.mkdir())
+
+    def dock(cmd, cwd, env, timeout):
+        (cwd / "benznidazole.dlg").write_text(partial)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(selftest, "_run", dock)
+    doc = selftest._autodock(engine, scratch, tmp_path, tmp_path / "engine", selftest._doc(engine), False, 5, lambda _: None, {})
+    assert not doc["ok"] and doc["error"]["code"] == "E_SELFTEST_FAILED"
+
+
 def test_selftest_and_probe_are_refused_for_an_engine_that_is_not_installed(scratch):
     c = make_client(app)
     for path in ("/api/engines/gnina/selftest", "/api/engines/gnina/probe-limits"):

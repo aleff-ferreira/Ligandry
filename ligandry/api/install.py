@@ -1706,7 +1706,9 @@ def component_remove(cid: str, force: int = Query(0), preview: int = Query(0), w
     info = removal_preview(catalog, cid, prefix)
     dependants = [{"id": d, "installed": d in state} for d in catalog.dependents(cid)]
     offer = None
-    for dep in catalog.deps_of(comp, _system().capabilities):
+    dependencies = catalog.deps_of(comp, _system().capabilities)
+    # Offer an orphan runtime before a preparation tool that can also be used on its own.
+    for dep in sorted(dependencies, key=lambda cid: catalog.get(cid).group == "prep"):
         if dep in state and not any(o != cid and o in state for o in catalog.dependents(dep)):
             offer = {"id": dep, "text": f"Also remove {catalog.get(dep).display_title}? Nothing else needs it."}
             break

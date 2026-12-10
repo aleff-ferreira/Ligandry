@@ -220,7 +220,7 @@ def _autodock(engine: Engine, prefix: Path, data_dir: Path, exe: Path, doc: Dict
         doc["device"] = {"name": device_name, "source": "the engine's own log"} if device_name else None
         dlg = workdir / "dock" / f"{LIGAND}.dlg"
         parsed = parse_dlg(dlg) if dlg.is_file() else None
-        if proc.returncode != 0 or parsed is None:
+        if proc.returncode != 0 or parsed is None or not parsed.complete:
             errors = adg_log.error_lines(output)
             return _fail(doc, "E_SELFTEST_FAILED", raw="\n".join(errors or doc["log_tail"][-5:]), engine=engine.name,
                          step="docking the test molecule")
