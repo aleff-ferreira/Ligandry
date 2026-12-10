@@ -12,16 +12,25 @@ Django handles password hashing, sessions and CSRF protection. Registration take
 
 ## Workstation setup
 
-Run these commands from the Ligandry checkout on the Linux station. The web process binds to loopback port 19460. A dedicated Cloudflare Tunnel connects that port to `ligandry.amazoniaworks.com`. Only this Django application is exposed. The native desktop server, installer, local file chooser, remote execution backends and account database are outside the HTTP interface.
+Run these commands from the Ligandry checkout on the Linux station. The web service and GPU worker run from a separate checkout pinned to the deployed commit. The web process binds to loopback port 19460. A dedicated Cloudflare Tunnel connects that port to `ligandry.amazoniaworks.com`. Only this Django application is exposed. The native desktop server, installer, local file chooser, remote execution backends and account database are outside the HTTP interface.
 
 ```bash
 umask 077
 pilot_software="$HOME/.local/share/amazoniaworks-ligandry"
 pilot_config="$HOME/.config/amazoniaworks-ligandry"
 pilot_state="$HOME/.local/state/amazoniaworks-ligandry"
-mkdir -p "$pilot_config" "$pilot_software" "$pilot_state"
-uv venv "$pilot_software/venv" --python python3.12
-uv pip install --python "$pilot_software/venv/bin/python" -e . -r apps/pilot/requirements.txt
+pilot_revision=$(git rev-parse HEAD)
+pilot_source="$pilot_software/releases/$pilot_revision"
+mkdir -p "$pilot_config" "$pilot_software/releases" "$pilot_state"
+if [ ! -d "$pilot_source" ]; then
+    git clone --no-local --no-checkout . "$pilot_source"
+fi
+git -C "$pilot_source" checkout --detach "$pilot_revision"
+cd "$pilot_source"
+if [ ! -x "$pilot_software/venv/bin/python" ]; then
+    uv venv "$pilot_software/venv" --python python3.12
+fi
+uv pip install --python "$pilot_software/venv/bin/python" --reinstall-package ligandry . -r apps/pilot/requirements.txt
 ```
 
 Create the private environment file once. The exclusive creation mode protects an existing deployment's signing key.
@@ -45,7 +54,7 @@ set +a
 "$pilot_software/venv/bin/python" apps/pilot/manage.py test pilot
 ```
 
-The web and worker service templates in `deploy/` use `@REPO_DIR@` for the absolute Ligandry checkout and `@PILOT_DIR@` for its `apps/pilot` directory. Install the rendered units in `~/.config/systemd/user/`. The worker has a read-only checkout and engine runtime, a writable private state directory, and local Unix sockets for GPU access. The local database and the signing key should be backed up together.
+The web and worker service templates in `deploy/` use `@REPO_DIR@` for the pinned release checkout and `@PILOT_DIR@` for its `apps/pilot` directory. Install the rendered units in `~/.config/systemd/user/`. The worker has a read-only checkout and engine runtime, a writable private state directory, and local Unix sockets for GPU access. The local database and the signing key should be backed up together.
 
 Place the official `cloudflared` binary in `$pilot_software/cloudflared` and the tunnel's run token in `$pilot_config/tunnel.token` with permissions 0600. Configure ingress to `http://127.0.0.1:19460` for the product hostname, followed by `http_status:404` as the catch-all. On the deployed workstation the user manager has lingering enabled, so the three units start independently of a desktop login.
 
@@ -61,3 +70,5 @@ systemctl --user daemon-reload
 systemctl --user enable --now amazoniaworks-ligandry-{web,worker,tunnel}.service
 systemctl --user is-active amazoniaworks-ligandry-{web,worker,tunnel}.service
 ```
+
+For an update, prepare the selected release, install its package, apply its migrations and render its units. When the queue is idle, run `systemctl --user daemon-reload` and `systemctl --user restart amazoniaworks-ligandry-{web,worker}.service`.
