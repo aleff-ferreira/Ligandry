@@ -6,6 +6,7 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
 
+from .i18n import COPY, LUSOPHONE_COUNTRIES, resolve_language
 from .models import Screen
 
 
@@ -87,3 +88,152 @@ class TesterAccessTests(TestCase):
         with patch("pilot.views.DAILY_LIMIT", 1):
             self.assertEqual(self.submit(submission=str(uuid.uuid4())).status_code, 429)
         self.assertEqual(Screen.objects.count(), 1)
+
+
+class LocalizationTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.owner = get_user_model().objects.create_user("tester-i18n")
+
+    def test_copy_key_parity_and_no_portuguese_flag(self):
+        self.assertEqual(set(COPY["pt-BR"].keys()), set(COPY["en-GB"].keys()))
+        for lang, entries in COPY.items():
+            for key, value in entries.items():
+                self.assertTrue(value.strip(), f"Empty {lang} key: {key}")
+                self.assertNotIn("🇵🇹", value)
+
+    def test_geo_and_browser_fallback_resolution(self):
+        for cc in LUSOPHONE_COUNTRIES:
+            self.assertEqual(resolve_language(country=cc, accept_language="en-GB"), "pt-BR")
+        for cc in ("GB", "US", "DE", "CA"):
+            self.assertEqual(resolve_language(country=cc, accept_language="pt-BR"), "en-GB")
+        self.assertEqual(resolve_language(country="XX", accept_language="pt-AO,pt;q=0.9"), "pt-BR")
+        self.assertEqual(resolve_language(country="T1", accept_language="en-GB,en;q=0.9"), "en-GB")
+        self.assertEqual(resolve_language(country="", accept_language="de-DE,de;q=0.9"), "en-GB")
+        self.assertEqual(resolve_language(explicit="en-GB", country="PT", accept_language="pt-PT"), "en-GB")
+        self.assertEqual(resolve_language(explicit="pt-BR", country="GB", accept_language="en-GB"), "pt-BR")
+
+    def test_first_visit_geo_detection_and_switcher_labels(self):
+        resp_pt = self.client.get(reverse("login"), secure=True, HTTP_CF_IPCOUNTRY="MZ", HTTP_ACCEPT_LANGUAGE="en-GB")
+        self.assertEqual(resp_pt.status_code, 200)
+        html_pt = resp_pt.content.decode()
+        self.assertIn('<html lang="pt-BR">', html_pt)
+        self.assertIn("Triagem molecular", html_pt)
+        self.assertIn("🇧🇷</span> Português (Brasil)", html_pt)
+        self.assertIn("🇬🇧</span> English (UK)", html_pt)
+        self.assertNotIn("🇵🇹", html_pt)
+        self.assertIn("Accept-Language", resp_pt["Vary"])
+        self.assertIn("Cookie", resp_pt["Vary"])
+
+        resp_gb = self.client.get(reverse("login"), secure=True, HTTP_CF_IPCOUNTRY="GB", HTTP_ACCEPT_LANGUAGE="pt-BR")
+        html_gb = resp_gb.content.decode()
+        self.assertIn('<html lang="en-GB">', html_gb)
+        self.assertIn("Molecular screening", html_gb)
+        self.assertIn("Sign in to Ligandry", html_gb)
+        self.assertNotIn("Entre no Ligandry", html_gb)
+        self.assertNotIn("🇵🇹", html_gb)
+
+    @patch("pilot.views.worker_online", return_value=True)
+    def test_explicit_switch_overrides_geo_persists_and_keeps_deep_link(self, online):
+        job = Screen.objects.create(
+            owner=self.owner,
+            seed=42,
+            molecules=["biotin", "caffeine"],
+            status="done",
+            result={
+                "engine": "AutoDock-GPU",
+                "version": "1.6",
+                "device": "RTX",
+                "seconds": 3.4,
+                "rows": [
+                    {"id": "biotin", "label": "D-biotina", "poses": 10, "score": -9.12, "model": {}, "pdbqt": "ROOT\n"},
+                    {"id": "caffeine", "label": "Cafeína", "poses": 10, "score": -5.40, "model": {}, "pdbqt": "ROOT\n"},
+                ],
+            },
+        )
+        screen_url = reverse("screen", args=[job.pk])
+        self.client.force_login(self.owner)
+        switch_resp = self.client.post(
+            reverse("set_language"),
+            urlencode({"lang": "en-GB", "next": screen_url + "?lang=pt-BR"}),
+            content_type="application/x-www-form-urlencoded",
+            secure=True,
+            HTTP_CF_IPCOUNTRY="BR",
+        )
+        self.assertEqual(switch_resp.status_code, 302)
+        self.assertEqual(switch_resp.url, screen_url)
+        self.assertEqual(self.client.cookies["aw_lang"].value, "en-GB")
+
+        # Subsequent visit from BR stays en-GB on both deep-link screen and home
+        screen_resp = self.client.get(screen_url, secure=True, HTTP_CF_IPCOUNTRY="BR", HTTP_ACCEPT_LANGUAGE="pt-BR")
+        screen_html = screen_resp.content.decode()
+        self.assertIn('<html lang="en-GB">', screen_html)
+        self.assertIn("Screen result", screen_html)
+        self.assertIn("D-biotin", screen_html)
+        self.assertIn("Caffeine", screen_html)
+        self.assertIn("more favourable pose", screen_html)
+        self.assertNotIn("Resultado da triagem", screen_html)
+
+        home_resp = self.client.get(reverse("home"), secure=True, HTTP_CF_IPCOUNTRY="BR", HTTP_ACCEPT_LANGUAGE="pt-BR")
+        home_html = home_resp.content.decode()
+        self.assertIn('<html lang="en-GB">', home_html)
+        self.assertIn("My workbench", home_html)
+        self.assertIn("Streptavidin", home_html)
+        self.assertIn("Completed", home_html)
+
+        # Open-redirect protection on next parameter
+        evil_resp = self.client.post(
+            reverse("set_language"),
+            urlencode({"lang": "pt-BR", "next": "https://evil.example/phish"}),
+            content_type="application/x-www-form-urlencoded",
+            secure=True,
+        )
+        self.assertEqual(evil_resp.status_code, 302)
+        self.assertEqual(evil_resp.url, "/ligandry/")
+
+    def test_failed_job_error_translated_in_en_gb(self):
+        job = Screen.objects.create(
+            owner=self.owner,
+            seed=7,
+            molecules=[],
+            smiles="XXX",
+            status="failed",
+            error="O Ligandry não conseguiu preparar a estrutura 3D desse SMILES.",
+        )
+        self.client.force_login(self.owner)
+        resp = self.client.get(reverse("screen", args=[job.pk]), secure=True, HTTP_CF_IPCOUNTRY="GB")
+        html = resp.content.decode()
+        self.assertIn("The screen did not complete", html)
+        self.assertIn("Ligandry could not prepare the 3D structure for that SMILES string.", html)
+
+    def test_proxied_x_aw_country_regional_tags_and_stale_cookie(self):
+        self.assertEqual(resolve_language(explicit="pt-PT", country="GB"), "pt-BR")
+        self.assertEqual(resolve_language(explicit="en-US", country="BR"), "en-GB")
+        self.assertEqual(resolve_language(country="XX", accept_language="pt_BR,en;q=0.5"), "pt-BR")
+
+        # X-AW-Country from main gateway overrides Cloudflare Worker colo CF-IPCountry
+        resp_pt = self.client.get(
+            reverse("login"),
+            secure=True,
+            HTTP_X_AW_COUNTRY="PT",
+            HTTP_CF_IPCOUNTRY="US",
+            HTTP_ACCEPT_LANGUAGE="en-GB",
+        )
+        html_pt = resp_pt.content.decode()
+        self.assertIn('<html lang="pt-BR">', html_pt)
+        self.assertIn("Triagem molecular", html_pt)
+        self.assertIn('meta name="description"', html_pt)
+
+        # Explicit unknown X-AW-Country=XX ignores stale aw_country=BR cookie and CF-IPCountry=BR
+        self.client.cookies["aw_country"] = "BR"
+        resp_xx = self.client.get(
+            reverse("login"),
+            secure=True,
+            HTTP_X_AW_COUNTRY="XX",
+            HTTP_CF_IPCOUNTRY="BR",
+            HTTP_ACCEPT_LANGUAGE="en-GB,en;q=0.9",
+        )
+        html_xx = resp_xx.content.decode()
+        self.assertIn('<html lang="en-GB">', html_xx)
+        self.assertIn("Molecular screening", html_xx)
+

@@ -3,6 +3,7 @@
   const figure = document.querySelector("[data-viewer]");
   if (!figure) return;
   const label = figure.querySelector(".view-label");
+  const isEn = document.documentElement.lang === "en-GB";
   try {
     const response = await fetch(figure.dataset.reference, {
       credentials: "same-origin",
@@ -99,8 +100,10 @@
       nodes.sort((a, b) => Number(a[0]) - Number(b[0]) || a[1] - b[1]);
       drawing.replaceChildren(...nodes.map(([, , node]) => node));
       label.textContent = selection
-        ? selection.label + " · estreptavidina"
-        : "Biotina · estreptavidina";
+        ? selection.label + (isEn ? " · streptavidin" : " · estreptavidina")
+        : isEn
+          ? "Biotin · streptavidin"
+          : "Biotina · estreptavidina";
     }
     render();
     figure.querySelector(".rotations").hidden = false;
@@ -132,6 +135,8 @@
       drag = null;
     });
   } catch {
-    label.textContent = "Não foi possível carregar a visualização.";
+    label.textContent = isEn
+      ? "Could not load the visualisation."
+      : "Não foi possível carregar a visualização.";
   }
 })();
