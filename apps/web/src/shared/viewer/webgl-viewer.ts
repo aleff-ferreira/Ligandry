@@ -29,6 +29,7 @@ import {
   type Viewport,
 } from './camera';
 import { createCssReader, parseColor, type CssReader, type RGB } from './color';
+import type { Spectrometer } from './gpu/spectrometer';
 import { readRendererInfo } from './gl/info';
 import { makeFrame, slabFeatherOf, slabNearOf } from './gl/frame';
 import { Renderer, type Frame } from './gl/renderer';
@@ -110,7 +111,9 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
   const context = canvas.getContext('webgl2', { ...attributes, stencil: true }) ?? canvas.getContext('webgl2', attributes);
   if (!context) throw new Error('viewer: WebGL 2 is not available');
   const gl: WebGL2RenderingContext = context;
-  let renderer: Renderer | null;
+  type Backend = Renderer | Spectrometer;
+  let renderer: Backend | null;
+  host.dataset.renderer = 'webgl2';
   try {
     renderer = new Renderer(gl);
   } catch (error) {
@@ -379,7 +382,8 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     const toBlob = (c: HTMLCanvasElement) => new Promise<Blob | null>((resolve) => c.toBlob((blob) => resolve(blob), 'image/png'));
     if (variant === 'theme') {
       drawNow();
-      return toBlob(canvas);
+      if ('surface' in renderer && renderer.surface.dataset.presentation === 'copy') await renderer.ready;
+      return toBlob('surface' in renderer ? renderer.surface : canvas);
     }
     const gpu = renderer;
     const longest = Math.max(viewport.width, viewport.height);
@@ -389,8 +393,10 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     const base = variant === 'transparent' ? palette : printPalette();
     const hide = hiddenParts();
     if (variant === 'publication') hide.push('selection');
-    const draw = (bg: RGB) => flipRows(gpu.renderToPixels(buildFrame(width, height, ratio, withBackground(base, bg), false), { hide }), width, height);
-    const pixels = variant === 'transparent' ? matteOverWhiteAndBlack(draw(WHITE), draw(BLACK)) : withFullAlpha(draw(WHITE));
+    const draw = async (bg: RGB) => flipRows(await gpu.renderToPixels(buildFrame(width, height, ratio, withBackground(base, bg), false), { hide }), width, height);
+    const pixels = variant !== 'transparent' ? withFullAlpha(await draw(WHITE)) :
+      'surface' in gpu ? flipRows(await gpu.renderToPixels(buildFrame(width, height, ratio, base, false), { hide, transparent: true }), width, height) :
+        matteOverWhiteAndBlack(...await Promise.all([draw(WHITE), draw(BLACK)]));
     const out = doc.createElement('canvas');
     out.width = width;
     out.height = height;
@@ -1142,8 +1148,17 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
   };
 
   // ---- lifecycle events -------------------------------------------------------------------------------------------
+  const replay = (renderer: Backend) => {
+    if (receptor) renderer.setPart('receptor', receptor.part);
+    if (pocket) renderer.setPart('pocket', pocket);
+    for (const p of poses) renderer.setPart(`pose:${p.id}`, p.part);
+    if (envelope) renderer.setPart('envelope', envelope);
+    if (selectionPart) renderer.setPart('selection', selectionPart);
+    for (const points of surfaceDots) renderer.appendDots(points);
+  };
   const onContextLost = (e: Event): void => {
     e.preventDefault();
+    if (renderer && 'surface' in renderer) return;
     lost = true;
     if (raf) win.cancelAnimationFrame(raf);
     raf = 0;
@@ -1153,6 +1168,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
   };
 
   const onContextRestored = (): void => {
+    if (renderer && 'surface' in renderer) return;
     try {
       renderer = new Renderer(gl);
     } catch {
@@ -1160,12 +1176,8 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
       return;
     }
     lost = false;
-    if (receptor) renderer.setPart('receptor', receptor.part);
-    if (pocket) renderer.setPart('pocket', pocket);
-    for (const p of poses) renderer.setPart(`pose:${p.id}`, p.part);
-    if (envelope) renderer.setPart('envelope', envelope);
-    if (selectionPart) renderer.setPart('selection', selectionPart);
-    for (const points of surfaceDots) renderer.appendDots(points);
+    host.dataset.renderer = 'webgl2';
+    replay(renderer);
     // The overlay goes at once; the canvas is redrawn as soon as it is on screen (a hidden viewer draws nothing).
     readyAnnounced = false;
     hooks.onRenderer?.(readRendererInfo(gl));
@@ -1348,6 +1360,25 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     },
   };
   hooks.onRenderer?.(readRendererInfo(gl));
+  if (win.navigator?.gpu && !forcedQuery.matches) {
+    const fallback = () => {
+      if (disposed || !renderer || !('surface' in renderer)) return;
+      renderer.dispose();
+      renderer = null;
+      onContextRestored();
+    };
+    void import('./gpu/spectrometer').then(m => m.openBench(canvas, fallback)).then(next => {
+      if (!next) return;
+      if (disposed || lost || !renderer) return next.dispose();
+      replay(next);
+      renderer.dispose();
+      renderer = next;
+      canvas.after(next.surface);
+      host.dataset.renderer = 'webgpu';
+      hooks.onRenderer?.({ renderer: 'WebGPU', vendor: '', software: false });
+      request();
+    }).catch(fallback);
+  }
   return api;
 }
 

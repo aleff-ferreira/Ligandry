@@ -85,6 +85,7 @@
     "@types/react": "18.3.31",
     "@types/react-dom": "18.3.7",
     "@vitejs/plugin-react": "6.1.2",
+    "@webgpu/types": "0.1.74",
     "eslint": "9.39.5",
     "eslint-import-resolver-node": "0.3.9",
     "eslint-plugin-boundaries": "7.2.0",
