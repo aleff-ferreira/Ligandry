@@ -288,6 +288,18 @@ def _gnina(engine: Engine, prefix: Path, data_dir: Path, exe: Path, doc: Dict[st
         shutil.rmtree(workdir, ignore_errors=True)
 
 
+def _supports_cubin(capability: str, arches: List[str]) -> bool:
+    """A standard CUDA cubin runs on later minor revisions of the same major.
+    Architecture-specific targets (e.g. sm_90a) have different guarantees.
+    See https://docs.nvidia.com/cuda/ada-compatibility-guide/index.html#application-compatibility-on-the-nvidia-ada-gpu-architecture
+    """
+    match = re.fullmatch(r"([0-9]+)\.([0-9])", capability)
+    if not match:
+        return False
+    major, minor = match.groups()
+    return any(f"sm_{major}{n}" in arches for n in range(int(minor) + 1))
+
+
 def _torch_kernels(engine: Engine, prefix: Path, doc: Dict[str, Any], timeout: float) -> Dict[str, Any]:
     """Does the engine's PyTorch carry kernels for this GPU? (`torch.cuda.get_arch_list()` against the cudart probe)."""
     cat = load()
@@ -310,8 +322,7 @@ def _torch_kernels(engine: Engine, prefix: Path, doc: Dict[str, Any], timeout: f
     doc["prediction"] = {"state": "not_run", "reason": cat.text("engines.selftest.prediction_not_run")}
     if not ccs:
         return _fail(doc, "E_SELFTEST_FAILED", raw=probe.error or None, engine=engine.name, step="finding a CUDA device")
-    wanted = {f"sm_{cc.replace('.', '')}" for cc in ccs}
-    included = bool(wanted & set(info.get("arch_list", [])))
+    included = any(_supports_cubin(cc, info.get("arch_list", [])) for cc in ccs)
     doc["ok"] = included
     doc["sentence"] = cat.text("engines.selftest.torch.ok" if included else "engines.selftest.torch.missing", cc=", ".join(ccs))
     if not included:
