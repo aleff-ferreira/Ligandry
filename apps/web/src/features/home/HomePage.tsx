@@ -293,7 +293,7 @@ function Bridge({ home }: { home: HomeDoc }) {
 const WORKFLOW_STEPS = [
   { step: '1', title: () => copy('ui.home.workflow.1.title'), body: () => copy('ui.home.workflow.1.body'), action: () => copy('ui.home.workflow.1.action'), to: '/targets' },
   { step: '2', title: () => copy('ui.home.workflow.2.title'), body: () => copy('ui.home.workflow.2.body'), action: () => copy('ui.home.workflow.2.action'), to: '/molecules' },
-  { step: '3', title: () => copy('ui.home.workflow.3.title'), body: () => copy('ui.home.workflow.3.body'), action: () => copy('ui.home.workflow.3.action'), to: '/engines' },
+  { step: '3', title: () => import.meta.env.VITE_LIGANDRY_HOSTED === '1' ? copy('ui.hosted.docking') : copy('ui.home.workflow.3.title'), body: () => import.meta.env.VITE_LIGANDRY_HOSTED === '1' ? copy('ui.hosted.docking_note') : copy('ui.home.workflow.3.body'), action: () => copy('ui.home.workflow.3.action'), to: '/engines' },
   { step: '4', title: () => copy('ui.home.workflow.4.title'), body: () => copy('ui.home.workflow.4.body'), action: () => copy('ui.home.workflow.4.action'), to: '/screens/new' },
 ] as const;
 

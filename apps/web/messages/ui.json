@@ -33,6 +33,9 @@
     "other": "{count} notices"
   },
   "ui.topbar.why": "Why",
+  "ui.hosted.offline": "AmazôniaWorks test workstation · Upload local files. External lookups are disabled.",
+  "ui.hosted.docking": "AutoDock-GPU",
+  "ui.hosted.docking_note": "Review your plan and submit one screen at a time to the shared GPU queue.",
   "ui.hosted.workflow": "Your files and calculations stay in your account on the AmazôniaWorks workstation.",
   "ui.hosted.link": "This link requires your AmazôniaWorks Ligandry account.",
   "ui.topbar.account": "AmazôniaWorks account and sign out",
