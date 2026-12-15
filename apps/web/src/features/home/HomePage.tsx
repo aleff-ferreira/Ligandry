@@ -304,7 +304,7 @@ function WorkflowStrip() {
         <h2 id="home-workflow-title" className="legend">
           {copy('ui.home.workflow_title')}
         </h2>
-        <p className="text-xs text-ink-3">{copy('ui.home.workflow_subtitle')}</p>
+        <p className="text-xs text-ink-3">{import.meta.env.VITE_LIGANDRY_HOSTED === '1' ? copy('ui.hosted.workflow') : copy('ui.home.workflow_subtitle')}</p>
       </div>
       <ol className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {WORKFLOW_STEPS.map((s) => (
@@ -378,6 +378,12 @@ export function HomePage() {
   const bridge = layout === 'workbench' && homeKind === 'bridge';
   return (
     <div className="content-gutter mx-auto w-full max-w-[var(--layout-content-max)] space-y-6 py-6">
+      {import.meta.env.VITE_LIGANDRY_HOSTED === '1' && (
+        <section className="panel-well flex flex-wrap items-baseline gap-x-4 gap-y-1 px-4 py-3 text-sm">
+          <strong>{copy('ui.home.hosted')}</strong>
+          <span className="text-ink-2">{copy('ui.home.hosted_note')}</span>
+        </section>
+      )}
       <AttentionStrip items={data.attention} more={data.attention_more} />
       {bridge ? (
         <Bridge home={data} />

@@ -55,14 +55,14 @@ export function makeFrame(r: FrameRequest): Frame {
     fogFar: cam.distance + 2.4 * r.focusRadius,
     slabNear: slabNearOf(cam.distance, r.focusRadius),
     slabFeather: slabFeatherOf(r.focusRadius),
-    // A dot is about three quarters of an angstrom across, so neighbouring dots (about an angstrom apart) nearly touch.
-    dotPx: Math.min(6 * ratio, Math.max(1.6 * ratio, 0.75 * pixelsPerAngstrom(r.viewport, cam.distance) * ratio)),
+    // Project solvent-contact samples in molecular units, including on high-DPI displays.
+    dotPx: Math.min(7 * ratio, Math.max(1.6 * ratio, 0.39 * pixelsPerAngstrom(r.viewport, cam.distance) * ratio)),
     box: box
       ? {
           edges: boxEdges(box),
           center: box.center,
           half: [box.size[0] / 2, box.size[1] / 2, box.size[2] / 2],
-          faceAlpha: pal.dark ? (r.dragging ? 0.09 : 0.05) : r.dragging ? 0.12 : 0.07,
+          faceAlpha: pal.dark ? (r.dragging ? 0.075 : 0.024) : r.dragging ? 0.095 : 0.038,
           edgePx: r.dragging ? 2.1 : 1.4,
           edgeAlpha: 0.95,
         }

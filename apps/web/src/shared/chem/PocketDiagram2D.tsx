@@ -1,7 +1,7 @@
 // PocketDiagram2D: 2D radial active-site pharmacophore diagram with non-hue line/glyph encoding (L12)
 // and standalone vector SVG export resolved through themeColors (zero raw hex literals, HT02).
 // @copy-sections: results.molecule   (the Flexibility page loads this module with the rest of shared/chem and not the whole results domain)
-import { useMemo, useRef } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { formatCount, formatDecimal } from '../lib';
 import { copy } from '../messages';
 import { Button, Tag, downloadPngElement, downloadSvgElement, resolveSvgTokens } from '../ui';
@@ -381,6 +381,7 @@ export function PocketDiagram2D({
   onSelectResidue,
 }: PocketDiagram2DProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const [preview, setPreview] = useState<string | null>(null);
   const { nodes, total } = useMemo(
     () => buildPocket(contacts, conservedResidues),
     [contacts, conservedResidues],
@@ -459,7 +460,7 @@ export function PocketDiagram2D({
 
           {/* Interaction spokes & hydrophobic arcs */}
           {nodes.map((node) => {
-            const isSelected = selectedResidue === node.residue;
+            const isSelected = (preview ?? selectedResidue) === node.residue;
             const dimmed = selectedResidue !== null && !isSelected;
             const style = interactionStroke(node.interaction);
             const sx = roundCoord(CENTER_X + Math.cos(node.angle) * LIGAND_RX);
@@ -536,13 +537,21 @@ export function PocketDiagram2D({
 
           {/* Radial active-site residue nodes */}
           {nodes.map((node) => {
-            const isSelected = selectedResidue === node.residue;
+            const isSelected = (preview ?? selectedResidue) === node.residue;
             const dimmed = selectedResidue !== null && !isSelected;
             return (
               <g
                 key={`node-${node.residue}`}
                 opacity={dimmed ? 0.35 : 1}
                 data-diagram-residue={node.residue}
+                data-active={isSelected}
+                style={{ cursor: onSelectResidue ? 'pointer' : undefined }}
+                onPointerEnter={() => setPreview(node.residue)}
+                onPointerLeave={() => setPreview(null)}
+                onClick={() => {
+                  setPreview(null);
+                  onSelectResidue?.(node.residue === selectedResidue ? null : node.residue);
+                }}
               >
                 {node.conserved ? (
                   <ellipse
@@ -654,8 +663,14 @@ export function PocketDiagram2D({
               <Button
                 key={node.residue}
                 size="sm"
+                pressed={active}
+                onFocus={() => setPreview(node.residue)}
+                onBlur={() => setPreview(null)}
                 variant={active ? 'primary' : 'ghost'}
-                onClick={() => onSelectResidue(active ? null : node.residue)}
+                onClick={() => {
+                  setPreview(null);
+                  onSelectResidue(active ? null : node.residue);
+                }}
               >
                 {node.shortLabel}
               </Button>

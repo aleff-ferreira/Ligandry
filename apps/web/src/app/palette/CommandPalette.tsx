@@ -85,7 +85,7 @@ export function CommandPalette({ open, onOpenChange, scope }: { open: boolean; o
         id: 'copy-link',
         group: 'show',
         label: copy('ui.palette.show.copy_link'),
-        hint: copy('ui.palette.show.copy_link_hint'),
+        hint: import.meta.env.VITE_LIGANDRY_HOSTED === '1' ? copy('ui.hosted.link') : copy('ui.palette.show.copy_link_hint'),
         // copyToClipboard never throws and never rejects; when the browser will not copy, the message carries the link so that it can be copied by hand (N103).
         run: () => {
           const link = window.location.href;

@@ -210,6 +210,10 @@ test.describe('the 3D viewer', () => {
     await page.getByRole('button', { name: 'Surface' }).click();
     await expect(page.getByRole('button', { name: 'Surface' })).toHaveAttribute('aria-pressed', 'true');
     await expect.poll(async () => (await inkOf(page)).edges, { timeout: 60_000 }).toBeGreaterThan(before.edges * 1.05);
+    await page.getByText('van der Waals', { exact: true }).click();
+    await expect(page.getByText('Heavy atoms at their van der Waals radii.', { exact: false })).toBeVisible();
+    await page.getByText('Contact dots', { exact: true }).click();
+    await expect(page.getByText('Heavy atoms at their van der Waals radii.', { exact: false })).toHaveCount(0);
   });
 
   test('under reduced motion a camera move is a cut: one frame, not a glide @motion', async ({ page }) => {
