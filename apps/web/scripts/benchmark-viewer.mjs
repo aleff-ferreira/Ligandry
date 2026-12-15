@@ -4,10 +4,12 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const backend = process.env.LIGANDRY_ANGLE;
+const webgpu = process.env.LIGANDRY_RENDERER === 'webgpu';
 const browser = await chromium.launch({
   executablePath: process.env.LIGANDRY_CHROMIUM,
   args: [
     '--enable-gpu', '--ignore-gpu-blocklist',
+    ...(webgpu ? ['--enable-unsafe-webgpu'] : []),
     ...(backend ? ['--use-gl=angle', '--use-angle=' + backend] : []),
     ...(backend === 'vulkan' ? ['--enable-features=Vulkan', '--disable-vulkan-surface', '--disable-features=VulkanFromANGLE'] : []),
     ...(backend === 'swiftshader' ? ['--enable-unsafe-swiftshader'] : []),
@@ -18,8 +20,9 @@ try {
   page.on('console', (msg) => { if (/GL_|WebGL/.test(msg.text())) console.error(msg.text().slice(0, 240)); });
   const origin = process.env.LIGANDRY_DEV_ORIGIN ?? 'http://127.0.0.1:5173/';
   await page.goto(origin);
+  await page.waitForTimeout(500);
   const pdb = readFileSync(resolve('../../ligandry/samples/tr.pdb'), 'utf8');
-  const report = await page.evaluate(async ({ pdb, samples, preference, paced }) => {
+  const report = await page.evaluate(async ({ pdb, samples, preference, paced, webgpu }) => {
     const module = (name) => import('/src/shared/viewer/' + name + '.ts');
     const { Renderer } = await module('gl/renderer');
     const { readRendererInfo } = await module('gl/info');
@@ -34,11 +37,18 @@ try {
       canvas.style.cssText = 'position:fixed;inset:0;z-index:2147483647';
       globalThis.document.body.appendChild(canvas);
     }
-    const gl = canvas.getContext('webgl2', { alpha: false, antialias: true, stencil: true, powerPreference: preference });
-    if (!gl) throw new Error('WebGL 2 unavailable');
-    const info = readRendererInfo(gl);
+    const gl = webgpu ? null : canvas.getContext('webgl2', { alpha: false, antialias: true, stencil: true, powerPreference: preference });
+    let lost = false;
+    const geometry = webgpu
+      ? await (await module('gpu/spectrometer')).openBench(canvas, () => { lost = true; }, false, preference)
+      : gl && new Renderer(gl);
+    if (!geometry) throw new Error('Requested renderer unavailable');
+    const info = gl ? readRendererInfo(gl) : {
+      vendor: geometry.device.adapterInfo.vendor, architecture: geometry.device.adapterInfo.architecture,
+      presentation: geometry.surface.dataset.presentation, software: geometry.device.adapterInfo.isFallbackAdapter,
+    };
+    if (paced && webgpu) canvas.after(geometry.surface);
     const rows = [];
-    const geometry = new Renderer(gl);
     const palette = buildPalette(() => null, false);
     const layerAlpha = new Float32Array(LAYER_COUNT).fill(1);
     const pixel = new Uint8Array(4);
@@ -71,12 +81,14 @@ try {
           const start = performance.now();
           const camera = { target: center, yaw: 0.4 + i * 0.025, pitch: 0.3, distance };
           geometry.draw(makeFrame({ camera, viewport, bounds, palette, layerAlpha, focusRadius: 23, width, height, ratio: 1, box, dragging: true }));
-          if (!paced) gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+          if (webgpu) await geometry.ready;
+          else if (!paced) gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+          if (lost) throw new Error('Device lost during measurement');
           if (i >= 0) times.push(performance.now() - start);
           if (!paced && i % 16 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
         }
-        const glError = gl.getError();
-        if (glError !== gl.NO_ERROR || gl.isContextLost()) throw new Error([label, width, height, glError, gl.isContextLost()].join(' '));
+        const glError = gl?.getError();
+        if (gl && (glError !== gl.NO_ERROR || gl.isContextLost())) throw new Error([label, width, height, glError, gl.isContextLost()].join(' '));
         const ordered = [...times].sort((a, b) => a - b);
         const percentile = (p) => +ordered[Math.ceil(p * samples) - 1].toFixed(2);
         const cadence = paced ? {
@@ -90,8 +102,10 @@ try {
       }
     }
     geometry.dispose();
-    return { info, browser: navigator.userAgent, samples, preference, mode: paced ? 'animation-frame (CPU submit)' : 'synchronized readback', rows };
-  }, { pdb, paced: process.env.LIGANDRY_PACED === '1', samples: Number(process.env.LIGANDRY_FRAMES || 120), preference: process.env.LIGANDRY_POWER || 'high-performance' });
+    return { info, browser: navigator.userAgent, samples, preference, renderer: webgpu ? 'webgpu' : 'webgl2',
+      mode: webgpu ? (paced ? 'animation-frame with GPU completion' : 'GPU completion') :
+        (paced ? 'animation-frame (CPU submit)' : 'synchronized readback'), rows };
+  }, { pdb, webgpu, paced: process.env.LIGANDRY_PACED === '1', samples: Number(process.env.LIGANDRY_FRAMES || 120), preference: process.env.LIGANDRY_POWER || 'high-performance' });
   console.log(JSON.stringify(report, null, 2));
 } finally {
   await browser.close();
