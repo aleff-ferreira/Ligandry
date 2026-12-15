@@ -40,9 +40,6 @@
     .panel:has(.contour-field) {
       background-image: radial-gradient(ellipse at 74% 0%, var(--bg-3), transparent 58%), var(--brushed);
     }
-    .contour-field {
-      filter: drop-shadow(0 1px 0 var(--occlusion));
-    }
     .panel-well, [data-pocket-diagram-2d] > div:has(> svg), [data-landscape-lane],
     :is(input, textarea, select).bg-inset, [role="progressbar"] {
       box-shadow: inset 0 2px 4px -2px var(--occlusion), inset 0 9px 19px -14px var(--penumbra), 0 1px var(--sheen);
