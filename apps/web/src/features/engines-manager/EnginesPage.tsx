@@ -19,6 +19,7 @@ import { useComponentActions } from './useComponentActions';
 const COMPUTE_LOCATIONS = ['ssh', 'slurm', 'container'] as const;
 
 export function EnginesPage() {
+  const hosted = import.meta.env.VITE_LIGANDRY_HOSTED === '1';
   useBreadcrumb([{ label: copy('ui.engines_page.title') }]);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -135,7 +136,7 @@ export function EnginesPage() {
             freeBytes={storage.data.free_bytes}
             totalBytes={storage.data.total_bytes}
             otherCaches={storage.data.other_caches}
-            onAction={(_category, action) => setCleanIds([action.id])}
+            onAction={hosted ? undefined : (_category, action) => setCleanIds([action.id])}
           />
         ) : storage.isPending ? (
           <Skeleton lines={3} label={copy('ui.state.loading')} />
@@ -144,52 +145,54 @@ export function EnginesPage() {
         )}
       </section>
 
-      <section aria-labelledby="engines-updates" className="space-y-3 panel p-4" data-updates-card="">
-        <h2 id="engines-updates" className="text-md font-[600] text-ink">
-          {copy('engines.manage.updates.title')}
-        </h2>
-        <p className="text-sm text-ink-2">{copy('engines.manage.updates.body')}</p>
-        <div className="flex flex-wrap items-center gap-3">
-          <Button onClick={() => check.mutate()} loading={check.isPending}>
-            {copy('engines.manage.updates.check')}
-          </Button>
-          <Button onClick={() => save.mutate()} loading={save.isPending}>
-            {copy('engines.manage.updates.save')}
-          </Button>
-          <Button onClick={() => restoreInput.current?.click()} loading={restoreMutation.isPending}>
-            {copy('engines.manage.updates.restore')}
-          </Button>
-          <input
-            ref={restoreInput}
-            type="file"
-            className="sr-only"
-            tabIndex={-1}
-            aria-label={copy('engines.manage.updates.restore_file')}
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (file) restoreMutation.mutate(file);
-              e.target.value = '';
-            }}
-          />
-          <Button disabledReason={offline.enabled ? undefined : copy('ui.state.gated')}>{copy('engines.manage.updates.prepare')}</Button>
-        </div>
-        {check.isSuccess ? (
-          <p className="text-sm text-ink-2" role="status">
-            {copy('engines.manage.updates.checked', { count: list.filter((c) => updateVersion(c)).length })}
-          </p>
-        ) : null}
-        {save.error ? <ErrorPanel error={asAppError(save.error)} alert /> : null}
-        {restoreMutation.error ? <ErrorPanel error={asAppError(restoreMutation.error)} alert /> : null}
-        <ul className="space-y-1 text-sm text-ink-2" aria-label={copy('engines.manage.updates.pinned')}>
-          {list
-            .filter((c) => versionOf(c, engineOf(c)))
-            .map((c) => (
-              <li key={c.id}>
-                <span className="font-[500] text-ink">{titleOf(c)}</span> <span className="mono text-xs">{versionOf(c, engineOf(c))}</span>
-              </li>
-            ))}
-        </ul>
-      </section>
+      {!hosted ? (
+        <section aria-labelledby="engines-updates" className="space-y-3 panel p-4" data-updates-card="">
+          <h2 id="engines-updates" className="text-md font-[600] text-ink">
+            {copy('engines.manage.updates.title')}
+          </h2>
+          <p className="text-sm text-ink-2">{copy('engines.manage.updates.body')}</p>
+          <div className="flex flex-wrap items-center gap-3">
+            <Button onClick={() => check.mutate()} loading={check.isPending}>
+              {copy('engines.manage.updates.check')}
+            </Button>
+            <Button onClick={() => save.mutate()} loading={save.isPending}>
+              {copy('engines.manage.updates.save')}
+            </Button>
+            <Button onClick={() => restoreInput.current?.click()} loading={restoreMutation.isPending}>
+              {copy('engines.manage.updates.restore')}
+            </Button>
+            <input
+              ref={restoreInput}
+              type="file"
+              className="sr-only"
+              tabIndex={-1}
+              aria-label={copy('engines.manage.updates.restore_file')}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) restoreMutation.mutate(file);
+                e.target.value = '';
+              }}
+            />
+            <Button disabledReason={offline.enabled ? undefined : copy('ui.state.gated')}>{copy('engines.manage.updates.prepare')}</Button>
+          </div>
+          {check.isSuccess ? (
+            <p className="text-sm text-ink-2" role="status">
+              {copy('engines.manage.updates.checked', { count: list.filter((c) => updateVersion(c)).length })}
+            </p>
+          ) : null}
+          {save.error ? <ErrorPanel error={asAppError(save.error)} alert /> : null}
+          {restoreMutation.error ? <ErrorPanel error={asAppError(restoreMutation.error)} alert /> : null}
+          <ul className="space-y-1 text-sm text-ink-2" aria-label={copy('engines.manage.updates.pinned')}>
+            {list
+              .filter((c) => versionOf(c, engineOf(c)))
+              .map((c) => (
+                <li key={c.id}>
+                  <span className="font-[500] text-ink">{titleOf(c)}</span> <span className="mono text-xs">{versionOf(c, engineOf(c))}</span>
+                </li>
+              ))}
+          </ul>
+        </section>
+      ) : null}
 
       {actions.dialogs}
       {cleanIds ? <StorageCleanDialog open onOpenChange={(open) => !open && setCleanIds(null)} actionIds={cleanIds} onDone={() => void storage.refetch()} /> : null}

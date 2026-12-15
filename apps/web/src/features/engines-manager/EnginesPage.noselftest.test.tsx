@@ -68,7 +68,7 @@ describe('Engines and tools: the cards of an engine with and without a self-test
       </QueryClientProvider>,
     );
     await router.load();
-    await screen.findByRole('button', { name: 'Run self-test' });                  // GNINA's: the status has been read when it appears
+    await screen.findByText('This engine has no self-test.');                  // GNINA's: the status has been read when it appears
   }
   const card = (id: string) => document.querySelector<HTMLElement>(`[data-component-card="${id}"]`) as HTMLElement;
 
@@ -81,6 +81,19 @@ describe('Engines and tools: the cards of an engine with and without a self-test
     expect(vina.queryByRole('button', { name: 'Run self-test' })).toBeNull();
     expect(card('vina-gpu').getAttribute('data-state')).toBe('check_stale');
     expect(card('vina-gpu').querySelector('[data-status]')?.getAttribute('data-status')).not.toBe('heads_up');
+  });
+
+  it('shows engine facts without local maintenance actions on the hosted bench', async () => {
+    vi.stubEnv('VITE_LIGANDRY_HOSTED', '1');
+    try {
+      await open();
+      expect(card('gnina').getAttribute('data-state')).toBe('check_stale');
+      expect(document.querySelector('[data-card-action]')).toBeNull();
+      expect(document.querySelector('[data-updates-card]')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Run self-test' })).toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('leaves the card of an engine that has a self-test as it was', async () => {

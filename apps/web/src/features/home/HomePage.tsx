@@ -3,7 +3,7 @@
 // no dashboard tile (AC-HOME-04); the Workbench Bridge is a Settings choice and shows the fixed panels of 2.5.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { api, asAppError, homeQuery, keys, unwrap, type HomeDoc } from '../../shared/api';
+import { api, asAppError, homeQuery, keys, statusQuery, unwrap, type HomeDoc } from '../../shared/api';
 import { formatBytes, formatCount, formatPercent, formatRelative, formatAbsolute } from '../../shared/lib';
 import { copy, copyCode } from '../../shared/messages';
 import { useBreadcrumb, useFixRunner, useUiStore } from '../../shared/shell';
@@ -182,6 +182,7 @@ function Drafts({ home }: { home: HomeDoc }) {
 }
 
 function Engines({ home }: { home: HomeDoc }) {
+  const { data } = useQuery(statusQuery(false));
   return (
     <div>
       <h2 className="mb-2 legend">{copy('ui.home.engines')}</h2>
@@ -192,7 +193,11 @@ function Engines({ home }: { home: HomeDoc }) {
           {home.engines.map((e) => (
             <li key={e.id} className="flex min-h-9 items-center gap-3">
               <EngineChip engine={e.id} full />
-              <StatusPill kind={ENGINE_STATE[e.state] ?? 'info'} word={copyCode('engines', 'state', e.state, undefined, e.state)} />
+              {e.state === 'check_again' && data?.engines?.find((item) => item.id === e.id)?.has_selftest === false ? (
+                <StatusPill kind="info" word={copy('engines.state.no_selftest')} />
+              ) : (
+                <StatusPill kind={ENGINE_STATE[e.state] ?? 'info'} word={copyCode('engines', 'state', e.state, undefined, e.state)} />
+              )}
             </li>
           ))}
         </ul>

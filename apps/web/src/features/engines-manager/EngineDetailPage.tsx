@@ -171,14 +171,16 @@ export function EngineDetailPage() {
           <h2 id="detail-limits" className="text-base font-[600] text-ink">
             {copy('ui.engines_page.limits_title')}
           </h2>
-          <Button
-            size="sm"
-            onClick={() => probe.start(async () => unwrap(await api.POST('/api/engines/{id}/probe-limits', { params: { path: { id } }, body: {} })))}
-            loading={probing}
-            disabledReason={doc.installed ? undefined : copy('engines.limits.not_installed', { engine: doc.name })}
-          >
-            {copy('engines.manage.detail.check_limits')}
-          </Button>
+          {import.meta.env.VITE_LIGANDRY_HOSTED === '1' ? null : (
+            <Button
+              size="sm"
+              onClick={() => probe.start(async () => unwrap(await api.POST('/api/engines/{id}/probe-limits', { params: { path: { id } }, body: {} })))}
+              loading={probing}
+              disabledReason={doc.installed ? undefined : copy('engines.limits.not_installed', { engine: doc.name })}
+            >
+              {copy('engines.manage.detail.check_limits')}
+            </Button>
+          )}
         </div>
         <p className="text-sm text-ink-2" data-limits-date="">
           {limits?.checked_at ? (
