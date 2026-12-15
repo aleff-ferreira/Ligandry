@@ -5,6 +5,7 @@ After=network.target
 WorkingDirectory=@PILOT_DIR@
 EnvironmentFile=%h/.config/amazoniaworks-ligandry/pilot.env
 EnvironmentFile=-%h/.config/amazoniaworks-ligandry/workbench.env
+Environment=PYTHONPATH=@REPO_DIR@
 Environment=LIGANDRY_WEB_DIR=@PILOT_DIR@/workbench
 Environment=OPENBLAS_NUM_THREADS=1
 Environment=PYTHONDONTWRITEBYTECODE=1
