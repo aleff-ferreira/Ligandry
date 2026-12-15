@@ -52,7 +52,9 @@ class Command(BaseCommand):
                     time.sleep(1)
                     continue
                 try:
-                    screen.result = run_screen(screen)
+                    with (settings.STATE / "gpu.lock").open("a") as gpu:
+                        fcntl.flock(gpu, fcntl.LOCK_EX)
+                        screen.result = run_screen(screen)
                     screen.status = Screen.Status.DONE
                 except MoleculeError as exc:
                     screen.error = str(exc)

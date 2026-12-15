@@ -1118,7 +1118,13 @@ def _launch(run_id: str, config: Dict[str, Any], audits: Optional[Dict[str, Any]
 
         def work() -> None:
             try:
-                camp.run()
+                if os.environ.get("LIGANDRY_HOSTED") == "1":
+                    import fcntl
+                    with open(os.environ["LIGANDRY_GPU_LOCK"], "rb") as gpu:
+                        fcntl.flock(gpu, fcntl.LOCK_EX)
+                        camp.run()
+                else:
+                    camp.run()
             except Exception:                                            # noqa: BLE001  status already persisted
                 pass
             finally:
@@ -1323,6 +1329,26 @@ def _public_notice(notice: Dict[str, Any]) -> Dict[str, Any]:
 
 
 # ---- routes: start, list, snapshot, patch, delete ------------------------------------------------
+def _hosted_limits(config: Dict[str, Any], count: int) -> None:
+    """Check the resolved, audited plan under LAUNCH_LOCK. Never rewrite scientific parameters."""
+    if active():
+        raise LigandryError(409, "STATION_BUSY", "Wait for your current screen to finish.")
+    engines = config.get("engines") or []
+    if len(engines) != 1 or engines[0].get("engine_id") != "autodock-gpu":
+        raise LigandryError(422, "STATION_ENGINE", "Select AutoDock-GPU only for this workstation.")
+    params = engines[0].get("params") or {}
+    caps = {"nrun": 50, "nev": 25000000, "ngen": 50000, "heurmax": 25000000,
+            "psize": 256, "lsit": 500, "device": 1}
+    if count > 32 or max((config.get("box") or {}).get("size") or [0]) > 45:
+        raise LigandryError(422, "STATION_SIZE", "Use up to 32 molecules and a box of at most 45 Å per side.")
+    if (engines[0].get("workers") or 1) > 2 or len(engines[0].get("seeds") or []) > 1:
+        raise LigandryError(422, "STATION_WORKERS", "Choose a single replicate and at most two workers.")
+    if params.get("all_devices") or not params.get("heuristics", True) or any(
+        params.get(key) is not None and not 0 < float(params[key]) <= cap for key, cap in caps.items()
+    ):
+        raise LigandryError(422, "STATION_LIMIT", "Use the AutoDock-GPU defaults with at most 50 LGA runs.")
+
+
 @router.post("/runs", status_code=201, response_model=RunCreated)
 def start_run(body: RunIn) -> RunCreated:
     """Start a screen from a plan (`{plan_id}`), or from the legacy body; both pass the audit and Decision gate.
@@ -1336,6 +1362,8 @@ def start_run(body: RunIn) -> RunCreated:
     config["name"] = name
     ligands = _launch_ligands(config)
     with LAUNCH_LOCK:
+        if os.environ.get("LIGANDRY_HOSTED") == "1":
+            _hosted_limits(config, len(ligands))
         _refuse_a_plan_that_is_running(config.get("plan_id"))
         run_id = store().create_run(name, config, plan_id=config.get("plan_id"),
                                     plan_hash=(plan or {}).get("plan_hash") or config.get("plan_hash"), tags=body.tags,

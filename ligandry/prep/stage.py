@@ -13,6 +13,7 @@ defaults (UX_SPEC 5.8), so what the audit says and what the engine moves are the
 
 from __future__ import annotations
 
+import os
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -230,7 +231,8 @@ def prepare_inputs(engines: Sequence[Tuple[Engine, Dict[str, Any]]], receptor: P
                 types = {t for l in result.ligands if "pdbqt" in l.files for t in pdbqt_atom_types(l.files["pdbqt"])}
                 t_maps = time.monotonic()
                 try:
-                    maps = ensure_grid(receptor_pdbqt, GridSpec.from_box(box, spacing), Path(prefix) / "cache" / "grids",
+                    cache = Path(os.environ["LIGANDRY_DATA"]) if os.environ.get("LIGANDRY_HOSTED") == "1" else Path(prefix)
+                    maps = ensure_grid(receptor_pdbqt, GridSpec.from_box(box, spacing), cache / "cache" / "grids",
                                        find_tool(prefix, "autogrid4"), extra_types=types, log=log)
                 finally:
                     result.maps_seconds += time.monotonic() - t_maps                 # building them, or finding them in the cache; also until it gave up
