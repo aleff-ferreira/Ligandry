@@ -1,3 +1,8 @@
+import fcntl
+import socket
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import httpx
@@ -64,3 +69,35 @@ class BridgeTests(SimpleTestCase):
         await check("/api/libraries", b"", 403, "multipart/form-data; boundary=sample")
         await check("/api/receptors", b"{}", 403)
 
+
+class BatchLockTests(SimpleTestCase):
+    def test_waiter_cancels_without_taking_a_busy_slot(self):
+        from compute import reserve
+
+        with TemporaryDirectory() as temp, ThreadPoolExecutor() as queue:
+            path = Path(temp) / "gpu.lock"
+            with path.open("a") as example, path.open("rb") as batch:
+                fcntl.flock(example, fcntl.LOCK_EX)
+                a, b = socket.socketpair(type=socket.SOCK_SEQPACKET)
+                with a, b:
+                    b.send(b"queued command")
+                    pending = queue.submit(reserve, batch, a)
+                    with self.assertRaises(TimeoutError):
+                        pending.result(timeout=.15)
+                    b.close()
+                    self.assertFalse(pending.result(timeout=2))
+                    self.assertEqual(a.recv(64), b"queued command")
+
+    def test_another_account_can_enter_between_batches(self):
+        from compute import reserve
+
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "gpu.lock"
+            path.touch()
+            a, b = socket.socketpair(type=socket.SOCK_SEQPACKET)
+            with a, b, path.open("rb") as other:
+                with path.open("rb") as batch:
+                    self.assertTrue(reserve(batch, a))
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)

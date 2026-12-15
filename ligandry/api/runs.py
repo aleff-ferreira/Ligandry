@@ -1118,13 +1118,7 @@ def _launch(run_id: str, config: Dict[str, Any], audits: Optional[Dict[str, Any]
 
         def work() -> None:
             try:
-                if os.environ.get("LIGANDRY_HOSTED") == "1":
-                    import fcntl
-                    with open(os.environ["LIGANDRY_GPU_LOCK"], "rb") as gpu:
-                        fcntl.flock(gpu, fcntl.LOCK_EX)
-                        camp.run()
-                else:
-                    camp.run()
+                camp.run()
             except Exception:                                            # noqa: BLE001  status already persisted
                 pass
             finally:

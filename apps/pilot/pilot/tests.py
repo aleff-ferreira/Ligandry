@@ -236,4 +236,3 @@ class LocalizationTests(TestCase):
         html_xx = resp_xx.content.decode()
         self.assertIn('<html lang="en-GB">', html_xx)
         self.assertIn("Molecular screening", html_xx)
-
