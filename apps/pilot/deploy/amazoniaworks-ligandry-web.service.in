@@ -4,7 +4,12 @@ After=network.target
 [Service]
 WorkingDirectory=@PILOT_DIR@
 EnvironmentFile=%h/.config/amazoniaworks-ligandry/pilot.env
-ExecStart=%h/.local/share/amazoniaworks-ligandry/venv/bin/gunicorn --bind 127.0.0.1:19460 --workers 2 --timeout 30 --limit-request-line 4094 pilot.wsgi:application
+EnvironmentFile=-%h/.config/amazoniaworks-ligandry/workbench.env
+Environment=PYTHONPATH=@REPO_DIR@
+Environment=LIGANDRY_WEB_DIR=@PILOT_DIR@/workbench
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=%h/.local/share/amazoniaworks-ligandry/bench-venv/bin/python -m uvicorn pilot.gateway:application --host 127.0.0.1 --port 19460 --workers 1 --no-access-log --no-proxy-headers --ws none --limit-concurrency 120 --timeout-graceful-shutdown 12
 Restart=on-failure
 RestartSec=3
 UMask=0077
@@ -12,9 +17,12 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectHome=tmpfs
 ProtectSystem=strict
-BindReadOnlyPaths=@REPO_DIR@ %h/.local/share/amazoniaworks-ligandry/venv
+BindReadOnlyPaths=@REPO_DIR@ %h/.local/share/amazoniaworks-ligandry/bench-venv %h/.local/share/amazoniaworks-ligandry/runtime -%h/.local/share/amazoniaworks-ligandry/runtime-spectrum
 BindPaths=%h/.local/state/amazoniaworks-ligandry
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-MemoryMax=512M
+MemoryHigh=44G
+MemoryMax=56G
+TasksMax=1024
+CPUQuota=600%
 [Install]
 WantedBy=default.target

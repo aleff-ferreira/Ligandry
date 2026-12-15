@@ -18,6 +18,7 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -249,7 +250,13 @@ class LocalBackend(Backend):
         if PROCESSES.closed:
             raise BackendError("Ligandry is shutting down: nothing new is started.")
         # `errors="replace"`: a byte that is not UTF-8 (a file name with an accent, a library's banner) must not end the reading
-        proc = subprocess.Popen(cmd, cwd=cwd, env={**os.environ, **(env or {})}, text=True, encoding="utf-8", errors="replace", bufsize=1,
+        launch = cmd
+        inherited = ()
+        if os.environ.get("LIGANDRY_HOSTED") == "1":
+            launch = [sys.executable, "-IB", os.environ["LIGANDRY_GPU_CLIENT"], *cmd]
+            inherited = (int(os.environ["LIGANDRY_GPU_FD"]),)
+        proc = subprocess.Popen(launch, cwd=cwd, env={**os.environ, **(env or {})}, text=True, encoding="utf-8", errors="replace", bufsize=1,
+                                pass_fds=inherited,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 start_new_session=True)           # own process group => clean cancel
         try:

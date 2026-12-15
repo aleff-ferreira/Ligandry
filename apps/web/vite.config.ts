@@ -57,6 +57,26 @@ function cspPlugin(): Plugin {
   };
 }
 
+// Keep the source legible and line-addressable in development. Shader comments
+// and indentation otherwise ship in the JS bundle as literal strings.
+function compactShaders(): Plugin {
+  return {
+    name: 'compact-viewer-shaders', apply: 'build', enforce: 'pre',
+    load(id) {
+      const path = id.split('?')[0]!;
+      const wgsl = path.endsWith('.wgsl') && id.endsWith('?raw');
+      if (!wgsl && !path.endsWith('/viewer/gl/shaders.ts')) return;
+      const text = readFileSync(path, 'utf8').replace(/[ \t]*\/\/[^\n]*/g, '').replace(/^\s+/gm, '');
+      if (wgsl) {
+        const code = text.replace(/\s+/g, ' ').replace(/ *([{}(),:;]) */g, '$1');
+        return 'export default ' + JSON.stringify(code);
+      }
+      // Preserve the #version directive and template substitution boundaries.
+      return text.replace(/ *([,;()]) */g, '$1');
+    },
+  };
+}
+
 export default defineConfig(({ mode, command }) => {
   const apiTarget = process.env.API_TARGET ?? 'http://127.0.0.1:8000';
   const gallery = mode !== 'production';
@@ -68,7 +88,7 @@ export default defineConfig(({ mode, command }) => {
     '/docs': { target: apiTarget, changeOrigin: false },
   };
   return {
-    plugins: [messageDomains(here), routerPlugin(), react(), tailwindcss(), galleryPlugin(mode), cspPlugin()],
+    plugins: [compactShaders(), messageDomains(here), routerPlugin(), react(), tailwindcss(), galleryPlugin(mode), cspPlugin()],
     define: {
       __GALLERY__: JSON.stringify(gallery),
       __APP_VERSION__: JSON.stringify(pkg.version),

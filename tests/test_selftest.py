@@ -237,3 +237,16 @@ def test_real_selftests_dock_the_test_molecule_and_probe_the_limits(real_prefix,
     data = tmp_path / "data" / "engines"
     assert {p.name for p in (data / "autodock-gpu").iterdir()} >= {"selftest.json", "limits.json", "health.json"}
     assert not (REAL / "engines").exists() or (REAL / "engines").stat().st_mtime < t0        # the real prefix was only read
+
+
+@pytest.mark.parametrize(("cc", "arches", "expected"), [
+    ("8.9", ["sm_75", "sm_80", "sm_86", "sm_90"], True),
+    ("8.6", ["sm_89"], False),
+    ("9.0", ["sm_89", "sm_90a"], False),
+    ("12.1", ["sm_120"], True),
+    ("8.9", ["sm_89"], True),
+    ("8.9", ["compute_89"], False),
+    ("unknown", ["sm_80"], False),
+])
+def test_cuda_minor_revision_compatibility(cc, arches, expected):
+    assert selftest._supports_cubin(cc, arches) is expected

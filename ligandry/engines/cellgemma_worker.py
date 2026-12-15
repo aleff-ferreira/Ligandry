@@ -165,7 +165,9 @@ class TorchGenerator:
         emit("loading", precision=plan.name, placement=plan.placement, per_layer_tables_on_cpu=plan.ple_on_cpu,
              estimated_gpu_gib=plan.estimated_gpu_gib, free_gpu_gib=round(free_gib, 2) if free_gib is not None else None,
              total_gpu_gib=round(total_gib, 2) if total_gib is not None else None, why=plan.describe())
-        kwargs: Dict[str, Any] = {"dtype": torch.bfloat16}
+        # Transformers 5 auto-selects optional Hub kernels even when its
+        # checkpoints are local. Use native torch operations for offline runs.
+        kwargs: Dict[str, Any] = {"dtype": torch.bfloat16, "use_kernels": False}
         if plan.placement == "gpu":
             kwargs["device_map"] = {"": 0}
         else:

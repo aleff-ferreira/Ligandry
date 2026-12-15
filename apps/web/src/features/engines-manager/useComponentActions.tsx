@@ -110,9 +110,11 @@ export function useComponentActions(options: { system?: SystemDoc | null; status
     </>
   );
 
+  // Installation and maintenance belong to the host on a shared workstation.
+  const hosted = import.meta.env.VITE_LIGANDRY_HOSTED === '1';
   return {
-    handlers,
-    disabledReasons,
+    handlers: hosted ? () => ({}) : handlers,
+    disabledReasons: hosted ? () => ({}) : disabledReasons,
     busy: (c) => (running && running.id === c.id ? running.action : null),
     skipped,
     dialogs,

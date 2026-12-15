@@ -8,8 +8,8 @@ import type { ViewerBox } from '../types';
 import type { Frame } from './renderer';
 
 /** Receptor parts nearer to the camera than this are faded out: the focus plane minus the radius of what is being looked at. */
-export const slabNearOf = (distance: number, focusRadius: number): number => Math.max(0.5, distance - 1.05 * focusRadius);
-export const slabFeatherOf = (focusRadius: number): number => Math.max(5, 0.55 * focusRadius);
+export const slabNearOf = (distance: number, focusRadius: number, section = 0): number => Math.max(0.5, distance - 1.05 * focusRadius * (1 - section) + 1.45 * section);
+export const slabFeatherOf = (focusRadius: number, section = 0): number => Math.max(5, 0.55 * focusRadius) * (1 - section) + 2.6 * section;
 
 /** The twelve edges of the box as cylinder instances (the radius is ignored: the edges have a constant width on screen). */
 export function boxEdges(box: ViewerBox): Float32Array {
@@ -32,6 +32,7 @@ export interface FrameRequest {
   layerAlpha: Float32Array;
   /** The radius of what is being looked at: it sets how far the fog and the slab reach. */
   focusRadius: number;
+  section?: number;
   /** The target's size in device pixels, and how many device pixels one CSS pixel is. */
   width: number;
   height: number;
@@ -53,16 +54,16 @@ export function makeFrame(r: FrameRequest): Frame {
     layerAlpha: r.layerAlpha,
     fogNear: Math.max(0.5, cam.distance - 0.8 * r.focusRadius),
     fogFar: cam.distance + 2.4 * r.focusRadius,
-    slabNear: slabNearOf(cam.distance, r.focusRadius),
-    slabFeather: slabFeatherOf(r.focusRadius),
-    // A dot is about three quarters of an angstrom across, so neighbouring dots (about an angstrom apart) nearly touch.
-    dotPx: Math.min(6 * ratio, Math.max(1.6 * ratio, 0.75 * pixelsPerAngstrom(r.viewport, cam.distance) * ratio)),
+    slabNear: slabNearOf(cam.distance, r.focusRadius, r.section),
+    slabFeather: slabFeatherOf(r.focusRadius, r.section),
+    // Project solvent-contact samples in molecular units, including on high-DPI displays.
+    dotPx: Math.min(7 * ratio, Math.max(1.6 * ratio, 0.39 * pixelsPerAngstrom(r.viewport, cam.distance) * ratio)),
     box: box
       ? {
           edges: boxEdges(box),
           center: box.center,
           half: [box.size[0] / 2, box.size[1] / 2, box.size[2] / 2],
-          faceAlpha: pal.dark ? (r.dragging ? 0.09 : 0.05) : r.dragging ? 0.12 : 0.07,
+          faceAlpha: pal.dark ? (r.dragging ? 0.075 : 0.024) : r.dragging ? 0.095 : 0.038,
           edgePx: r.dragging ? 2.1 : 1.4,
           edgeAlpha: 0.95,
         }

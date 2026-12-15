@@ -129,3 +129,19 @@ A screen is done when **all** of this holds:
 `INTEGRATION_NOTES.md` is the list. The short version: every route of 2.3 exists and renders a labelled placeholder
 for the screens that are not built yet, so no route moves when a feature lands; the fake API answers every P0
 endpoint so no screen waits for Python; and `PINS.md` records what the probe build measured.
+
+## Viewer performance
+
+The renderer benchmark measures a small helix, a synthetic protein and the bundled TR receptor at 640 × 400, 1440 × 900 and 1920 × 1080. Use the same browser, power mode and refresh rate for every pair. Close other GPU workloads and keep the tab visible. From `apps/web`, start `npm run fake-api` and `npm run dev:fake` in separate terminals. Install Chromium with Playwright if needed.
+
+```bash
+export LIGANDRY_DEV_ORIGIN=http://127.0.0.1:5173
+export LIGANDRY_FRAMES=120
+export LIGANDRY_POWER=high-performance
+node scripts/benchmark-viewer.mjs > sync.json
+LIGANDRY_PACED=1 node scripts/benchmark-viewer.mjs > paced.json
+```
+
+For the Linux NVIDIA measurements we set `LIGANDRY_ANGLE=vulkan` and `LIGANDRY_CHROMIUM` to the installed Playwright Chromium executable. Omit the ANGLE override to use the platform default. Repeat with `LIGANDRY_POWER=low-power` on a machine with an integrated GPU. Inspect `info.renderer` and `info.software` in each output. A power preference alone cannot identify the physical device.
+
+The first command times the draw and a one-pixel synchronized readback. Its reciprocal is throughput and cannot establish display cadence. The second attaches the canvas over the app in a 1920 × 1080 viewport and measures animation-frame timestamps after warmup. Read `cadence.rafHz`, `cadence.intervalP95Ms` and the raw intervals. In this mode `p95Ms` describes CPU submission. Hardware tests use 12 warmup draws. Confirm the application itself by orbiting a loaded pose, releasing the pointer and observing that the stage's `data-frame` counter stops increasing. Check idle power separately on the device.

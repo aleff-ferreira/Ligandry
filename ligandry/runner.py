@@ -15,6 +15,7 @@ molecule Ligandry prepared without an audit record is failed with `AUDIT_MISSING
 from __future__ import annotations
 
 import json
+import os
 import random
 import re
 import subprocess
@@ -161,6 +162,13 @@ class BatchPlanner:
         self._measured: Dict[int, float] = {}        # bucket -> seconds per ligand
         self._any: Optional[float] = None
 
+    @classmethod
+    def for_engine(cls, run: EngineRun) -> "BatchPlanner":
+        # A full 8192-token response took eight minutes during station
+        # qualification. Give each response its own supervisor time budget.
+        single = run.engine_id == "cellgemma" and os.environ.get("LIGANDRY_HOSTED") == "1"
+        return cls(run.batch_seconds, run.seconds_per_ligand, 1 if single else run.batch_size)
+
     def size(self, bucket: int, remaining: int) -> int:
         if self.fixed:
             return min(self.fixed, remaining)
@@ -296,6 +304,7 @@ class Campaign:
         self.ligand_error_codes: Dict[str, str] = {}
         self.engine_errors: Dict[str, str] = {}          # filled by _prepare: engine -> why it cannot run
         self.engine_inputs: Dict[str, EngineInputs] = {}
+        self.cleaned_receptor: Optional[Path] = None
         self.free_bonds: Dict[str, Optional[int]] = {}   # safe name -> BRANCH lines of the prepared PDBQT
         self.seeds: Dict[str, Dict[str, Any]] = {}
         self.versions: Dict[str, Any] = {}
@@ -685,6 +694,19 @@ class Campaign:
                 "prep_failed": len(self.ligand_errors), "docked": docked, "failed": failed, "skipped": skipped,
                 "not_attempted": not_attempted}
 
+    def _resolve_model_inputs(self) -> None:
+        # An audited screen can contain both the cleaned structure and a PDBQT
+        # prepared for docking. Keep each engine on the exact file it consumes,
+        # including when a mixed screen is resumed from its own stored inputs.
+        if self.cleaned_receptor is not None:
+            for key in ("dynamicbind", "boltz2"):
+                if key in self.engine_inputs:
+                    self.engine_inputs[key].receptor = self.cleaned_receptor
+        if "boltz2" in self.engine_inputs and os.environ.get("LIGANDRY_HOSTED") == "1":
+            # The hosted process cannot load executable JIT code from writable
+            # caches. Use the upstream eager path and record this in its inputs.
+            self.engine_inputs["boltz2"].params["no_kernels"] = True
+
     def _prepare(self) -> None:
         """Prepare receptor, grid maps and ligand files for the engines that will run (see prep.stage)."""
         pairs = []
@@ -725,6 +747,7 @@ class Campaign:
         self.ligand_errors, self.engine_errors = prepared.ligand_errors, prepared.engine_errors
         self.ligand_error_codes = dict(getattr(prepared, "ligand_error_codes", {}) or {})
         self.engine_inputs = prepared.engine_inputs
+        self._resolve_model_inputs()
         self._collect_audits(prepared)
         prep_seconds = dict(getattr(prepared, "prep_seconds", {}) or {})
         for lig in self.ligands:
@@ -1533,7 +1556,10 @@ class Campaign:
             cmd = engine.build_command(job, exe)
             if self.commands.setdefault(er.engine_id, cmd) is cmd:      # written once per engine, not once per molecule
                 self.store.update_meta(self.run_id, commands=self.commands)
-            rc = self.backend.run(cmd, engine.working_directory(job, exe), env,
+            cwd = engine.working_directory(job, exe)
+            if os.environ.get("LIGANDRY_HOSTED") == "1":
+                cwd = job.workdir
+            rc = self.backend.run(cmd, cwd, env,
                                   self._logger(er.engine_id, lig.name, tail), self._cancel, er.timeout)
             if rc != 0:
                 self._save(Result(lig.name, er.engine_id, error=f"exit {rc}: " + " | ".join(list(tail)[-3:]),
@@ -1565,7 +1591,7 @@ class Campaign:
         groups: Dict[int, List[Ligand]] = {}
         for lig in pending:
             groups.setdefault(self._bucket(engine, er, lig), []).append(lig)
-        planner = BatchPlanner(er.batch_seconds, er.seconds_per_ligand, er.batch_size)
+        planner = BatchPlanner.for_engine(er)
         planned = sum(-(-len(g) // planner.size(b, len(g))) for b, g in groups.items()) if pending else 0
         batches = {"done": 0, "planned": planned, "buckets": {str(b): len(g) for b, g in sorted(groups.items())},
                    "current_started_at": None}
@@ -1631,7 +1657,10 @@ class Campaign:
                 self.store.update_meta(self.run_id, commands=self.commands)
             self._note_band(er, bucket, params, cmd)
             t0 = time.monotonic()
-            rc = self.backend.run(cmd, engine.working_directory(job_like, exe), env,
+            cwd = engine.working_directory(job_like, exe)
+            if os.environ.get("LIGANDRY_HOSTED") == "1":
+                cwd = job_like.workdir
+            rc = self.backend.run(cmd, cwd, env,
                                   self._logger(er.engine_id, f"batch_{idx:05d}", tail, reader, on_log_event),
                                   self._cancel, er.timeout)
             seconds = time.monotonic() - t0

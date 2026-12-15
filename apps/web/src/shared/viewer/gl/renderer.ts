@@ -1,15 +1,18 @@
 // The thin WebGL 2 layer: compiles the programs, owns the GPU buffers of each scene part and draws a frame. It decides
 // nothing about the scene (that is scene.ts) or about interaction (that is controller.ts); given instances and a camera,
 // it draws them. All state it holds can be rebuilt from the CPU data, which is how a lost context is restored.
+import { readRendererInfo } from './info';
+import { ContactDepth } from './contact';
+import { sweep, FRAME_FLOATS } from './sweep';
 import type { Mat4 } from '../math';
 import { SLOT, slotColor, type Palette } from '../palette';
 import { CYLINDER_FLOATS, SPHERE_FLOATS, type PartData } from '../scene';
 import type { RGB } from '../color';
 import type { Vec3 } from '../types';
-import { BACKDROP_FRAG, BACKDROP_VERT, CYLINDER_FRAG, CYLINDER_VERT, DOT_FRAG, DOT_VERT, FACE_FRAG, FACE_VERT, SPHERE_FRAG, SPHERE_VERT } from './shaders';
+import { BACKDROP_FRAG, BACKDROP_VERT, CONTACT_FRAG, CYLINDER_FRAG, CYLINDER_VERT, DOT_FRAG, DOT_VERT, FACE_FRAG, FACE_VERT, SPHERE_FRAG, SPHERE_VERT, SWEEP_VERT } from './shaders';
 
-const SIDES = 10;
-const LITE_SIDES = 8;
+const SIDES = 24;
+const LITE_SIDES = 16;
 const DOT_FLOATS = 6;
 
 type Uniforms = Record<string, WebGLUniformLocation | null>;
@@ -19,6 +22,7 @@ interface Program {
 }
 
 interface GpuPart {
+  continuous: boolean;
   sphereVao: WebGLVertexArrayObject | null;
   sphereBuf: WebGLBuffer | null;
   sphereCount: number;
@@ -44,6 +48,9 @@ export interface BoxFrame {
 export interface DrawTarget {
   /** Whether the target is multisampled (alpha-to-coverage edges). Defaults to the visible canvas's. */
   aa?: boolean;
+  /** More paired depth samples for a settled frame and exports. */
+  refined?: boolean;
+  framebuffer?: WebGLFramebuffer | null;
   /** Draw the graticule and vignette. Default true. */
   backdrop?: boolean;
   /** Scene parts left out of the image (`selection`: the halos and the measuring line). */
@@ -69,7 +76,7 @@ export interface Frame {
 }
 
 const FRAME_NAMES = ['uView', 'uProj', 'uViewport', 'uPalette', 'uLayerAlpha'];
-const SHADING_NAMES = ['uBg', 'uRimColor', 'uRim', 'uAmbient', 'uFog', 'uFogStrength', 'uAA', 'uSlab', 'uMinPx'];
+const SHADING_NAMES = ['uVeil', 'uBg', 'uRimColor', 'uRim', 'uAmbient', 'uFog', 'uFogStrength', 'uAA', 'uSlab', 'uMinPx'];
 
 function compile(gl: WebGL2RenderingContext, vertex: string, fragment: string, names: string[]): Program {
   const make = (type: number, source: string) => {
@@ -105,9 +112,12 @@ function compile(gl: WebGL2RenderingContext, vertex: string, fragment: string, n
 
 export class Renderer {
   readonly msaa: boolean;
+  private readonly depth: ContactDepth | null;
+  private readonly contact: Program | null;
   private readonly gl: WebGL2RenderingContext;
   private readonly sphere: Program;
   private readonly cylinder: Program;
+  private readonly backbone: Program;
   private readonly face: Program;
   private readonly dot: Program;
   private readonly backdrop: Program;
@@ -134,11 +144,14 @@ export class Renderer {
   constructor(gl: WebGL2RenderingContext) {
     this.gl = gl;
     this.msaa = (gl.getParameter(gl.SAMPLES) as number) > 0;
+    this.depth = gl.getParameter(gl.STENCIL_BITS) === 8 && gl.getParameter(gl.DEPTH_BITS) === 24 && !readRendererInfo(gl).software ? new ContactDepth(gl) : null;
+    this.contact = this.depth ? compile(gl, BACKDROP_VERT, CONTACT_FRAG, ['uProj', 'uViewport', 'uDepth', 'uPairs']) : null;
     const range = gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE) as Float32Array;
     this.pointRange = [range[0] ?? 1, range[1] ?? 1];
     const shared = [...FRAME_NAMES, ...SHADING_NAMES];
     this.sphere = compile(gl, SPHERE_VERT, SPHERE_FRAG, shared);
     this.cylinder = compile(gl, CYLINDER_VERT, CYLINDER_FRAG, [...shared, 'uPixelRadius', 'uUnlit', 'uOpacity']);
+    this.backbone = compile(gl, SWEEP_VERT, CYLINDER_FRAG, [...shared, 'uUnlit', 'uOpacity']);
     this.face = compile(gl, FACE_VERT, FACE_FRAG, [...FRAME_NAMES, 'uCenter', 'uHalf', 'uColor', 'uFaceAlpha']);
     this.dot = compile(gl, DOT_VERT, DOT_FRAG, [...shared, 'uPointSize', 'uDotColor']);
     this.backdrop = compile(gl, BACKDROP_VERT, BACKDROP_FRAG, ['uViewport', 'uBg', 'uGridMinor', 'uGridMajor', 'uGridPx', 'uVignette']);
@@ -240,6 +253,24 @@ export class Renderer {
     return vao;
   }
 
+  private makeSweepVao(buffer: WebGLBuffer, data: Float32Array): WebGLVertexArrayObject | null {
+    const gl = this.gl;
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.liteMesh);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.liteIndices);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    for (let i = 0; i < 6; i++) {
+      gl.enableVertexAttribArray(i + 1);
+      gl.vertexAttribPointer(i + 1, 4, gl.FLOAT, false, FRAME_FLOATS * 8, i * 16);
+      gl.vertexAttribDivisor(i + 1, 1);
+    }
+    return vao;
+  }
+
   private makeSphereVao(buffer: WebGLBuffer | null, data: Float32Array): WebGLVertexArrayObject | null {
     const gl = this.gl;
     const vao = gl.createVertexArray();
@@ -278,18 +309,21 @@ export class Renderer {
     }
     if (!data) return;
     const gl = this.gl;
-    const sphereBuf = data.sphereCount ? gl.createBuffer() : null;
+    const { spheres, segments } = sweep(data);
+    const continuous = segments !== data.tube;
+    const sphereBuf = spheres.length ? gl.createBuffer() : null;
     const cylinderBuf = data.cylinderCount ? gl.createBuffer() : null;
     const tubeBuf = data.tubeCount ? gl.createBuffer() : null;
     this.parts.set(id, {
+      continuous,
       sphereBuf,
-      sphereVao: sphereBuf ? this.makeSphereVao(sphereBuf, data.spheres) : null,
-      sphereCount: data.sphereCount,
+      sphereVao: sphereBuf ? this.makeSphereVao(sphereBuf, spheres) : null,
+      sphereCount: spheres.length / SPHERE_FLOATS,
       cylinderBuf,
       cylinderVao: cylinderBuf ? this.makeCylinderVao(cylinderBuf, data.cylinders, false) : null,
       cylinderCount: data.cylinderCount,
       tubeBuf,
-      tubeVao: tubeBuf ? this.makeCylinderVao(tubeBuf, data.tube, false, true) : null,
+      tubeVao: tubeBuf && (continuous ? this.makeSweepVao(tubeBuf, segments) : this.makeCylinderVao(tubeBuf, segments, false, true)),
       tubeCount: data.tubeCount,
     });
     gl.bindVertexArray(null);
@@ -305,13 +339,15 @@ export class Renderer {
   /** Adds dots to the surface (the slices of a surface computed over several frames). */
   appendDots(points: Float32Array): void {
     if (points.length === 0) return;
-    const merged = new Float32Array(this.dotMirror.length + points.length);
-    merged.set(this.dotMirror, 0);
-    merged.set(points, this.dotMirror.length);
-    const grew = merged.length / DOT_FLOATS > this.dotCapacity;
-    this.dotMirror = merged;
     const before = this.dotCount;
-    this.dotCount = merged.length / DOT_FLOATS;
+    this.dotCount += points.length / DOT_FLOATS;
+    const grew = this.dotCount > this.dotCapacity;
+    if (grew) {
+      const next = new Float32Array(Math.max(4096, Math.ceil(this.dotCount * 1.5)) * DOT_FLOATS);
+      next.set(this.dotMirror.subarray(0, before * DOT_FLOATS));
+      this.dotMirror = next;
+    }
+    this.dotMirror.set(points, before * DOT_FLOATS);
     if (grew) this.uploadDots(true);
     else {
       const gl = this.gl;
@@ -336,13 +372,13 @@ export class Renderer {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.dotBuf);
     if (reallocate) {
       // Leave room to grow, so a surface computed in slices does not reallocate on every slice.
-      this.dotCapacity = Math.max(this.dotCount, Math.ceil(this.dotCount * 1.5), 4096);
+      this.dotCapacity = this.dotMirror.length / DOT_FLOATS;
       gl.bufferData(gl.ARRAY_BUFFER, this.dotCapacity * DOT_FLOATS * 4, gl.DYNAMIC_DRAW);
       if (this.dotMirror.length > 0) gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.dotMirror);
     }
   }
 
-  private setFrame(p: Program, frame: Frame, shaded: boolean, aa = this.msaa): void {
+  private setFrame(p: Program, frame: Frame, shaded: boolean, aa = this.msaa, veil = false): void {
     const gl = this.gl;
     gl.useProgram(p.program);
     gl.uniformMatrix4fv(p.u.uView!, false, frame.view);
@@ -351,6 +387,7 @@ export class Renderer {
     gl.uniform3fv(p.u.uPalette!, frame.palette.data);
     gl.uniform1fv(p.u.uLayerAlpha!, frame.layerAlpha);
     if (!shaded) return;
+    gl.uniform1f(p.u.uVeil!, veil ? 1 : 0);
     gl.uniform3f(p.u.uBg!, frame.palette.bg[0], frame.palette.bg[1], frame.palette.bg[2]);
     gl.uniform3f(p.u.uRimColor!, frame.palette.ink[0], frame.palette.ink[1], frame.palette.ink[2]);
     gl.uniform1f(p.u.uRim!, frame.palette.rim);
@@ -397,9 +434,35 @@ export class Renderer {
     gl.depthFunc(gl.LEQUAL);
     gl.depthMask(true);
 
-    // Atoms and joints: ray-cast spheres, with smooth edges from alpha-to-coverage when the context is multisampled.
-    this.setFrame(this.sphere, frame, true, aa);
-    if (aa) gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE);
+    this.drawGeometry(frame, target, aa, false);
+    gl.depthMask(false);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    if (!frame.palette.forced && this.contact && this.depth?.resolve(frame.width, frame.height, target.framebuffer ?? null)) {
+      gl.disable(gl.DEPTH_TEST);
+      const { program, u } = this.contact;
+      gl.useProgram(program);
+      gl.uniform1i(u.uDepth!, 0);
+      gl.uniform1i(u.uPairs!, target.refined ? 24 : 8);
+      gl.uniform2f(u.uViewport!, frame.width, frame.height);
+      gl.uniformMatrix4fv(u.uProj!, false, frame.proj);
+      gl.bindVertexArray(this.emptyVao);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.enable(gl.DEPTH_TEST);
+    }
+    this.drawGeometry(frame, target, aa, true);
+    gl.disable(gl.BLEND);
+    gl.depthMask(true);
+    if (frame.box) this.drawBox(frame, frame.box);
+    gl.bindVertexArray(null);
+  }
+
+  private drawGeometry(frame: Frame, target: DrawTarget, aa: boolean, veil: boolean): void {
+    const gl = this.gl;
+    // Atoms and end caps: ray-cast spheres, with smooth edges from alpha-to-coverage when the context is multisampled.
+    this.setFrame(this.sphere, frame, true, aa, veil);
+    if (aa && !veil) gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE);
     for (const [id, part] of this.parts) {
       if (target.hide?.includes(id)) continue;
       if (!part.sphereVao || part.sphereCount === 0) continue;
@@ -408,8 +471,22 @@ export class Renderer {
     }
     gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
 
-    // Bonds and the backbone.
-    this.setFrame(this.cylinder, frame, true, aa);
+    // The ring indices wind clockwise on the outside. Draw only the visible skin
+    // in the translucent pass so its rear wall does not double the opacity.
+    if (veil) {
+      gl.enable(gl.CULL_FACE);
+      gl.frontFace(gl.CW);
+    }
+    this.setFrame(this.backbone, frame, true, aa, veil);
+    gl.uniform1f(this.backbone.u.uOpacity!, 1);
+    gl.uniform1f(this.backbone.u.uUnlit!, 0);
+    for (const [id, part] of this.parts) {
+      if (!part.continuous || target.hide?.includes(id)) continue;
+      gl.bindVertexArray(part.tubeVao);
+      gl.drawElementsInstanced(gl.TRIANGLES, this.liteIndexCount, gl.UNSIGNED_SHORT, 0, part.tubeCount);
+    }
+
+    this.setFrame(this.cylinder, frame, true, aa, veil);
     gl.uniform1f(this.cylinder.u.uPixelRadius!, 0);
     gl.uniform1f(this.cylinder.u.uUnlit!, 0);
     gl.uniform1f(this.cylinder.u.uOpacity!, 1);
@@ -419,24 +496,26 @@ export class Renderer {
         gl.bindVertexArray(part.cylinderVao);
         gl.drawElementsInstanced(gl.TRIANGLES, this.cylinderIndexCount, gl.UNSIGNED_SHORT, 0, part.cylinderCount);
       }
-      if (part.tubeVao && part.tubeCount > 0) {
+      if (!part.continuous && part.tubeVao && part.tubeCount > 0) {
         gl.bindVertexArray(part.tubeVao);
         gl.drawElementsInstanced(gl.TRIANGLES, this.liteIndexCount, gl.UNSIGNED_SHORT, 0, part.tubeCount);
       }
     }
 
+    gl.disable(gl.CULL_FACE);
+    gl.frontFace(gl.CCW);
     if (this.dotCount > 0 && this.dotVao) {
-      this.setFrame(this.dot, frame, true, aa);
+      if (aa && !veil) gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE);
+      this.setFrame(this.dot, frame, true, aa, veil);
       const size = Math.min(this.pointRange[1], Math.max(this.pointRange[0], frame.dotPx));
       gl.uniform1f(this.dot.u.uPointSize!, size);
       const c: RGB = slotColor(frame.palette, SLOT.DOT);
       gl.uniform3f(this.dot.u.uDotColor!, c[0], c[1], c[2]);
       gl.bindVertexArray(this.dotVao);
       gl.drawArrays(gl.POINTS, 0, this.dotCount);
+      gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
     }
 
-    if (frame.box) this.drawBox(frame, frame.box);
-    gl.bindVertexArray(null);
   }
 
   private drawBox(frame: Frame, box: BoxFrame): void {
@@ -491,10 +570,10 @@ export class Renderer {
       gl.bindRenderbuffer(gl.RENDERBUFFER, color);
       gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.RGBA8, width, height);
       gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
-      gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.DEPTH_COMPONENT24, width, height);
+      gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.DEPTH24_STENCIL8, width, height);
       gl.bindFramebuffer(gl.FRAMEBUFFER, drawing);
       gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, color);
-      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_STENCIL_ATTACHMENT, gl.RENDERBUFFER, depth);
       if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('viewer: the image target is not complete');
       gl.bindTexture(gl.TEXTURE_2D, texture);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
@@ -503,7 +582,7 @@ export class Renderer {
       if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('viewer: the image target is not complete');
 
       gl.bindFramebuffer(gl.FRAMEBUFFER, drawing);
-      this.draw(frame, { aa: samples > 0, backdrop: false, ...target });
+      this.draw(frame, { aa: samples > 0, backdrop: false, refined: true, ...target, framebuffer: drawing });
 
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, drawing);
       gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, resolve);
@@ -534,8 +613,11 @@ export class Renderer {
     const gl = this.gl;
     for (const part of this.parts.values()) this.release(part);
     this.parts.clear();
+    this.depth?.dispose();
+    if (this.contact) gl.deleteProgram(this.contact.program);
     gl.deleteProgram(this.sphere.program);
     gl.deleteProgram(this.cylinder.program);
+    gl.deleteProgram(this.backbone.program);
     gl.deleteProgram(this.face.program);
     gl.deleteProgram(this.dot.program);
     gl.deleteProgram(this.backdrop.program);

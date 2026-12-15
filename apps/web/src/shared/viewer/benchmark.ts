@@ -85,7 +85,7 @@ export function browserDeps(): BenchmarkDeps {
       const canvas = document.createElement('canvas');
       canvas.width = 640;
       canvas.height = 400;
-      return canvas.getContext('webgl2', { antialias: true, alpha: false, depth: true, powerPreference: 'high-performance' });
+      return canvas.getContext('webgl2', { antialias: true, alpha: false, depth: true, stencil: true, powerPreference: 'high-performance' });
     },
     makeDrawer: syntheticDrawer,
     now: () => performance.now(),
