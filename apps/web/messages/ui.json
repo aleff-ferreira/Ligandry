@@ -1352,6 +1352,8 @@
   "ui.viewer.hydrogens_note": "{hydrogens} hydrogens are in the file and are not drawn.",
   "ui.viewer.names_more": "{names} and {more} more",
   "ui.viewer.summary_ligand": "{atoms} atoms. The molecule is drawn without the hydrogens bonded to carbon.",
+  "ui.viewer.envelope_ligand": "The {count} residues within {cutoff} Å of the ligand, nearest first, are {names}.",
+  "ui.viewer.envelope_box": "The {count} residues inside the box, nearest the centre first, are {names}.",
   "ui.viewer.pocket_summary": "Sticks show the {count} residues within {cutoff} Å of the ligand, nearest first: {names}.",
   "ui.viewer.pocket_summary_box": "Sticks show the {count} residues inside the box, nearest the centre first: {names}.",
   "ui.viewer.sticks_capped": "Showing the nearest {cap} of {count} residues as sticks.",

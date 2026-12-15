@@ -198,6 +198,8 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
   let focusRadius = 20;
   let focusGoal = focusRadius;
   let focusSpeed = 0;
+  let pocketView = false;
+  const section = new Fade(0);
 
   const sceneBounds = (): BoundingSphere => {
     const spheres: BoundingSphere[] = [];
@@ -227,7 +229,8 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     const target = which === 'pocket' ? (pocketSphere() ?? sceneBounds()) : sceneBounds();
     // The eight angstrom margin is for framing. Do not keep that entire
     // thickness of foreground protein in front of a focused ligand.
-    const ligand = which === 'pocket' && poses.some((p) => !p.leaving && p.part.sphereCount > 0);
+    pocketView = which === 'pocket';
+    const ligand = pocketView && poses.some((p) => !p.leaving && p.part.sphereCount > 0);
     focusGoal = ligand ? Math.max(4, target.radius - 7) : Math.max(8, target.radius);
     if (immediate || reducedMotion()) {
       focusRadius = focusGoal;
@@ -283,18 +286,24 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
         layerAlpha[entry.layer] = 1;
       }
     }
+    // A dense van der Waals envelope needs a cut through the pocket itself.
+    // Slide the depth plane with the camera. Never move or rescale atoms.
+    section.to(envelope && pocketView && poses.some((p) => !p.leaving) ? 1 : 0, reducedMotion());
+    if (section.step(dt, fadeSeconds)) moving = true;
     if (surface && stepSurface()) moving = true;
     drawNow(!moving && !drag && !gesture);
     if (moving && !raf) raf = win.requestAnimationFrame(tick);
   }
 
   /** Receptor parts nearer than this are faded out: the focus plane minus the radius of what is being looked at. */
-  const slabNear = (): number => slabNearOf(rig.current.distance, focusRadius);
-  const slabFeather = (): number => slabFeatherOf(focusRadius);
+  const slabNear = (): number => slabNearOf(rig.current.distance, focusRadius, section.opacity);
+  const slabFeather = (): number => slabFeatherOf(focusRadius, section.opacity);
 
   /** Everything one frame needs, for a target of `width` by `height` pixels at `ratio` device pixels per CSS pixel. */
   const buildFrame = (width: number, height: number, ratio: number, pal: Palette, dragging: boolean): Frame =>
-    makeFrame({ camera: rig.current, viewport, bounds: sceneBounds(), palette: pal, layerAlpha, focusRadius, width, height, ratio, box: boxShown, dragging });
+    makeFrame({ camera: rig.current, viewport, bounds: sceneBounds(), palette: pal, layerAlpha, focusRadius, section: section.opacity, width, height, ratio, box: boxShown, dragging });
+
+  const hiddenParts = () => envelope ? ['receptor', 'pocket'] : [];
 
   function drawNow(refined = true): void {
     if (!renderer || lost) return;
@@ -304,7 +313,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
       canvas.width = width;
       canvas.height = height;
     }
-    renderer.draw(buildFrame(width, height, dpr, palette, drag !== null), { refined });
+    renderer.draw(buildFrame(width, height, dpr, palette, drag !== null), { refined, hide: hiddenParts() });
     frames += 1;
     host.dataset.frame = String(frames);
     updateOverlays();
@@ -378,7 +387,8 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     const width = Math.max(1, Math.round(viewport.width * ratio));
     const height = Math.max(1, Math.round(viewport.height * ratio));
     const base = variant === 'transparent' ? palette : printPalette();
-    const hide = variant === 'publication' ? ['selection'] : [];
+    const hide = hiddenParts();
+    if (variant === 'publication') hide.push('selection');
     const draw = (bg: RGB) => flipRows(gpu.renderToPixels(buildFrame(width, height, ratio, withBackground(base, bg), false), { hide }), width, height);
     const pixels = variant === 'transparent' ? matteOverWhiteAndBlack(draw(WHITE), draw(BLACK)) : withFullAlpha(draw(WHITE));
     const out = doc.createElement('canvas');
@@ -640,6 +650,8 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
 
   function stopSurface(): void {
     envelope = null;
+    candidates = null;
+    cursorAt = -1;
     renderer?.setPart('envelope', null);
     surface = null;
     surfaceDots = [];
@@ -680,8 +692,8 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     const slabbedT = Math.max(0, slabNear() - 0.5 * slabFeather()) / cosine;
     let best: { set: PickSet; index: number; t: number } | null = null;
     const sets: { set: PickSet; minT: number }[] = [];
-    if (receptor) sets.push({ set: receptor.part.picks, minT: slabbedT });
-    if (pocket) sets.push({ set: pocket.picks, minT: slabbedT });
+    if (receptor && !envelope) sets.push({ set: receptor.part.picks, minT: slabbedT });
+    if (pocket && !envelope) sets.push({ set: pocket.picks, minT: slabbedT });
     if (envelope) sets.push({ set: envelope.picks, minT: slabbedT });
     for (const p of poses) if (!p.leaving) sets.push({ set: p.part.picks, minT: 0 });
     for (const { set, minT } of sets) {
@@ -860,13 +872,14 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
   }
 
   function candidateList(): Candidate[] {
-    if (!candidates) candidates = candidateOrder(livePoses().map((p) => p.part.picks.count), pocket?.picks.centers ?? new Float32Array(0), pocket?.picks.count ?? 0, pocketFocus, heteroPicks());
+    const target = envelope ?? pocket;
+    if (!candidates) candidates = candidateOrder(livePoses().map((p) => p.part.picks.count), target?.picks.centers ?? new Float32Array(0), target?.picks.count ?? 0, pocketFocus, envelope ? undefined : heteroPicks());
     return candidates;
   }
 
   function pickOf(c: Candidate): Pick | null {
     const live = livePoses();
-    const set = c.group < live.length ? live[c.group]!.part.picks : c.group === live.length ? pocket?.picks : receptor?.part.picks;
+    const set = c.group < live.length ? live[c.group]!.part.picks : c.group === live.length ? (envelope ?? pocket)?.picks : receptor?.part.picks;
     if (!set || c.index >= set.count) return null;
     return { set, index: c.index, info: set.describe(c.index) };
   }
