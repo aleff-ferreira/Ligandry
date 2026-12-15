@@ -101,3 +101,34 @@ class BatchLockTests(SimpleTestCase):
                     with self.assertRaises(BlockingIOError):
                         fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+class StationLimitTests(SimpleTestCase):
+    def test_plan_limits_are_inclusive_and_preserve_the_reviewed_input(self):
+        from copy import deepcopy
+
+        from ligandry.api.errors import LigandryError
+        from ligandry.api.runs import _hosted_limits
+
+        engine = {"engine_id": "autodock-gpu", "workers": 2, "seeds": [9], "params": {"nrun": 50}}
+        plan = {"box": {"size": [45, 20, 20]}, "engines": [engine]}
+        original = deepcopy(plan)
+        with patch("ligandry.api.runs.active", return_value=False):
+            _hosted_limits(plan, 32)
+            for change, count, code in (
+                ({}, 33, "STATION_SIZE"),
+                ({"box": {"size": [20, 20, 45.1]}}, 1, "STATION_SIZE"),
+                ({"engines": []}, 1, "STATION_ENGINE"),
+                ({"engines": [dict(engine, workers=3)]}, 1, "STATION_WORKERS"),
+                ({"engines": [dict(engine, seeds=[9, 10])]}, 1, "STATION_WORKERS"),
+                ({"engines": [dict(engine, params={"nrun": 51})]}, 1, "STATION_LIMIT"),
+            ):
+                with self.subTest(change=change, count=count), self.assertRaises(LigandryError) as ctx:
+                    _hosted_limits({**plan, **change}, count)
+                self.assertEqual(ctx.exception.error.code, code)
+                self.assertEqual(ctx.exception.status, 422)
+        with patch("ligandry.api.runs.active", return_value=True), self.assertRaises(LigandryError) as busy:
+            _hosted_limits(plan, 1)
+        self.assertEqual(busy.exception.error.code, "STATION_BUSY")
+        self.assertEqual(busy.exception.status, 409)
+        self.assertEqual(plan, original)
