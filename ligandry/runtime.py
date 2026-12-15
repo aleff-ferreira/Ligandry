@@ -111,10 +111,11 @@ def probe_report(cmd: List[str], env: Optional[Dict[str, str]] = None, timeout: 
                  have_glibc: Optional[str] = None) -> ProbeReport:
     """Run `cmd` and report whether it could be loaded and started, with the decoded problem when it could not.
 
-    Only loader/exec failures and timeouts-with-no-output count against the executable: many tools exit non-zero for
+    A Python -c smoke check must finish successfully. Native tools can also exit non-zero for
     `--version`, so the exit status alone proves nothing. A probe that merely runs long (a Python CLI importing torch)
     is reported as ok with a note rather than blocking a campaign.
     """
+    strict = cmd[1:2] == ["-c"] and os.path.basename(cmd[0]).startswith("python")
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                 text=True, errors="replace", env={**os.environ, **(env or {})},
@@ -132,7 +133,7 @@ def probe_report(cmd: List[str], env: Optional[Dict[str, str]] = None, timeout: 
         except ProcessLookupError:
             pass
         proc.communicate()
-        return ProbeReport(Health(True, f"probe timed out after {timeout:.0f}s; start-up not verified"))
+        return ProbeReport(Health(not strict, f"probe timed out after {timeout:.0f}s; start-up not verified"))
     out = (out or "").strip()
     tail = "\n".join(out.splitlines()[-40:])
     problem = decode_loader_output(out, have_glibc)
@@ -141,6 +142,8 @@ def probe_report(cmd: List[str], env: Optional[Dict[str, str]] = None, timeout: 
         if problem.code == "E_LIB_MISSING":
             libs = sorted(set(_MISSING_LIB.findall(out)))
         return ProbeReport(Health(False, problem.detail, libs), problem, tail)
+    if strict and proc.returncode != 0:
+        return ProbeReport(Health(False, f"Python check exited with status {proc.returncode}"), None, tail)
     return ProbeReport(Health(True, version=banner_line(out)), None, tail)
 
 

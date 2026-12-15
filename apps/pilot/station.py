@@ -24,6 +24,8 @@ def confine(ipc: Path, *, cuda=False):
                  "/etc/os-release", os.environ["LIGANDRY_GPU_LOCK"], rules=FS.READ_FILE)
     access.allow(Path(__file__).with_name("compute.py"), rules=FS.READ_FILE)
     if cuda:
+        if Path("/etc/OpenCL/vendors").is_dir():
+            access.allow("/etc/OpenCL/vendors", rules=read)
         access.allow("/proc/self/task", rules=FS.WRITE_FILE | FS.TRUNCATE)
     access.allow("/dev/null", "/dev/urandom", "/dev/random", "/dev/nvidiactl", "/dev/nvidia0",
                  "/dev/nvidia-uvm", "/dev/nvidia-uvm-tools", rules=FS.READ_FILE | FS.WRITE_FILE | FS.IOCTL_DEV)
