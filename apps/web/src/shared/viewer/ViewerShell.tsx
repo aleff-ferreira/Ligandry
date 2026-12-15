@@ -102,7 +102,7 @@ function download(blob: Blob, name: string): void {
 }
 
 /** What the canvas shows, in words (UX_SPEC 6.5 Accessibility: everything in the canvas has a text twin). */
-function describeScene(info: SceneInfo | null, fallback: { chains: number; atoms: number }): string {
+function describeScene(info: SceneInfo | null, fallback: { chains: number; atoms: number }, envelope: boolean): string {
   if (!info) {
     return fallback.atoms > 0 ? copy('ui.viewer.chains_summary', { chains: formatCount(fallback.chains), atoms: formatCount(fallback.atoms) }) : '';
   }
@@ -116,9 +116,10 @@ function describeScene(info: SceneInfo | null, fallback: { chains: number; atoms
     const unnamed = info.pocketResidueCount - info.pocketResidues.length;
     const names = unnamed > 0 ? copy('ui.viewer.names_more', { names: info.pocketResidues.join(', '), more: formatCount(unnamed) }) : formatList(info.pocketResidues);
     const words = { count: formatCount(info.pocketResidueCount), cutoff: formatDecimal(POCKET_CUTOFF, 1), names };
-    parts.push(info.poseCount > 0 ? copy('ui.viewer.pocket_summary', words) : copy('ui.viewer.pocket_summary_box', words));
+    if (envelope) parts.push(info.poseCount > 0 ? copy('ui.viewer.envelope_ligand', words) : copy('ui.viewer.envelope_box', words));
+    else parts.push(info.poseCount > 0 ? copy('ui.viewer.pocket_summary', words) : copy('ui.viewer.pocket_summary_box', words));
   }
-  if (info.pocketCapped) parts.push(copy('ui.viewer.sticks_capped', { cap: formatCount(info.pocketCap), count: formatCount(info.pocketResidueCount) }));
+  if (!envelope && info.pocketCapped) parts.push(copy('ui.viewer.sticks_capped', { cap: formatCount(info.pocketCap), count: formatCount(info.pocketResidueCount) }));
   if (info.poseCount > 1) parts.push(copy('ui.viewer.pose_count', { count: formatCount(info.poseCount) }));
   if (info.inducedBackbone) parts.push(copy('ui.viewer.induced_note'));
   const roles = info.roles && info.roles.mismatch === 0 ? describeRoles(info.roles) : '';
@@ -216,7 +217,7 @@ function RoleKey({ counts }: { counts: RoleCounts }) {
   );
 }
 
-function Legend({ info, hasBox, poses }: { info: SceneInfo | null; hasBox: boolean; poses: ViewerPoseOverlay[] }) {
+function Legend({ info, hasBox, poses, envelope }: { envelope: boolean; info: SceneInfo | null; hasBox: boolean; poses: ViewerPoseOverlay[] }) {
   const items: { key: string; node: ReactNode }[] = [];
   if (info && info.chains > 0) {
     items.push({
@@ -224,7 +225,7 @@ function Legend({ info, hasBox, poses }: { info: SceneInfo | null; hasBox: boole
       node: (
         <>
           <span className="block h-[3px] w-5 rounded-pill bg-[var(--viewer-protein,var(--ink-2))] forced-color-adjust-none" aria-hidden="true" />
-          {copy('ui.viewer.legend_protein')}
+          {envelope ? copy('ui.viewer.vdw') : copy('ui.viewer.legend_protein')}
         </>
       ),
     });
@@ -453,7 +454,8 @@ export function ViewerShell({
   useEffect(() => {
     stageWasShown.current = showStage;
   }, [showStage]);
-  const caption = describeScene(info, { chains: file.stats.chains.length, atoms: file.count });
+  const envelope = surfaceOn && surfaceKind === 'vdw';
+  const caption = describeScene(info, { chains: file.stats.chains.length, atoms: file.count }, envelope);
   const focusable = Boolean(box) || poses.length > 0;
   // The stage was asked for and did not start (the renderer's chunk did not load, the context could not be made): that is not the
   // browser lacking WebGL 2, and the person can try again. Without WebGL 2 at all the view says so and keeps its text summary.
@@ -498,7 +500,7 @@ export function ViewerShell({
             <div className="flex h-52 items-center justify-center p-4 text-sm text-ink-3">{copy('ui.viewer.empty')}</div>
           )}
           <div className="space-y-1.5 border-t border-line px-3 py-2">
-            <Legend info={info} hasBox={Boolean(box)} poses={poses} />
+            <Legend info={info} envelope={envelope} hasBox={Boolean(box)} poses={poses} />
             <p id={summaryId} className="text-xs text-ink-3" data-viewer-summary="">
               {caption}
             </p>
