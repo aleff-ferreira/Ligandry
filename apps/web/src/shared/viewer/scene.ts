@@ -52,6 +52,8 @@ export interface PartData {
   /** Capsules of one colour (the backbone tube), same layout, drawn with a lighter mesh. */
   tube: Float32Array;
   tubeCount: number;
+  /** Ordered lengths of the continuous splines at the start of spheres. */
+  stretches?: number[];
   picks: PickSet;
   center: Vec3;
   radius: number;
@@ -156,8 +158,8 @@ function atomsOf(s: Structure, residueIndices: ArrayLike<number>, hydrogens: boo
 }
 
 const SUBDIVISIONS = [
-  { upTo: 1500, sub: 4 },
-  { upTo: 4000, sub: 3 },
+  { upTo: 1500, sub: 9 },
+  { upTo: 4000, sub: 5 },
   { upTo: Infinity, sub: 2 },
 ];
 
@@ -214,6 +216,7 @@ export function buildReceptor(s: Structure): ReceptorBuild {
   const total = [...traces.values()].reduce((n, t) => n + t.idx.length, 0);
   const sub = SUBDIVISIONS.find((t) => total <= t.upTo)!.sub;
 
+  const stretches: number[] = [];
   let chainNumber = 0;
   for (const [, trace] of traces) {
     const slot = SLOT.CHAIN0 + (chainNumber % 4);
@@ -223,6 +226,7 @@ export function buildReceptor(s: Structure): ReceptorBuild {
       xyz.set([s.xyz[3 * a]!, s.xyz[3 * a + 1]!, s.xyz[3 * a + 2]!], 3 * i);
     });
     for (const { samples } of sampleTubes(xyz, trace.idx.length, trace.nucleic ? NUCLEIC_BREAK : PROTEIN_BREAK, sub)) {
+      stretches.push(samples.count);
       const d = samples.data;
       for (let i = 0; i < samples.count; i += 1) {
         b.sphere(d[4 * i]!, d[4 * i + 1]!, d[4 * i + 2]!, d[4 * i + 3]!, slot, LAYER.RECEPTOR);
@@ -269,6 +273,7 @@ export function buildReceptor(s: Structure): ReceptorBuild {
     const info = describeAtom(s, p.atom, null);
     return { ...info, kind: 'residue' };
   });
+  if (stretches.length) part.stretches = stretches;
   return { part, chains: s.stats.chains.length, cofactors };
 }
 
@@ -439,6 +444,20 @@ export function buildPocket(s: Structure, residues: number[]): PartData {
   }
   emitBonds(b, s, bonds, STICK_RADIUS, LAYER.RECEPTOR, slotOf);
   return b.finish('pocket', (ref) => describeAtom(s, ref, null));
+}
+
+/** Heavy-atom van der Waals envelope. Sphere hits and picks share the exact centres and element radii. */
+export function buildEnvelope(s: Structure): PartData {
+  const b = new Builder();
+  for (let i = 0; i < s.count; i += 1) {
+    const z = s.z[i]!;
+    if (isHydrogen(z)) continue;
+    const x = s.xyz[3 * i]!, y = s.xyz[3 * i + 1]!, depth = s.xyz[3 * i + 2]!;
+    const radius = vdwRadius(z);
+    b.sphere(x, y, depth, radius, z === 6 ? SLOT.CARBON_RECEPTOR : elementSlot(z), LAYER.RECEPTOR);
+    b.pick(x, y, depth, radius, i);
+  }
+  return b.finish('envelope', (ref) => describeAtom(s, ref, null));
 }
 
 export interface PoseBuild {

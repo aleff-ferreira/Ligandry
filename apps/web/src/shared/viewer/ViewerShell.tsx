@@ -333,6 +333,7 @@ export function ViewerShell({
   const [lifecycle, setLifecycle] = useState<StageLifecycle>('loading');
   const [info, setInfo] = useState<SceneInfo | null>(null);
   const [renderer, setRenderer] = useState<RendererInfo | null>(null);
+  const [surfaceKind, setSurfaceKind] = useState('dots');
   const [surfaceOn, setSurfaceOn] = useState(viewValue === 'surface');
   const [rolesOn, setRolesOn] = useState(rolesInitiallyOn);
   const stageRef = useRef<ViewerStageHandle>(null);
@@ -432,8 +433,8 @@ export function ViewerShell({
   const boxKey = box ? `${box.center.join(',')}|${box.size.join(',')}` : '';
   const editable = Boolean(onBoxChange);
   const stageInput = useMemo<Omit<StageInput, 'measure'>>(
-    () => ({ structureText: structureText ?? null, poses, box: box ?? null, editable, cube, surface: surfaceOn, activeHandle, showRoles }),
-    [structureText, posesKey, boxKey, editable, cube, surfaceOn, activeHandle, showRoles],
+    () => ({ structureText: structureText ?? null, poses, box: box ?? null, editable, cube, surface: surfaceOn, envelope: surfaceOn && surfaceKind === 'vdw', activeHandle, showRoles }),
+    [structureText, posesKey, boxKey, editable, cube, surfaceOn, surfaceKind, activeHandle, showRoles],
   );
 
   const toggleRoles = useCallback(() => {
@@ -601,11 +602,21 @@ export function ViewerShell({
             </Button>
           ) : null}
         </div>
+        {surfaceOn && structureText ? (
+          <SegmentedControl
+            label={copy('ui.viewer.surface_mode')}
+            size="sm"
+            value={surfaceKind}
+            onChange={setSurfaceKind}
+            options={[{ value: 'dots', label: copy('ui.viewer.contact_dots') }, { value: 'vdw', label: copy('ui.viewer.vdw') }]}
+          />
+        ) : null}
         {viewOptions && viewValue !== undefined && onViewChange ? (
           <SegmentedControl label={copy('ui.viewer.view_label')} size="sm" value={viewValue} onChange={onViewChange} options={viewOptions} />
         ) : null}
       </div>
 
+      {surfaceOn && structureText && surfaceKind === 'vdw' ? <p className="text-xs text-ink-2">{copy('ui.viewer.vdw_note')}</p> : null}
       {box && onBoxChange ? (
         <div className="space-y-2 border-t border-line pt-3" data-box-nudge="">
           <div className="flex flex-wrap items-center justify-between gap-2">
