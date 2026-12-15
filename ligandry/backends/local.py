@@ -252,8 +252,8 @@ class LocalBackend(Backend):
         # `errors="replace"`: a byte that is not UTF-8 (a file name with an accent, a library's banner) must not end the reading
         launch = cmd
         inherited = ()
-        if os.environ.get("LIGANDRY_HOSTED") == "1" and Path(cmd[0]).name == "autodock_gpu":
-            launch = [sys.executable, "-IB", os.environ["LIGANDRY_GPU_CLIENT"], *cmd[1:]]
+        if os.environ.get("LIGANDRY_HOSTED") == "1":
+            launch = [sys.executable, "-IB", os.environ["LIGANDRY_GPU_CLIENT"], *cmd]
             inherited = (int(os.environ["LIGANDRY_GPU_FD"]),)
         proc = subprocess.Popen(launch, cwd=cwd, env={**os.environ, **(env or {})}, text=True, encoding="utf-8", errors="replace", bufsize=1,
                                 pass_fds=inherited,

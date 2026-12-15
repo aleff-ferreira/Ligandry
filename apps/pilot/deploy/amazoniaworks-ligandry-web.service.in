@@ -4,6 +4,7 @@ After=network.target
 [Service]
 WorkingDirectory=@PILOT_DIR@
 EnvironmentFile=%h/.config/amazoniaworks-ligandry/pilot.env
+EnvironmentFile=-%h/.config/amazoniaworks-ligandry/workbench.env
 Environment=LIGANDRY_WEB_DIR=@PILOT_DIR@/workbench
 Environment=OPENBLAS_NUM_THREADS=1
 Environment=PYTHONDONTWRITEBYTECODE=1
@@ -15,11 +16,12 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectHome=tmpfs
 ProtectSystem=strict
-BindReadOnlyPaths=@REPO_DIR@ %h/.local/share/amazoniaworks-ligandry/bench-venv %h/.local/share/amazoniaworks-ligandry/runtime
+BindReadOnlyPaths=@REPO_DIR@ %h/.local/share/amazoniaworks-ligandry/bench-venv %h/.local/share/amazoniaworks-ligandry/runtime -%h/.local/share/amazoniaworks-ligandry/runtime-spectrum
 BindPaths=%h/.local/state/amazoniaworks-ligandry
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-MemoryMax=8G
-TasksMax=512
+MemoryHigh=44G
+MemoryMax=56G
+TasksMax=1024
 CPUQuota=600%
 [Install]
 WantedBy=default.target

@@ -26,20 +26,21 @@ def prepare(home: Path, ipc: Path):
     ipc.mkdir(parents=True, exist_ok=True, mode=0o700)
     (ipc / "api.sock").unlink(missing_ok=True)
     (settings.STATE / "gpu.lock").touch(exist_ok=True, mode=0o600)
-    engine = Path("engines/autodock-gpu")
-    dest = home / engine
-    if any(path.is_symlink() for path in (home, ipc, dest.parent, dest)):
-        raise Unavailable
-    dest.mkdir(parents=True, exist_ok=True)
-    for filename in ("health.json", "limits.json", "selftest.json"):
-        source = settings.STATE / "engine" / engine / filename
-        if source.is_file():
-            # Atomic replacement. Do not follow a link created in a previous sandbox.
-            temp = dest / (filename + ".tmp")
-            temp.unlink(missing_ok=True)
-            with temp.open("xb") as f:
-                f.write(source.read_bytes())
-            temp.replace(dest / filename)
+    for engine_id in ("autodock-gpu", "gnina", "vina-gpu", "boltz2", "dynamicbind", "cellgemma"):
+        engine = Path("engines") / engine_id
+        dest = home / engine
+        if any(path.is_symlink() for path in (home, ipc, dest.parent, dest)):
+            raise Unavailable
+        dest.mkdir(parents=True, exist_ok=True)
+        for filename in ("health.json", "limits.json", "selftest.json"):
+            source = settings.STATE / "engine" / engine / filename
+            if source.is_file():
+                # Atomic replacement. Do not follow a link created in a previous sandbox.
+                temp = dest / (filename + ".tmp")
+                temp.unlink(missing_ok=True)
+                with temp.open("xb") as f:
+                    f.write(source.read_bytes())
+                temp.replace(dest / filename)
     os.utime(home)
 
 

@@ -370,7 +370,7 @@ def test_a_big_card_loads_the_whole_model_in_bf16_the_way_the_card_does(tmp_path
     events = Collect()
     generator = load(cg, model_with_index(tmp_path), "auto", events)
     path, kwargs = seen["from_pretrained"][0]
-    assert kwargs == {"dtype": "bf16-dtype", "device_map": {"": 0}} and generator.precision == "bf16" and path == seen["tokenizer_path"]
+    assert kwargs == {"dtype": "bf16-dtype", "use_kernels": False, "device_map": {"": 0}} and generator.precision == "bf16" and path == seen["tokenizer_path"]
     assert [e["event"] for e in events.events] == ["loading", "loaded"] and events.of("loading")[0]["precision"] == "bf16"
     loaded = events.of("loaded")[0]
     assert loaded["gpu_allocated_gib"] == 3.1 and loaded["generation_defaults"] == {"top_k": 64, "top_p": 0.95, "temperature": 1.0}

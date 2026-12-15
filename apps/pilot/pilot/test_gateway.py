@@ -132,3 +132,41 @@ class StationLimitTests(SimpleTestCase):
         self.assertEqual(busy.exception.error.code, "STATION_BUSY")
         self.assertEqual(busy.exception.status, 409)
         self.assertEqual(plan, original)
+
+
+class HostedEngineTests(SimpleTestCase):
+    def test_balanced_local_engines_and_bounds(self):
+        from ligandry.api.errors import LigandryError
+        from ligandry.api.runs import _hosted_limits
+        from ligandry.engines.presets import preset
+        from compute import MINIMUM
+
+        with patch("ligandry.api.runs.active", return_value=False):
+            all_six = [{"engine_id": key, "params": preset(key, "balanced").values} for key in MINIMUM]
+            _hosted_limits({"engines": all_six}, 2)
+            for key, params in [("boltz2", {"msa": "server"}), ("gnina", {"cpu": 16}),
+                                ("dynamicbind", {"python": "/usr/bin/python3"}),
+                                ("cellgemma", {"n_samples": 20}), ("vina-gpu", {"opencl_binary_path": "tmp"})]:
+                with self.subTest(key=key), self.assertRaises(LigandryError):
+                    _hosted_limits({"engines": [{"engine_id": key, "params": params}]}, 1)
+            for engines, count in [(all_six, 3), (all_six[:1] * 2, 1)]:
+                with self.assertRaises(LigandryError):
+                    _hosted_limits({"engines": engines}, count)
+
+    def test_vram_wait_is_cancellable_and_releases_slot(self):
+        from compute import reserve
+        import threading
+
+        checked = threading.Event()
+        with TemporaryDirectory() as temp, ThreadPoolExecutor() as pool:
+            path = Path(temp) / "gpu.lock"
+            a, b = socket.socketpair(type=socket.SOCK_SEQPACKET)
+            with a, b, path.open("w") as batch, path.open("r") as other, patch("compute.available_mib", return_value=1):
+                class Report:
+                    def write(self, data):
+                        checked.set()
+                task = pool.submit(reserve, batch, a, 1024, Report())
+                self.assertTrue(checked.wait(2))
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                b.close()
+                self.assertFalse(task.result(timeout=2))
