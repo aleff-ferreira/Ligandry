@@ -5,6 +5,7 @@ from . import views
 
 urlpatterns = [
     path("", lambda request: redirect("home")),
+    path("ligandry/workbench/", views.workbench, name="workbench"),
     path("ligandry/", views.home, name="home"),
     path("ligandry/entrar/", views.access, name="login"),
     path("ligandry/cadastro/", views.access, {"register": True}, name="register"),

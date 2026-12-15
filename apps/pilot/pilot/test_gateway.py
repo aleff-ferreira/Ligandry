@@ -1,0 +1,66 @@
+from unittest.mock import patch
+
+import httpx
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.test import TestCase, SimpleTestCase
+from django.urls import reverse
+
+from .gateway import account_id, application, payload
+from starlette.exceptions import HTTPException
+from starlette.requests import Request
+
+
+class AccountTests(TestCase):
+    def test_workbench_rechecks_session_and_signout_revokes_it(self):
+        host = settings.BENCH_HOST
+        path = reverse("workbench")
+        self.assertEqual(self.client.get(path, secure=True, HTTP_HOST=host).status_code, 302)
+        owner = get_user_model().objects.create_user("registered")
+        self.client.force_login(owner)
+        response = self.client.get(path, secure=True, HTTP_HOST=host)
+        cookie = response.cookies[settings.BENCH_COOKIE]
+        self.assertEqual(response["Location"], "/")
+        self.assertEqual(cookie["path"], "/")
+        self.assertTrue(cookie["secure"] and cookie["httponly"])
+        self.assertEqual(account_id(cookie.value), owner.pk)
+        response = self.client.post(reverse("logout"), "action=signout", content_type="application/x-www-form-urlencoded",
+                         secure=True, HTTP_HOST=host)
+        self.assertEqual(response.status_code, 302)
+        self.assertIsNone(account_id(cookie.value))
+
+    def test_parent_domain_never_receives_the_workbench_cookie(self):
+        self.client.force_login(get_user_model().objects.create_user("parent"))
+        response = self.client.get(reverse("workbench"), secure=True, HTTP_HOST="amazoniaworks.com")
+        self.assertNotIn(settings.BENCH_COOKIE, response.cookies)
+        self.assertEqual(response["Location"], "https://ligandry.amazoniaworks.com/ligandry/workbench/")
+
+
+class BridgeTests(SimpleTestCase):
+    async def test_authentication_and_origin_checks_are_before_process_start(self):
+        origin = "https://" + settings.BENCH_HOST
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url=origin) as client:
+            self.assertEqual((await client.get("/")).headers["location"], "/ligandry/workbench/")
+            self.assertEqual((await client.get("/api/system")).status_code, 401)
+            self.assertEqual((await client.post("/api/runs", json={})).status_code, 403)
+            with patch("pilot.gateway.identity", return_value=9), patch("pilot.gateway.workspaces.acquire") as acquire:
+                for path in ("/api/session/links", "/api/install", "/api/libraries/paths", "/api/network/test",
+                             "/api/engines/autodock-gpu/selftest", "/api/storage/pick", "/api/export/script"):
+                    self.assertEqual((await client.post(path, headers={"origin": origin})).status_code, 403)
+                self.assertEqual((await client.get("/api/storage/browse")).status_code, 403)
+                acquire.assert_not_called()
+
+    async def test_body_limit_includes_chunked_requests_and_forbids_legacy_launch(self):
+        async def check(path, data, status, content_type="application/json"):
+            async def receive():
+                return {"type": "http.request", "body": data, "more_body": False}
+            request = Request({"type": "http", "method": "POST", "headers": [(b"content-type", content_type.encode())]}, receive)
+            with self.assertRaises(HTTPException) as refused:
+                await payload(request, path)
+            self.assertEqual(refused.exception.status_code, status)
+        await check("/api/drafts", b"x" * ((1 << 20) + 1), 413)
+        await check("/api/runs", b'{"receptor":"/file"}', 422)
+        await check("/api/settings", b'{"advanced":{"allow_server_paths":true}}', 403)
+        await check("/api/libraries", b"", 403, "multipart/form-data; boundary=sample")
+        await check("/api/receptors", b"{}", 403)
+

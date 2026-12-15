@@ -3,11 +3,11 @@
 {% block head %}<script defer src="/ligandry/static/viewer.js"></script>{% endblock %}
 {% block content %}
   <div class="access-grid">
-    <section class="intro"><h1>{{ i18n.access_h1 }}</h1><p>{{ i18n.access_lead }}</p>{% include "viewer.html" %}</section>
+    <section class="intro"><h1>{{ i18n.access_h1 }}</h1><p>{{ i18n.access_lead }}</p>{% if request.GET.next != '/ligandry/workbench/' %}<p><a href="https://ligandry.amazoniaworks.com/ligandry/workbench/">{{ i18n.full_open }} ↗</a></p>{% endif %}{% include "viewer.html" %}</section>
     <section class="panel access"><h2>{% if register %}{{ i18n.access_panel_register }}{% else %}{{ i18n.access_panel_login }}{% endif %}</h2><p class="muted">{% if register %}{{ i18n.access_desc_register }}{% else %}{{ i18n.access_desc_login }}{% endif %}</p>
       <form method="post">{% csrf_token %}{{ form.as_div }}<button class="primary" type="submit">{% if register %}{{ i18n.access_submit_register }}{% else %}{{ i18n.access_submit_login }}{% endif %}</button></form>
       {% if register %}<p class="storage-note">{{ i18n.access_storage_note }}</p>{% endif %}
-      <p class="switch">{% if register %}{{ i18n.access_have_account }} <a href="{% url 'login' %}">{{ i18n.access_submit_login }}</a>{% else %}{{ i18n.access_first_visit }} <a href="{% url 'register' %}">{{ i18n.access_submit_register }}</a>{% endif %}</p>
+      <p class="switch">{% if register %}{{ i18n.access_have_account }} <a href="{% url 'login' %}{% if request.GET.next == '/ligandry/workbench/' %}?next=/ligandry/workbench/{% endif %}">{{ i18n.access_submit_login }}</a>{% else %}{{ i18n.access_first_visit }} <a href="{% url 'register' %}{% if request.GET.next == '/ligandry/workbench/' %}?next=/ligandry/workbench/{% endif %}">{{ i18n.access_submit_register }}</a>{% endif %}</p>
     </section>
   </div>
 {% endblock %}

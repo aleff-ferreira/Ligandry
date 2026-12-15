@@ -3,6 +3,7 @@ import time
 from datetime import timedelta
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from django.conf import settings
 from django.contrib.auth import login, logout
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.forms import AuthenticationForm
@@ -67,8 +68,9 @@ def set_language(request):
 
 @require_http_methods(["GET", "HEAD", "POST"])
 def access(request, register=False):
+    destination = "workbench" if request.GET.get("next") == "/ligandry/workbench/" else "home"
     if request.user.is_authenticated:
-        return redirect("home")
+        return redirect(destination)
     lang = getattr(request, "aw_lang", "pt-BR")
     copy = get_copy(lang)
     data = request.POST if request.method == "POST" else None
@@ -94,7 +96,7 @@ def access(request, register=False):
                 user = form.get_user()
             if not form.errors:
                 login(request, user)
-                return redirect("home")
+                return redirect(destination)
         status = 400
     return render(request, "access.html", {"form": form, "register": register}, status=status)
 
@@ -102,7 +104,22 @@ def access(request, register=False):
 @require_POST
 def sign_out(request):
     logout(request)
-    return redirect("login")
+    response = redirect("login")
+    response.delete_cookie(settings.BENCH_COOKIE, path="/")
+    response["Clear-Site-Data"] = '"cache", "storage"'
+    return response
+
+
+@login_required
+@require_safe
+def workbench(request):
+    # Only the dedicated host may bridge the path-scoped pilot session to the native SPA.
+    if request.get_host().split(":")[0] not in (settings.BENCH_HOST, "localhost", "127.0.0.1"):
+        return redirect("https://" + settings.BENCH_HOST + "/ligandry/workbench/")
+    response = redirect("/")
+    response.set_cookie(settings.BENCH_COOKIE, request.session.session_key,
+                        max_age=request.session.get_expiry_age(), secure=True, httponly=True, samesite="Lax")
+    return response
 
 
 @login_required

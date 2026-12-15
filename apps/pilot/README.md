@@ -6,13 +6,25 @@ The teaching target is the first biotin pocket of the biological tetramer in [PD
 
 Each submission uses Ligandry's preparation, grid builder, AutoDock-GPU adapter and result parser. It runs ten searches per molecule, reads the best completed pose, and saves scores, coordinates, seed, grid, engine version, device and input digests. CSV contains the ranking, PDBQT the best pose for each molecule, and JSON the full pilot record. The viewer draws heavy atoms and infers bonds by distance. Scores are model estimates in kcal/mol.
 
-## Accounts and jobs
+## Full workbench
+
+[Open the full workbench](https://ligandry.amazoniaworks.com/). Sign in or register with the same Ligandry account. The workbench is in English. The account page and the short example support English and Portuguese. If you enter through the institutional domain, the dedicated host asks for its own sign-in.
+
+Use non-confidential test data. Under **Targets**, upload a receptor. Under **Molecules**, upload an uncompressed ligand set. Choose **New screen**, select those inputs, set the search box and review the plan with AutoDock-GPU. **Screens** retains results, poses and exports. The account icon returns to the example and sign-out page.
+
+- Maximum request sizes are 16 MiB including multipart framing and 1 MiB for JSON. Use up to 32 ligands, a 45 Å maximum box edge, one replicate, up to 50 LGA runs and at most two workers. Start with the balanced preset. The server rejects out-of-range plans without changing their parameters.
+- Each account has one native process and a private data directory. Five workspaces can be active simultaneously. Idle processes exit after 15 minutes. The gateway checks for a 2 GiB workspace before accepting writes. A running job can temporarily exceed that threshold. After 30 days of inactivity the gateway removes the workspace. Download results you need to keep.
+- All docking shares a workstation lock with the example queue. Native jobs can be interrupted by workstation shutdown. Each batch has a 15-minute deadline. Installers, server paths, external lookups, remote backends, general scripting and unbounded batch operations are disabled here. Local installations retain their native capabilities.
+- One ASGI process validates the live Django session on every request, checks mutation origins, filters API routes and streams private events and results through account-specific Unix sockets. The site forwards no browser cookies to native processes. Never expose a native listener or the account data directory.
+- The web unit requires Linux [Landlock](https://docs.kernel.org/userspace-api/landlock.html) ABI 5 or higher and libseccomp. Isolated processes use filesystem allowlists and block outgoing connections. CUDA needs to name its own threads in procfs, so the launcher applies each batch's restrictions in its own process before reading command data. No elevated privileges are needed. Keep the installed engine and deployment read-only. If confinement or GPU setup fails, diagnose it in a separate preflight service.
+
+## Example accounts and jobs
 
 Django handles password hashing, sessions and CSRF protection. Registration takes a username and password. Results, submitted structures and downloads belong to the account that created them. The single GPU worker serializes jobs, restores an interrupted job to the queue, and removes results older than 30 days. The web service accepts one active job per account, up to twelve submissions in a rolling 24-hour period and twenty waiting jobs in total.
 
 ## Workstation setup
 
-Run these commands from the Ligandry checkout on the Linux station. The web service and GPU worker run from a separate checkout pinned to the deployed commit. The web process binds to loopback port 19460. A dedicated Cloudflare Tunnel connects that port to `ligandry.amazoniaworks.com`. Only this Django application is exposed. The native desktop server, installer, local file chooser, remote execution backends and account database are outside the HTTP interface.
+Run these commands from the Ligandry checkout on the Linux station. The web service and GPU worker run from a separate checkout pinned to the deployed commit. The web process binds to loopback port 19460. A dedicated Cloudflare Tunnel connects that port to `ligandry.amazoniaworks.com`. Only the authenticated gateway is exposed. Django serves the example and account forms below /ligandry/. The gateway serves the web build and the limited native API at the dedicated host root.
 
 ```bash
 umask 077
@@ -31,6 +43,11 @@ if [ ! -x "$pilot_software/venv/bin/python" ]; then
     uv venv "$pilot_software/venv" --python python3.12
 fi
 uv pip install --python "$pilot_software/venv/bin/python" --reinstall-package ligandry . -r apps/pilot/requirements.txt
+if [ ! -x "$pilot_software/bench-venv/bin/python" ]; then
+    uv venv "$pilot_software/bench-venv" --python /usr/bin/python3.12
+fi
+uv pip install --python "$pilot_software/bench-venv/bin/python" --reinstall-package ligandry '.[server]' -r apps/pilot/requirements.txt
+(cd apps/web && npm ci && VITE_LIGANDRY_HOSTED=1 LIGANDRY_WEB_OUT="$pilot_source/apps/pilot/workbench" npm run build)
 ```
 
 Create the private environment file once. The exclusive creation mode protects an existing deployment's signing key.
@@ -51,7 +68,7 @@ set +a
 "$pilot_software/venv/bin/ligandry" install --prefix "$LIGANDRY_HOME" --profile minimal --with autodock-gpu,rdkit-meeko -y
 "$pilot_software/venv/bin/python" apps/pilot/prepare_example.py
 "$pilot_software/venv/bin/python" apps/pilot/manage.py migrate
-"$pilot_software/venv/bin/python" apps/pilot/manage.py test pilot
+"$pilot_software/bench-venv/bin/python" apps/pilot/manage.py test pilot
 ```
 
 The web and worker service templates in `deploy/` use `@REPO_DIR@` for the pinned release checkout and `@PILOT_DIR@` for its `apps/pilot` directory. Install the rendered units in `~/.config/systemd/user/`. The worker has a read-only checkout and engine runtime, a writable private state directory, and local Unix sockets for GPU access. The local database and the signing key should be backed up together.

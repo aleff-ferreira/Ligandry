@@ -3,6 +3,10 @@
 {% block head %}<script defer src="/ligandry/static/viewer.js"></script>{% endblock %}
 {% block content %}
   <div class="page-heading"><h1>{{ i18n.home_h1 }}</h1><span class="signal {% if online %}online{% endif %}">{% if online %}{{ i18n.home_station_online }}{% else %}{{ i18n.home_station_offline }}{% endif %}</span></div>
+  <section class="panel full-bench">
+    <div><h2>{{ i18n.full_title }}</h2><p class="muted">{{ i18n.full_lead }}</p></div>
+    <a class="primary" href="https://ligandry.amazoniaworks.com{% url 'workbench' %}">{{ i18n.full_open }} ↗</a>
+  </section>
   <div class="bench-grid">
     <section class="panel">
       <h2>{{ i18n.home_new_screen }}</h2>

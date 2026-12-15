@@ -561,3 +561,8 @@ footer a {
   font-size: 13px;
   color: var(--muted);
 }
+
+.full-bench {display:flex;align-items:center;flex-wrap:wrap;gap:1rem 2rem;margin-bottom:1rem}
+.full-bench div {flex:1 1 26rem}
+.full-bench p {margin:0;max-width:86ch}
+.full-bench a {text-align:center;text-decoration:none}
