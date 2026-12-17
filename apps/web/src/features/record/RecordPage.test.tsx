@@ -232,8 +232,27 @@ async function mountRecord(record: unknown, { verify }: { verify?: unknown } = {
 }
 
 describe('RecordPage against the real record document', () => {
+  it('distinguishes assignments from the coordinator, preserving GPU zero and the runtime digest', async () => {
+    const runtime = 'sha256:' + '9'.repeat(64);
+    const { container } = await mountRecord(realRecord({ observed: { execution_nodes: {
+      'gnina/first': { node: 'alpha', gpu: { index: 0, name: 'Example GPU', driver: '123' }, runtime, gpu_checked_at: 1797550000 },
+      'gnina/second': { node: 'coordinator' },
+      'gnina/incomplete': { node: 'beta', gpu: { index: '0' } },
+    } } }));
+    const panel = container.querySelector('[data-record-hardware]');
+    expect(panel?.textContent).toContain('gnina/first');
+    expect(panel?.textContent).toContain('Alpha');
+    expect(panel?.textContent).toContain('GPU 0 · Example GPU');
+    expect(panel?.textContent).toContain('Coordinator');
+    expect(panel?.textContent).not.toContain('incomplete');
+    expect(panel?.textContent).toContain(runtime);
+    expect(panel?.textContent).toContain('GPU verified');
+    expect(screen.getByText('Coordinator fingerprint')).toBeTruthy();
+  });
+
   it('F260: prints the GPU and driver of a Record whose host lists GPU objects, never [object Object]', async () => {
     const { container } = await mountRecord(realRecord());
+    expect(container.querySelector('[data-record-hardware]')).toBeNull();
     const hostText = container.querySelector('[data-record-host]')?.textContent ?? '';
     expect(container.textContent).not.toContain('[object Object]');
     expect(hostText).toContain('NVIDIA GeForce RTX 5070 Laptop GPU');

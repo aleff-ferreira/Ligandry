@@ -1,0 +1,29 @@
+[Unit]
+Description=Ligandry compute pool broker
+After=network-online.target
+
+[Service]
+WorkingDirectory=@PILOT_DIR@
+ExecStart=%h/.local/share/amazoniaworks-ligandry/bench-venv/bin/python -IB @PILOT_DIR@/deploy/isolate.py broker /usr/bin/python3 -B -s -m compute_pool.broker --keys %h/.config/amazoniaworks-ligandry/compute --socket %h/.local/state/amazoniaworks-ligandry/pool/broker.sock
+Restart=on-failure
+RestartSec=4
+UMask=0077
+NoNewPrivileges=yes
+InaccessiblePaths=-/dev/nvidiactl -/dev/nvidia0 -/dev/nvidia-uvm -/dev/nvidia-uvm-tools
+PrivateTmp=yes
+ProtectHome=tmpfs
+ProtectSystem=strict
+BindReadOnlyPaths=%h/.local/share/amazoniaworks-ligandry/bench-venv @PILOT_DIR@/deploy/isolate.py @PILOT_DIR@/compute_pool %h/.config/amazoniaworks-ligandry/compute
+BindPaths=%h/.local/state/amazoniaworks-ligandry/pool
+ProtectControlGroups=yes
+ReadOnlyPaths=/sys /proc/sys
+SystemCallFilter=~@module @raw-io @reboot @swap
+LockPersonality=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+TasksMax=128
+MemoryMax=768M
+
+[Install]
+WantedBy=default.target

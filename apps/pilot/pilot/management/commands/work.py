@@ -18,7 +18,7 @@ log = logging.getLogger("pilot.worker")
 
 
 class Command(BaseCommand):
-    help = "Run the single GPU consumer for the registered-user pilot."
+    help = "Process the registered-user teaching examples."
 
     def handle(self, **options):
         os.environ.pop("LIGANDRY_PILOT_KEY", None)
@@ -27,7 +27,7 @@ class Command(BaseCommand):
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                raise CommandError("A worker already holds the GPU queue")
+                raise CommandError("A worker already holds the example queue")
             work = settings.STATE / "work"
             work.mkdir(exist_ok=True)
             for temp in work.glob("tmp*"):
@@ -52,9 +52,7 @@ class Command(BaseCommand):
                     time.sleep(1)
                     continue
                 try:
-                    with (settings.STATE / "gpu.lock").open("a") as gpu:
-                        fcntl.flock(gpu, fcntl.LOCK_EX)
-                        screen.result = run_screen(screen)
+                    screen.result = run_screen(screen)
                     screen.status = Screen.Status.DONE
                 except MoleculeError as exc:
                     screen.error = str(exc)

@@ -614,6 +614,23 @@ class Campaign:
                     "stopped_batch": self.stopped_batch, "epoch_reason": self.epoch_reason,
                     "failures": failures[:1000], "failures_total": len(failures),
                     "molecules": len(self.ligands), "prep_failed": len(self.ligand_errors)}
+        if os.environ.get("LIGANDRY_HOSTED") == "1" and os.environ.get("LIGANDRY_POOL_SOCKET"):
+            # host/devices describe the coordinator. Keep the actual hardware,
+            # runtime and arguments for each remotely executed unit separately.
+            placements = {}
+            for depth in ("*/*", "*/*/*"):
+                for path in sorted(self.workdir.glob(depth + "/.ligandry-placement.json")):
+                    try:
+                        if path.is_symlink() or not path.is_file() or path.stat().st_size > 32768:
+                            continue
+                        item = json.loads(path.read_bytes())
+                        unit = path.parent.relative_to(self.workdir)
+                        if isinstance(item, dict) and item.get("engine") == unit.parts[0]:
+                            placements[str(unit)] = item
+                    except (OSError, ValueError):
+                        continue
+            if placements:
+                observed["execution_nodes"] = placements
         if meta.get("bucket_runs"):                                  # what each band of free bonds ran with, where the Plan has different values per band
             observed["buckets"] = meta["bucket_runs"]
         if meta.get("retype"):                                       # what was applied, not only what the plan asked for (ligandry/natz.py)

@@ -304,7 +304,9 @@ def prepare_environment(request: Dict[str, Any]) -> None:
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     if request.get("device") is not None and os.environ.get("LIGANDRY_CELLGEMMA_STUB") != "1":
-        os.environ["CUDA_VISIBLE_DEVICES"] = str(int(request["device"]))
+        # A hosted worker has already isolated its one card by UUID.
+        if os.environ.get("LIGANDRY_HOSTED") != "1" or not os.environ.get("CUDA_VISIBLE_DEVICES", "").startswith("GPU-"):
+            os.environ["CUDA_VISIBLE_DEVICES"] = str(int(request["device"]))
 
 
 def run(request: Dict[str, Any], workdir: Path, emit: Optional[Emit] = None, core: Any = None,

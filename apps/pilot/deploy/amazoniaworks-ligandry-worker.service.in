@@ -1,12 +1,12 @@
 [Unit]
-Description=Ligandry single GPU queue
+Description=Ligandry teaching example queue
 After=network.target
 [Service]
 WorkingDirectory=@PILOT_DIR@
 EnvironmentFile=%h/.config/amazoniaworks-ligandry/pilot.env
 Environment=OMP_NUM_THREADS=2
 Environment=OPENBLAS_NUM_THREADS=1
-ExecStart=%h/.local/share/amazoniaworks-ligandry/venv/bin/python manage.py work
+ExecStart=%h/.local/share/amazoniaworks-ligandry/bench-venv/bin/python -IB @PILOT_DIR@/deploy/isolate.py worker %h/.local/share/amazoniaworks-ligandry/venv/bin/python manage.py work
 Restart=always
 RestartSec=3
 UMask=0077
@@ -14,7 +14,7 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectHome=tmpfs
 ProtectSystem=strict
-BindReadOnlyPaths=@REPO_DIR@ %h/.local/share/amazoniaworks-ligandry/venv %h/.local/share/amazoniaworks-ligandry/runtime
+BindReadOnlyPaths=%h/.local/share/amazoniaworks-ligandry/bench-venv @REPO_DIR@ %h/.local/share/amazoniaworks-ligandry/venv %h/.local/share/amazoniaworks-ligandry/runtime
 BindPaths=%h/.local/state/amazoniaworks-ligandry
 RestrictAddressFamilies=AF_UNIX
 MemoryMax=3G
