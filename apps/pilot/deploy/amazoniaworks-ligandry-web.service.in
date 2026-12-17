@@ -9,7 +9,7 @@ Environment=PYTHONPATH=@REPO_DIR@
 Environment=LIGANDRY_WEB_DIR=@PILOT_DIR@/workbench
 Environment=OPENBLAS_NUM_THREADS=1
 Environment=PYTHONDONTWRITEBYTECODE=1
-ExecStart=%h/.local/share/amazoniaworks-ligandry/bench-venv/bin/python -m uvicorn pilot.gateway:application --host 127.0.0.1 --port 19460 --workers 1 --no-access-log --no-proxy-headers --ws none --limit-concurrency 120 --timeout-graceful-shutdown 12
+ExecStart=%h/.local/share/amazoniaworks-ligandry/bench-venv/bin/python -IB @PILOT_DIR@/deploy/isolate.py web %h/.local/share/amazoniaworks-ligandry/bench-venv/bin/python -m uvicorn pilot.gateway:application --host 127.0.0.1 --port 19460 --workers 1 --no-access-log --no-proxy-headers --ws none --limit-concurrency 120 --timeout-graceful-shutdown 12
 Restart=on-failure
 RestartSec=3
 UMask=0077

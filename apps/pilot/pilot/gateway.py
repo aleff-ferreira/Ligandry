@@ -26,7 +26,7 @@ from django.contrib.auth import get_user
 from django.contrib.sessions.backends.db import SessionStore
 from django.db import close_old_connections
 from ligandry.api.app import SPAFiles, web_dir
-from . import workspaces
+from . import capacity, workspaces
 
 files = SPAFiles(directory=str(web_dir()), html=True)
 MAX_UPLOAD = 16 << 20
@@ -183,6 +183,10 @@ async def gateway(scope, receive, send):
             if path.startswith("/api/"):
                 raise HTTPException(401, "Sign in to the Ligandry workbench.")
             response = RedirectResponse("/ligandry/workbench/", status_code=302, headers=PRIVATE)
+        elif path == "/api/compute-pool":
+            if req.method != "GET":
+                raise HTTPException(405, "Read-only capacity snapshot.")
+            response = JSONResponse(await asyncio.to_thread(capacity.snapshot), headers=PRIVATE)
         elif path.startswith("/api/"):
             return await proxy(req, send, account, key)
         else:

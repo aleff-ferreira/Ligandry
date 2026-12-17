@@ -4,12 +4,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 import { api, asAppError, keys, recordQuery, runQuery, unwrap } from '../../shared/api';
-import { formatHash, formatRelative } from '../../shared/lib';
+import { formatAbsolute, formatHash, formatRelative } from '../../shared/lib';
 import { copy } from '../../shared/messages';
 import { ScreenRoute } from '../../shared/run-state';
 import { useBreadcrumb } from '../../shared/shell';
 import { Banner, Button, CodeBlock, CopyField, EngineChip, ErrorPanel, Skeleton, StatusPill, Tag, TextArea, useCopy, useToast, type StateKind } from '../../shared/ui';
-import { hostLine, type RecordHost } from './host';
+import { assignmentsOf, hostLine, type Assignment, type RecordHost } from './host';
 import { bibtexOf, methodsNeedsChoice } from './methods';
 import { seedList, seedRowsOf, verifyOutcome, verifyRowsOf, type Verdict, type VerifyDocLike } from './verification';
 
@@ -28,6 +28,37 @@ const VERDICT_WORD: Record<Verdict, () => string> = {
  */
 export function RecordPage() {
   return <ScreenRoute>{(id) => <RecordView key={id} id={id} />}</ScreenRoute>;
+}
+
+function BatchHardware({ rows }: { rows: Assignment[] }) {
+  return (
+    <section className="panel space-y-2 p-5 text-sm" data-record-hardware="">
+      <h2 className="text-base font-[600] text-ink">{copy('ui.record_page.assigned')}</h2>
+      <ul className="divide-y divide-line">
+        {rows.map(({ unit, node, gpu, runtime, checked }) => (
+          <li key={unit} className="space-y-1 py-2">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+              <span className="mono min-w-0 break-all text-xs text-ink-2">{unit}</span>
+              <span className="inline-flex flex-wrap items-baseline gap-x-3">
+                <strong>{node === 'coordinator' ? copy('ui.pool.host') : node[0]?.toUpperCase() + node.slice(1)}</strong>
+                {gpu ? <span>{copy('ui.record_page.card', { index: gpu.index, name: gpu.name })}</span> : null}
+              </span>
+            </div>
+            {runtime && gpu ? (
+              <details className="text-xs text-ink-2">
+                <summary className="cursor-pointer rounded-1 py-1">{copy('ui.record_page.runtime')}</summary>
+                <div className="my-2 flex flex-wrap gap-x-4 gap-y-1">
+                  <span>{copy('ui.record_page.driver', { version: gpu.driver })}</span>
+                  {checked ? <span>{copy('ui.record_page.hardware_check', { when: formatAbsolute(checked * 1000) })}</span> : null}
+                </div>
+                <CopyField what={copy('ui.record_page.runtime')} value={runtime} />
+              </details>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
 }
 
 function RecordView({ id }: { id: string }) {
@@ -108,6 +139,7 @@ function RecordView({ id }: { id: string }) {
     sentence_past?: string;
     versions?: Record<string, unknown>;
     observed?: {
+      execution_nodes?: unknown;
       versions?: Record<string, unknown> & { tools?: Record<string, unknown> };
     } | null;
     host?: RecordHost;
@@ -147,6 +179,7 @@ function RecordView({ id }: { id: string }) {
     return out;
   })();
   const ligandryComp = (data.environment?.components ?? []).find((c) => c.id === 'ligandry');
+  const assignments = assignmentsOf(data.observed?.execution_nodes);
   const hostInfo = data.environment?.host ?? data.host;
   const commandLines = (data.commands ?? []).map((cmd) => cmd.argv.join(' '));
   const decisions = data.decisions ?? [];
@@ -374,9 +407,11 @@ function RecordView({ id }: { id: string }) {
         ) : null}
       </section>
 
+      {assignments.length ? <BatchHardware rows={assignments} /> : null}
+
       {hostInfo ? (
         <section className="space-y-2 panel p-5 text-sm">
-          <h2 className="text-base font-[600] text-ink">{copy('ui.record_page.host')}</h2>
+          <h2 className="text-base font-[600] text-ink">{assignments.length ? copy('ui.record_page.coordinator') : copy('ui.record_page.host')}</h2>
           <p className="mono text-xs text-ink-2" data-record-host="">
             {hostLine(hostInfo as RecordHost)}
           </p>

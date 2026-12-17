@@ -116,7 +116,8 @@ def main():
         raise FileNotFoundError("The ESM-2 contact-regression checkpoint is missing")
 
     env = os.environ.copy()
-    env["CUDA_VISIBLE_DEVICES"] = str(args.device)
+    if env.get("LIGANDRY_HOSTED") != "1" or not env.get("CUDA_VISIBLE_DEVICES", "").startswith("GPU-"):
+        env["CUDA_VISIBLE_DEVICES"] = str(args.device)
     import_paths = [str(source), str(source/"esm")]
     if env.get("PYTHONPATH"):
         import_paths.append(env["PYTHONPATH"])

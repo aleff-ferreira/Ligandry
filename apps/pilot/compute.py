@@ -35,17 +35,22 @@ def available_mib():
         return 0
 
 
-def reserve(gpu, reply, minimum=0, log=None):
+def reserve(gpu, reply, minimum=0, log=None, remote=None):
     """Never hold the GPU lock while waiting for another application to release VRAM."""
     disconnected = select.poll()
     disconnected.register(reply, select.POLLRDHUP | select.POLLHUP | select.POLLERR)
     deadline = time.monotonic() + 900
-    notice = 0.0
+    notice = next_remote = 0.0
     while not disconnected.poll(0):
         if time.monotonic() >= deadline:
             if log:
                 log.write(b"GPU queue timed out. No compute started. Try again later.\n")
             return False
+        if remote is not None and time.monotonic() >= next_remote:
+            assignment = remote()
+            if assignment:
+                return assignment
+            next_remote = time.monotonic() + 8
         try:
             fcntl.flock(gpu, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -95,7 +100,7 @@ def launch_spec(programs, prefix, root, folder, argv):
     env.update(USER="ligandry", LOGNAME="ligandry", TORCHINDUCTOR_CACHE_DIR=str(Path(env["TMPDIR"]) / "inductor"),
                TRITON_CACHE_DIR=str(Path(env["TMPDIR"]) / "triton"))
     # No inherited access to the queue, user-supplied Python program or shell.
-    for name in ("LIGANDRY_GPU_FD", "LIGANDRY_GPU_CLIENT", "LIGANDRY_GPU_LOCK"):
+    for name in ("LIGANDRY_GPU_FD", "LIGANDRY_GPU_CLIENT", "LIGANDRY_GPU_LOCK", "LIGANDRY_POOL_SOCKET"):
         env.pop(name, None)
     if key == "vina-gpu" and Path("/etc/OpenCL/vendors/nvidia.icd").is_file():
         # Prefer the installed NVIDIA driver. PoCL writes into the read-only
@@ -134,9 +139,14 @@ def launch_spec(programs, prefix, root, folder, argv):
 def serve(control, confine, ipc):
     prefix = Path(os.environ["LIGANDRY_HOME"])
     programs = commands(prefix)
+    pool = os.environ.get("LIGANDRY_POOL_SOCKET")
+    if pool:
+        from compute_pool import client
+        if client.TICKETS != TICKETS:
+            raise RuntimeError("Compute pool protocol mismatch")
     while True:
         # Only the native station has the peer. Never bind a listening port or parse
-        # command data in the supervisor. One batch at a time on this station.
+        # command data in the supervisor. Each dispatcher owns at most one lease.
         packet, fds, _, _ = socket.recv_fds(control, 1, 2)
         if not packet:
             return
@@ -148,11 +158,16 @@ def serve(control, confine, ipc):
         # A paused screen holds no slot between batches. The example worker uses the same file.
         with socket.socket(fileno=fds[0]) as reply, os.fdopen(fds[1], "wb", buffering=0) as log, \
                 open(os.environ["LIGANDRY_GPU_LOCK"], "rb") as gpu:
-            if packet[0] >= len(TICKETS):
+            ticket = packet[0] & 0x7f
+            if ticket >= len(TICKETS):
                 continue
-            engine_id = TICKETS[packet[0]]
+            engine_id = TICKETS[ticket]
+            dispatch = None
+            if pool and not packet[0] & 0x80:
+                dispatch = lambda: client.lease(pool, engine_id)
             try:
-                if not reserve(gpu, reply, MINIMUM[engine_id], log):
+                assignment = reserve(gpu, reply, MINIMUM[engine_id], log, dispatch)
+                if not assignment:
                     continue
             except (BrokenPipeError, ConnectionResetError):
                 continue
@@ -172,9 +187,21 @@ def serve(control, confine, ipc):
                     cwd, env = launch_spec(programs, prefix, root, folder, argv)
                     os.chdir(cwd)
                     reply.close()
+                    if assignment is not True:
+                        os._exit(client.execute(assignment, engine_id, folder, argv))
+                    if pool:
+                        client.receipt(Path(folder), {"node": "coordinator", "engine": engine_id,
+                                                       "state": "assigned", "command": argv})
+                        os.write(1, b"Processing on the local workstation.\n")
                     os.execve(argv[0], argv, env)
                 except BaseException:
+                    if assignment is not True:
+                        os.write(1, b"Worker connection interrupted or output rejected. The batch was not retried.\n")
                     os._exit(126)
+            if assignment is not True:
+                # The confined child must be the sole remaining owner. Closing its
+                # stream on cancellation tells ssh to release the worker as well.
+                assignment[0].close()
             log.close()
             deadline = time.monotonic() + 900
             while True:
@@ -198,13 +225,17 @@ def serve(control, confine, ipc):
 
 def start(confine, ipc):
     supervisor, client = socket.socketpair(type=socket.SOCK_SEQPACKET)
-    pid = os.fork()
-    if pid == 0:
-        client.close()
-        try:
-            serve(supervisor, confine, ipc)
-        finally:
-            os._exit(0)
+    # The hosted plan permits at most two concurrent workers per account.
+    # Each receives an atomic ticket and private descriptors. The local GPU
+    # retains its original single lock across stations and the example queue.
+    for _ in range(2 if os.environ.get("LIGANDRY_POOL_SOCKET") else 1):
+        pid = os.fork()
+        if pid == 0:
+            client.close()
+            try:
+                serve(supervisor, confine, ipc)
+            finally:
+                os._exit(0)
     supervisor.close()
     os.environ["LIGANDRY_GPU_FD"] = str(client.detach())
     os.environ["LIGANDRY_GPU_CLIENT"] = str(Path(__file__).resolve())
@@ -216,7 +247,20 @@ if __name__ == "__main__":
         with local, remote:
             path = Path(sys.argv[1])
             engine_id = next(key for key in TICKETS if key in path.parts)
-            socket.send_fds(control, [bytes([TICKETS.index(engine_id)])], [remote.fileno(), 1])
+            ticket = TICKETS.index(engine_id)
+            if os.environ.get("LIGANDRY_POOL_SOCKET"):
+                # The isolated launcher may read this package, but cannot list
+                # its parent (which also contains the gateway and settings).
+                import importlib.util
+                init = Path(__file__).resolve().with_name("compute_pool") / "__init__.py"
+                spec = importlib.util.spec_from_file_location("compute_pool", init)
+                module = importlib.util.module_from_spec(spec)
+                sys.modules["compute_pool"] = module
+                spec.loader.exec_module(module)
+                from compute_pool.client import eligible
+                if not eligible(engine_id, os.getcwd(), sys.argv[1:]):
+                    ticket |= 0x80
+            socket.send_fds(control, [bytes([ticket])], [remote.fileno(), 1])
             remote.close()
             local.sendall(json.dumps([os.getcwd(), sys.argv[1:]]).encode())
             result = local.recv(32)

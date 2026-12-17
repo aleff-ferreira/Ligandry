@@ -90,30 +90,32 @@ export function TopBar({ onPalette, onWhy, signedIn }: { onPalette: () => void; 
   const status = useStatusPoll(signedIn);
   const needs = status?.needs_you ?? 0;
   return (
-    <header className="app-top topbar flex items-center gap-1.5 border-b border-line bg-surface-1 px-[var(--gutter)] sm:gap-3">
+    <header className="app-top topbar flex items-center gap-1.5 border-b border-line bg-surface-1 px-[var(--gutter)] max-[400px]:gap-0.5 max-[400px]:px-2 sm:gap-3">
       <Link to="/" className="inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center gap-2.5 no-underline sm:justify-start" aria-label={copy('ui.app.name')}>
         <BrandMark />
         <span className="wordmark hidden sm:inline">{copy('ui.app.name')}</span>
       </Link>
       <span className="hidden h-5 w-px shrink-0 bg-line-2 sm:block" aria-hidden="true" />
-      <Breadcrumb crumbs={crumbs} className="min-w-0 flex-1" />
-      {/* One control, two shapes: a wide trigger from 640 px, an icon below it. The display switch lives on a wrapper
+      <Breadcrumb crumbs={crumbs} className="min-w-0 flex-1 max-[360px]:[&>ol]:sr-only" />
+      {/* One control, two shapes: a wide trigger from 800 px, an icon below it. The display switch lives on a wrapper
           because a utility class cannot override the Button's own `inline-flex` (both are single classes, 8.14). */}
-      <span className="hidden shrink-0 sm:flex sm:min-w-56">
+      <span className="hidden shrink-0 min-[800px]:flex min-[800px]:min-w-56">
         <Button variant="secondary" size="sm" onClick={onPalette} aria-label={copy('ui.topbar.palette_label')} icon={<Search size={14} />} className="w-full justify-between text-ink-3">
           <span>{copy('ui.topbar.palette')}</span>
           <Kbd keys="ctrl+k" />
         </Button>
       </span>
-      <span className="flex shrink-0 sm:hidden">
+      <span className="flex shrink-0 min-[800px]:hidden">
         <IconButton label={copy('ui.topbar.palette_label')} variant="ghost" onClick={onPalette}>
           <Search size={18} />
         </IconButton>
       </span>
       <GpuChip status={status} />
       {/* Until the first status arrives nothing is known: "Nothing needs you" would be a claim, so the chip keeps its place and is not shown. */}
-      <Link to="/screens" className={cn('inline-flex h-8 shrink-0 items-center rounded-pill border px-2 text-xs no-underline sm:px-3', needs ? 'border-ink text-ink' : 'border-line-2 text-ink-3', !status && 'invisible')} aria-label={needs ? copy('ui.topbar.needs_you', { count: needs }) : copy('ui.topbar.needs_you_none')} data-needs-you={needs}>
-        <StatusPill kind="decision" word={needs ? copy('ui.topbar.needs_you', { count: needs }) : copy('ui.topbar.needs_you_none')} />
+      <Link to="/screens" className={cn('inline-flex h-8 shrink-0 items-center rounded-pill border px-2 text-xs no-underline max-[360px]:px-1.5 sm:px-3', needs ? 'border-ink text-ink' : 'border-line-2 text-ink-3', !status && 'invisible')} aria-label={needs ? copy('ui.topbar.needs_you', { count: needs }) : copy('ui.topbar.needs_you_none')} data-needs-you={needs}>
+        <StatusPill kind="decision" className="max-lg:hidden" word={needs ? copy('ui.topbar.needs_you', { count: needs }) : copy('ui.topbar.needs_you_none')} />
+        <StatusPill kind="decision" className="max-[400px]:hidden lg:hidden" word={needs ? copy('ui.topbar.compact_tasks', { count: needs }) : copy('ui.topbar.compact_clear')} />
+        <StatusPill kind="decision" className="min-[400px]:hidden" word={String(needs)} />
       </Link>
       <NoticesBell enabled={signedIn} />
       <InstallPill enabled={signedIn} active={Boolean(status?.install) && status?.install?.status !== 'interrupted'} />

@@ -12,6 +12,7 @@ export const keys = {
   session: () => [...keys.all, 'session'] as const,
   system: () => [...keys.all, 'system'] as const,
   status: () => [...keys.all, 'status'] as const,
+  computePool: () => [...keys.all, 'compute-pool'] as const,
   home: () => [...keys.all, 'home'] as const,
   /** The whole notices list of the bell. It sits under `home`, so whatever asks Home to be read again (a snooze, a reset) asks for this list too. */
   attention: () => [...keys.all, 'home', 'attention'] as const,

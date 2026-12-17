@@ -6,7 +6,7 @@ import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRou
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AppError, api, homeQuery, type HomeDoc } from '../../shared/api';
+import { AppError, api, computePoolQuery, homeQuery, type ComputePool, type HomeDoc } from '../../shared/api';
 import type * as ShellModule from '../../shared/shell';
 import { DEFAULT_APPEARANCE, useUiStore } from '../../shared/shell';
 import { ToastProvider, TooltipProvider } from '../../shared/ui';
@@ -42,10 +42,11 @@ const home = (over: Partial<HomeDoc> = {}): HomeDoc => ({
   ...over,
 });
 
-async function renderHome(doc: HomeDoc) {
+async function renderHome(doc: HomeDoc, pool?: ComputePool) {
   window.scrollTo = (() => undefined) as typeof window.scrollTo;
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, refetchOnMount: false, refetchOnWindowFocus: false } } });
   qc.setQueryData(homeQuery().queryKey, doc);
+  if (pool) qc.setQueryData(computePoolQuery().queryKey, pool);
   const root = createRootRoute({ component: () => <Outlet /> });
   const index = createRoute({ getParentRoute: () => root, path: '/', component: HomePage });
   const wizard = createRoute({ getParentRoute: () => root, path: '/screens/new', component: () => <div data-testid="wizard">wizard</div> });
@@ -72,6 +73,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 describe('the primary card and the computer', () => {
@@ -191,5 +193,46 @@ describe('the Workbench Bridge', () => {
     expect(within(panel('Install')).getByText(/Installing GNINA/)).not.toBeNull();
     expect(within(panel('Install')).getByText(/43%/)).not.toBeNull();
     expect(within(panel('Running')).getByText('Nothing is running.')).not.toBeNull();
+  });
+});
+
+describe('the registered workstation pool', () => {
+  it('never queries hosted capacity on desktop', async () => {
+    vi.stubEnv('VITE_LIGANDRY_HOSTED', '0');
+    const { qc } = await renderHome(home());
+    expect(qc.getQueryState(computePoolQuery().queryKey)?.fetchStatus).toBe('idle');
+    expect(document.querySelector('[data-compute-pool]')).toBeNull();
+  });
+
+  it('discloses worker availability, memory and local fallback on demand', async () => {
+    vi.stubEnv('VITE_LIGANDRY_HOSTED', '1');
+    await renderHome(home(), {
+      checked: 1700000000, ready: 1, total: 2, nodes: [
+        { name: 'First worker', online: true, cpu_threads: 16, ram_mib: 32768, gpus: [
+          { index: 0, name: 'Card A', memory_mib: 16384, ready: false },
+          { index: 1, name: 'Card B', memory_mib: 24576, ready: true },
+        ] },
+        { name: 'Second worker', online: false, gpus: [] },
+      ],
+    });
+    const label = screen.getByText('Remote GPUs · 1 of 2 ready');
+    const details = label.closest('details');
+    expect(details?.open).toBe(false);
+    await userEvent.click(label);
+    expect(details?.open).toBe(true);
+    expect(screen.getByText('16 CPU threads · 32 GiB RAM')).not.toBeNull();
+    expect(screen.getByText('Offline')).not.toBeNull();
+    expect(screen.getByText('Unavailable')).not.toBeNull();
+    expect(screen.getByText('24 GiB')).not.toBeNull();
+    expect(screen.getByText(/the job can use the coordinator/)).not.toBeNull();
+    await userEvent.click(label);
+    expect(details?.open).toBe(false);
+  });
+
+  it('does not mistake a stale snapshot for available GPUs', async () => {
+    vi.stubEnv('VITE_LIGANDRY_HOSTED', '1');
+    await renderHome(home(), { checked: null, nodes: [], ready: 0, total: 0 });
+    expect(screen.getByText('Remote capacity unavailable')).not.toBeNull();
+    expect(document.querySelector('[data-primary-card]')).not.toBeNull();
   });
 });

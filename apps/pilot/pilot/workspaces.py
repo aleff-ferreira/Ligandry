@@ -11,7 +11,7 @@ from pathlib import Path
 import httpx
 from django.conf import settings
 
-MAX_STATIONS = 5
+MAX_STATIONS = 7 if os.environ.get("LIGANDRY_POOL_SOCKET") else 5
 IDLE = 15 * 60
 RETENTION = 30 * 86400
 MAX_BYTES = 2 << 30
@@ -83,6 +83,8 @@ class Station:
                    LIGANDRY_GPU_LOCK=str(settings.STATE / "gpu.lock"),
                    LIGANDRY_DATA=str(home), LIGANDRY_HOSTED="1", OMP_NUM_THREADS="2", OPENBLAS_NUM_THREADS="1",
                    CUDA_VISIBLE_DEVICES="0", XDG_CACHE_HOME=str(tmp / "cache"))
+        if os.environ.get("LIGANDRY_POOL_SOCKET"):
+            env["LIGANDRY_POOL_SOCKET"] = os.environ["LIGANDRY_POOL_SOCKET"]
         proc = await asyncio.create_subprocess_exec(*command(ipc), env=env, cwd=home, stdin=asyncio.subprocess.DEVNULL)
         socket = ipc / "api.sock"
         client = httpx.AsyncClient(base_url="http://127.0.0.1:8000", timeout=100, trust_env=False,

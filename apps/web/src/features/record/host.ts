@@ -33,3 +33,34 @@ export function hostLine(host: RecordHost): string {
     .filter(Boolean)
     .join(' · ');
 }
+
+/** A receipt describes assignment, including batches stopped before returning.
+ * Older records have no receipt. Never infer execution from the coordinator GPU. */
+export interface Assignment {
+  unit: string;
+  node: string;
+  gpu?: { name: string; index: number; driver: string };
+  checked?: number;
+  runtime?: string;
+}
+
+export function assignmentsOf(value: unknown): Assignment[] {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
+  const rows: Assignment[] = [];
+  for (const [unit, raw] of Object.entries(value)) {
+    if (!raw || typeof raw !== 'object') continue;
+    const { node, gpu, runtime, gpu_checked_at: checked } = raw;
+    if (typeof node !== 'string' || !/^[a-z][a-z0-9-]{0,23}$/.test(node)) continue;
+    if (node === 'coordinator') {
+      rows.push({ unit, node });
+      continue;
+    }
+    if (typeof gpu?.name !== 'string' || !Number.isInteger(gpu.index) || gpu.index < 0 || typeof gpu.driver !== 'string') continue;
+    rows.push({
+      unit, node, gpu,
+      runtime: typeof runtime === 'string' && /^sha256:[0-9a-f]{64}$/.test(runtime) ? runtime : undefined,
+      checked: Number.isSafeInteger(checked) && checked > 0 && checked < 8640000000000 ? checked : undefined,
+    });
+  }
+  return rows;
+}

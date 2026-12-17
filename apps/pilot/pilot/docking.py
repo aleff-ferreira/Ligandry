@@ -1,7 +1,9 @@
+import fcntl
 import hashlib
 import json
 import math
 import os
+import signal
 import subprocess
 import tempfile
 import time
@@ -31,6 +33,47 @@ def digest(path):
 @lru_cache(maxsize=1)
 def scene():
     return json.loads((settings.STATE / "example" / "scene.json").read_text())
+
+
+def _deadline(*_):
+    raise TimeoutError("Example worker timeout")
+
+
+def execute_example(engine, batch, exe, prefix):
+    """Keep the example adapter and evaluation budget identical on all stations."""
+    argv = engine.build_batch_command(batch, exe)
+    pool = os.environ.get("LIGANDRY_POOL_SOCKET")
+    if pool:
+        from compute_pool import client, contract
+
+        args = argv[3:]
+        inputs = contract.prepared_maps(batch.workdir)
+        contract.invocation("autodock-gpu", inputs, args)
+        remote = client.lease(pool, "autodock-gpu")
+        if remote:
+            stream, info = remote
+            with stream:
+                # The example publishes a binary digest. Admit only the identical build.
+                if info.get("executable_sha256") == digest(exe):
+                    chunks = []
+                    previous = signal.signal(signal.SIGALRM, _deadline)
+                    try:
+                        signal.alarm(180)
+                        rc = client.exchange(stream, "autodock-gpu", batch.workdir, args, inputs, None, chunks.append)
+                    finally:
+                        signal.alarm(0)
+                        signal.signal(signal.SIGALRM, previous)
+                    if rc:
+                        raise RuntimeError("Example worker failed")
+                    return "".join(chunks), {key: info[key] for key in ("node", "runtime", "gpu", "verified_at")}
+    # No remote lease. Serialize local execution with the full workbench.
+    with (settings.STATE / "gpu.lock").open("a") as gpu:
+        fcntl.flock(gpu, fcntl.LOCK_EX)
+        done = subprocess.run(
+            argv, cwd=batch.workdir, stdin=subprocess.DEVNULL, env={**os.environ, **engine.environment(prefix)},
+            capture_output=True, text=True, timeout=180, check=True,
+        )
+    return done.stdout, {"node": "coordinator"}
 
 
 def run_screen(screen):
@@ -89,18 +132,9 @@ def run_screen(screen):
         }
         batch = BatchSpec(receptor, ligands, wd / "dock", box, params)
         engine.prepare_batch(batch)
-        done = subprocess.run(
-            engine.build_batch_command(batch, exe),
-            cwd=batch.workdir,
-            stdin=subprocess.DEVNULL,
-            env={**os.environ, **engine.environment(prefix)},
-            capture_output=True,
-            text=True,
-            timeout=180,
-            check=True,
-        )
+        stdout, placement = execute_example(engine, batch, exe, prefix)
         rows = []
-        for result in engine.parse_batch(batch, done.stdout):
+        for result in engine.parse_batch(batch, stdout):
             if (
                 result.error
                 or result.score is None
@@ -138,9 +172,10 @@ def run_screen(screen):
             "ligands_sha256": {lig.name: digest(lig.path) for lig in ligands},
             "ligandry": __version__,
             "engine": "AutoDock-GPU",
-            "version": adg_log.version(done.stdout),
+            "version": adg_log.version(stdout),
             "executable_sha256": digest(exe),
-            "device": adg_log.device(done.stdout),
+            "device": adg_log.device(stdout),
+            "execution": placement,
             "seed": screen.seed,
             "runs_per_molecule": RUNS,
             "evaluations_per_run": EVALUATIONS,

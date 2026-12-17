@@ -23,6 +23,8 @@ def confine(ipc: Path, *, cuda=False):
     access.allow("/etc/ld.so.cache", "/proc/meminfo", "/proc/cpuinfo", "/proc/stat", "/proc/version", "/proc/sys/vm/mmap_min_addr",
                  "/etc/os-release", os.environ["LIGANDRY_GPU_LOCK"], rules=FS.READ_FILE)
     access.allow(Path(__file__).with_name("compute.py"), rules=FS.READ_FILE)
+    if os.environ.get("LIGANDRY_POOL_SOCKET"):
+        access.allow(Path(__file__).with_name("compute_pool"), rules=read)
     if cuda:
         if Path("/etc/OpenCL/vendors").is_dir():
             access.allow("/etc/OpenCL/vendors", rules=read)

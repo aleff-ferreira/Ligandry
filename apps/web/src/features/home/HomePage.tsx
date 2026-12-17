@@ -3,8 +3,9 @@
 // no dashboard tile (AC-HOME-04); the Workbench Bridge is a Settings choice and shows the fixed panels of 2.5.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { api, asAppError, homeQuery, keys, statusQuery, unwrap, type HomeDoc } from '../../shared/api';
-import { formatBytes, formatCount, formatPercent, formatRelative, formatAbsolute } from '../../shared/lib';
+import { ChevronDown } from 'lucide-react';
+import { api, asAppError, computePoolQuery, homeQuery, keys, statusQuery, unwrap, type ComputePool, type HomeDoc } from '../../shared/api';
+import { formatBytes, formatClock, formatCount, formatPercent, formatRelative, formatAbsolute } from '../../shared/lib';
 import { copy, copyCode } from '../../shared/messages';
 import { useBreadcrumb, useFixRunner, useUiStore } from '../../shared/shell';
 import { Banner, Button, ContourField, EngineChip, ErrorPanel, Legend, Skeleton, SpectrumRule, StatusPill, Tag, type StateKind } from '../../shared/ui';
@@ -336,11 +337,60 @@ function WorkflowStrip() {
   );
 }
 
+function HostedCapacity({ pool, pending }: { pool: ComputePool | undefined; pending: boolean }) {
+  const ready = pool?.total ? copy('ui.pool.ready', { ready: pool.ready, total: pool.total }) : copy('ui.pool.unknown');
+  return (
+    <section className="panel-well space-y-2 px-4 py-3 text-sm" data-compute-pool="">
+      <details className="group">
+        <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-1">
+          <strong>{copy('ui.home.hosted')}</strong>
+          <span className="readout inline-flex items-center gap-2 text-xs text-ink-2">
+            {pending ? copy('ui.pool.checking') : ready}
+            <ChevronDown size={14} className="group-open:rotate-180" aria-hidden="true" />
+          </span>
+        </summary>
+        <div className="mt-2 grid gap-x-6 gap-y-4 border-y border-line py-3 lg:grid-cols-2">
+          {pool?.nodes.map((node) => (
+            <section key={node.name} className="min-w-0">
+              <div className="mb-1 flex flex-wrap items-baseline justify-between gap-x-2">
+                <h3 className="font-semibold">{node.name}</h3>
+                <span className="text-xs text-ink-2">
+                  {node.online && node.cpu_threads && node.ram_mib
+                    ? copy('ui.pool.details', { threads: node.cpu_threads, ram: Math.round(node.ram_mib / 1024) })
+                    : copy('ui.pool.offline')}
+                </span>
+              </div>
+              <ul className="divide-y divide-line">
+                {node.gpus.map((card) => (
+                  <li key={card.index} className="flex flex-wrap items-center gap-x-2 gap-y-1 py-1 text-xs">
+                    <span className="readout text-ink-3">{copy('ui.pool.card', { index: card.index })}</span>
+                    <span>{card.name}</span>
+                    <span className="readout text-ink-2">{copy('ui.pool.memory', { memory: Math.round(card.memory_mib / 1024) })}</span>
+                    <span className="ml-auto inline-flex items-center gap-1.5 text-ink-2">
+                      <span aria-hidden="true" className={card.ready ? 'h-1.5 w-1.5 rounded-pill bg-ok' : 'h-px w-1.5 bg-ink-3'} />
+                      {card.ready ? copy('ui.pool.available') : copy('ui.pool.busy')}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ))}
+          <p className="max-w-none text-xs text-ink-2 lg:col-span-2">
+            {pool?.checked ? copy('ui.pool.checked', { time: formatClock(pool.checked * 1000) }) : copy('ui.hosted.workflow')}
+          </p>
+        </div>
+      </details>
+      <p className="max-w-none text-ink-2">{copy('ui.home.hosted_note')}</p>
+    </section>
+  );
+}
+
 export function HomePage() {
   useBreadcrumb([{ label: copy('ui.home.title') }]);
   const layout = useUiStore((s) => s.appearance.layout);
   const homeKind = useUiStore((s) => s.appearance.home);
   const { data, error, isPending, refetch } = useQuery(homeQuery());
+  const capacity = useQuery(computePoolQuery());
 
   if (isPending)
     return (
@@ -384,10 +434,7 @@ export function HomePage() {
   return (
     <div className="content-gutter mx-auto w-full max-w-[var(--layout-content-max)] space-y-6 py-6">
       {import.meta.env.VITE_LIGANDRY_HOSTED === '1' && (
-        <section className="panel-well flex flex-wrap items-baseline gap-x-4 gap-y-1 px-4 py-3 text-sm">
-          <strong>{copy('ui.home.hosted')}</strong>
-          <span className="text-ink-2">{copy('ui.home.hosted_note')}</span>
-        </section>
+        <HostedCapacity pool={capacity.isError ? undefined : capacity.data} pending={capacity.isPending} />
       )}
       <AttentionStrip items={data.attention} more={data.attention_more} />
       {bridge ? (
@@ -397,7 +444,7 @@ export function HomePage() {
           <PrimaryCard home={data} />
           <WorkflowStrip />
           <section aria-label={copy('ui.home.this_computer')} className="panel-well rise flex flex-wrap items-baseline gap-x-4 gap-y-1 px-4 py-3 text-sm" style={{ ['--i' as string]: 2 }}>
-            <span className="legend">{copy('ui.home.this_computer')}</span>
+            <span className="legend">{import.meta.env.VITE_LIGANDRY_HOSTED === '1' ? copy('ui.pool.host') : copy('ui.home.this_computer')}</span>
             <span className="readout text-xs text-ink-2">{data.computer.line}</span>
             <Link to="/settings/$section" params={{ section: 'computer' }} className="text-sm">
               {copy('ui.home.details')}

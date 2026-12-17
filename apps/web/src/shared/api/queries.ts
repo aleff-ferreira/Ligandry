@@ -130,6 +130,31 @@ export const statusQuery = (refetchInterval: number | false) =>
     refetchInterval,
   });
 
+// Only the authenticated AmazôniaWorks gateway serves this snapshot.
+// The desktop service and its OpenAPI schema do not expose worker topology.
+export interface ComputePool {
+  checked: number | null;
+  ready: number;
+  total: number;
+  nodes: {
+    name: string;
+    online: boolean;
+    cpu_threads?: number;
+    ram_mib?: number;
+    gpus: { index: number; name: string; memory_mib: number; ready: boolean }[];
+  }[];
+}
+
+export const computePoolQuery = () =>
+  queryOptions({
+    queryKey: keys.computePool(),
+    queryFn: async ({ signal }): Promise<ComputePool> => JSON.parse(await fetchText('/api/compute-pool', { signal })) as ComputePool,
+    enabled: import.meta.env.VITE_LIGANDRY_HOSTED === '1',
+    staleTime: 15_000,
+    refetchInterval: 30_000,
+    retry: false,
+  });
+
 export const homeQuery = () =>
   queryOptions({
     queryKey: keys.home(),
