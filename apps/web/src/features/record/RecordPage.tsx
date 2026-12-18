@@ -9,6 +9,7 @@ import { copy } from '../../shared/messages';
 import { ScreenRoute } from '../../shared/run-state';
 import { useBreadcrumb } from '../../shared/shell';
 import { Banner, Button, CodeBlock, CopyField, EngineChip, ErrorPanel, Skeleton, StatusPill, Tag, TextArea, useCopy, useToast, type StateKind } from '../../shared/ui';
+import { placementLabel } from '../../shared/approval';
 import { assignmentsOf, hostLine, type Assignment, type RecordHost } from './host';
 import { bibtexOf, methodsNeedsChoice } from './methods';
 import { seedList, seedRowsOf, verifyOutcome, verifyRowsOf, type Verdict, type VerifyDocLike } from './verification';
@@ -35,7 +36,7 @@ function BatchHardware({ rows }: { rows: Assignment[] }) {
     <section className="panel space-y-2 p-5 text-sm" data-record-hardware="">
       <h2 className="text-base font-[600] text-ink">{copy('ui.record_page.assigned')}</h2>
       <ul className="divide-y divide-line">
-        {rows.map(({ unit, node, gpu, runtime, checked }) => (
+        {rows.map(({ unit, node, gpu, runtime, checked, requested }) => (
           <li key={unit} className="space-y-1 py-2">
             <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
               <span className="mono min-w-0 break-all text-xs text-ink-2">{unit}</span>
@@ -44,6 +45,7 @@ function BatchHardware({ rows }: { rows: Assignment[] }) {
                 {gpu ? <span>{copy('ui.record_page.card', { index: gpu.index, name: gpu.name })}</span> : null}
               </span>
             </div>
+            {requested ? <p className="text-xs text-ink-3">{copy('ui.record_page.requested', { choice: placementLabel(requested) })}</p> : null}
             {runtime && gpu ? (
               <details className="text-xs text-ink-2">
                 <summary className="cursor-pointer rounded-1 py-1">{copy('ui.record_page.runtime')}</summary>

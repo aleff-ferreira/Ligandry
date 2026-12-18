@@ -60,6 +60,21 @@ class Progress(BaseModel):
     elapsed_s: float = 0.0
 
 
+class JobEstimate(BaseModel):
+    """API_CONTRACT 8.18: what a job will take, and how sure that is."""
+    model_config = ConfigDict(extra="allow")
+    kind: str
+    title: str
+    summary: str
+    seconds: Dict[str, float]
+    evidence: Literal["measured", "calibrated", "estimated"]
+    stages: List[Dict[str, Any]]
+    hardware: Dict[str, Any]
+    cost: Dict[str, Any]
+    notes: List[str] = Field(default_factory=list)
+    warnings: List[str] = Field(default_factory=list)
+
+
 class JobRef(BaseModel):
     """What an operation that takes longer than a request answers with (contract 1.5)."""
     job_id: str = Field(description="12 lowercase hex characters")

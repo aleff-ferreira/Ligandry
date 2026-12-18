@@ -157,19 +157,24 @@ class ProgressMeter:
 class BatchPlanner:
     """Batch sizes so a batch lasts about `target` seconds: from the plan's estimate, else measured on the way."""
 
-    def __init__(self, target: float, estimate: Optional[float], fixed: Optional[int]):
+    def __init__(self, target: float, estimate: Optional[float], fixed: Optional[int], *, packet_limit: Optional[int] = None):
         self.target, self.estimate, self.fixed = target, estimate, fixed
+        self.packet_limit = packet_limit
         self._measured: Dict[int, float] = {}        # bucket -> seconds per ligand
         self._any: Optional[float] = None
 
     @classmethod
     def for_engine(cls, run: EngineRun) -> "BatchPlanner":
-        # A full 8192-token response took eight minutes during station
-        # qualification. Give each response its own supervisor time budget.
-        single = run.engine_id == "cellgemma" and os.environ.get("LIGANDRY_HOSTED") == "1"
-        return cls(run.batch_seconds, run.seconds_per_ligand, 1 if single else run.batch_size)
+        # Match the worker wire format in apps/pilot/compute_pool/contract.py.
+        # Split long lists at packet boundaries while retaining the requested
+        # smaller batches, including on a stand-alone hosted workstation.
+        pool = os.environ.get("LIGANDRY_HOSTED") == "1" and os.environ.get("LIGANDRY_POOL_SOCKET")
+        limit = {"cellgemma": 2, "autodock-gpu": 32}.get(run.engine_id) if pool else None
+        return cls(run.batch_seconds, run.seconds_per_ligand, run.batch_size, packet_limit=limit)
 
     def size(self, bucket: int, remaining: int) -> int:
+        if self.packet_limit:
+            remaining = min(remaining, self.packet_limit)
         if self.fixed:
             return min(self.fixed, remaining)
         per = self._measured.get(bucket) or self._any or self.estimate

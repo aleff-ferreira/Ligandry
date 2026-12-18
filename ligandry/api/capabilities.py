@@ -14,7 +14,7 @@ FLAG_NAMES = (
     "box_suggest", "box_drag", "pocket_scan", "redock_check", "depictions", "csv_gz_intake", "flex_audit",
     "streaming_audit", "bond_freeze", "fixed_shape_mode", "limits_probe", "engine_progress_per_ligand",
     "stop_keeps_partial", "replicate_runs", "typed_contacts", "pose_serving", "receipts", "consensus_custom",
-    "export_jobs", "offline_bundle", "remote_backends", "pose_validity",
+    "export_jobs", "offline_bundle", "remote_backends", "pose_validity", "cabs_flex", "cabs_peptide", "cabs_dock",
 )
 _FLAGS: Dict[str, bool] = {name: False for name in FLAG_NAMES}
 _PROBES: Dict[str, Callable[[], bool]] = {}

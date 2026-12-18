@@ -17,7 +17,9 @@ for (const theme of ['dark', 'light'] as const) {
     test(`gallery baselines in ${theme} and ${density} @visual`, async ({ page }) => {
       test.slow();
       await page.goto('/__gallery');
+      await expect(page.locator('[data-gallery-entry]').first()).toBeVisible();
       const entries = await manifest(page);
+      expect(entries.length).toBeGreaterThan(20);
       for (const entry of entries) {
         for (const state of entry.states) {
           await page.goto(`/__gallery?entry=${entry.id}&state=${encodeURIComponent(state)}&theme=${theme}&density=${density}&motion=reduce`);

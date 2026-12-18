@@ -5,6 +5,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ToastProvider, TooltipProvider, cn } from '../src/shared/ui';
 import { actions } from './entries/actions';
+import { cabs } from './entries/cabs';
 import { charts } from './entries/charts';
 import { chem } from './entries/chem';
 import { data } from './entries/data';
@@ -17,7 +18,7 @@ import { system } from './entries/system';
 import { viewer } from './entries/viewer';
 import { DENSITIES, THEMES, type Density, type GalleryEntry, type Theme } from './registry';
 
-export const ENTRIES: GalleryEntry[] = [...actions, ...inputs, ...feedback, ...overlays, ...data, ...system, ...chem, ...plan, ...identity, ...charts, ...viewer];
+export const ENTRIES: GalleryEntry[] = [...actions, ...inputs, ...feedback, ...overlays, ...data, ...system, ...chem, ...plan, ...identity, ...charts, ...viewer, ...cabs];
 
 const GROUPS: GalleryEntry['group'][] = ['Actions', 'Inputs', 'Guidance', 'Feedback', 'Overlays', 'Navigation', 'Data', 'Setup and system', 'Identity'];
 

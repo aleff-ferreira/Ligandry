@@ -39,17 +39,19 @@ def _deadline(*_):
     raise TimeoutError("Example worker timeout")
 
 
-def execute_example(engine, batch, exe, prefix):
+def execute_example(engine, batch, exe, prefix, target=""):
     """Keep the example adapter and evaluation budget identical on all stations."""
     argv = engine.build_batch_command(batch, exe)
+    from compute_pool import inventory, placement
+    pin = placement.parse(target)
     pool = os.environ.get("LIGANDRY_POOL_SOCKET")
-    if pool:
+    if pool and pin.node != "coordinator":
         from compute_pool import client, contract
 
         args = argv[3:]
         inputs = contract.prepared_maps(batch.workdir)
         contract.invocation("autodock-gpu", inputs, args)
-        remote = client.lease(pool, "autodock-gpu")
+        remote = client.lease(pool, "autodock-gpu", pin.token)
         if remote:
             stream, info = remote
             with stream:
@@ -65,15 +67,25 @@ def execute_example(engine, batch, exe, prefix):
                         signal.signal(signal.SIGALRM, previous)
                     if rc:
                         raise RuntimeError("Example worker failed")
-                    return "".join(chunks), {key: info[key] for key in ("node", "runtime", "gpu", "verified_at")}
+                    device = {k: info["gpu"][k] for k in ("index", "name", "memory_mib", "driver", "capability")}
+                    return "".join(chunks), {"requested": pin.label, "gpu": device, "node": info["node"],
+                                             "runtime": info["runtime"], "verified_at": info["verified_at"]}
+    if pin.node and pin.node != "coordinator":
+        raise MoleculeError("The selected GPU is unavailable. No alternate GPU was used.")
     # No remote lease. Serialize local execution with the full workbench.
     with (settings.STATE / "gpu.lock").open("a") as gpu:
         fcntl.flock(gpu, fcntl.LOCK_EX)
+        placement_info = {"node": "coordinator", "requested": pin.label}
+        if pool or pin.node:
+            card = inventory.coordinator_card()
+            if not card or not inventory.eligible(card, "autodock-gpu") or not pin.accepts("coordinator", inventory.public_gpu(card)):
+                raise MoleculeError("The local GPU is currently unavailable. Try again when it is free.")
+            placement_info["gpu"] = {k: card[k] for k in ("index", "name", "memory_mib", "driver", "capability")}
         done = subprocess.run(
             argv, cwd=batch.workdir, stdin=subprocess.DEVNULL, env={**os.environ, **engine.environment(prefix)},
             capture_output=True, text=True, timeout=180, check=True,
         )
-    return done.stdout, {"node": "coordinator"}
+    return done.stdout, placement_info
 
 
 def run_screen(screen):
@@ -132,7 +144,7 @@ def run_screen(screen):
         }
         batch = BatchSpec(receptor, ligands, wd / "dock", box, params)
         engine.prepare_batch(batch)
-        stdout, placement = execute_example(engine, batch, exe, prefix)
+        stdout, placement = execute_example(engine, batch, exe, prefix, screen.placement)
         rows = []
         for result in engine.parse_batch(batch, stdout):
             if (

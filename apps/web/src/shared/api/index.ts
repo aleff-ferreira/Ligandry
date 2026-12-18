@@ -6,3 +6,5 @@ export { parseEvent, parseEventId, streamEvent, TERMINAL_EVENTS, PROGRESS_EVENTS
 export * from './queries';
 export { PAGE_SIZE, ROW_CAP, capNote, coverage, followCursor, type Coverage, type PageLike } from './paging';
 export { normalizeLigandPage, type NormalizedLigandPage } from './ligandPage';
+export * from './cabs';
+export { requestJson, type JsonAnswer } from './raw';

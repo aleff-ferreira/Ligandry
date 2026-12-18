@@ -30,6 +30,9 @@ def report(node, verify):
     status = broker.inspect(node)
     if not status["ok"]:
         return status
+    # The per-slot fingerprint belongs only to the live broker and supervisor.
+    for gpu in status["gpus"]:
+        gpu.pop("device_tag", None)
     status["missing"] = sorted(set(node.engines) - set(status["engines"]))
     if verify:
         for gpu in status["gpus"]:

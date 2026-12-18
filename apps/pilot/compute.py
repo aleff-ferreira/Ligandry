@@ -23,6 +23,15 @@ MINIMUM = {"autodock-gpu": 512, "gnina": 640, "vina-gpu": 2560,
 TICKETS = tuple(MINIMUM)
 
 
+def seconds(name):
+    """Return a positive configured deadline or None for an unset limit."""
+    try:
+        value = float(os.environ.get(name) or 0)
+    except ValueError:
+        return None
+    return value if value > 0 else None
+
+
 def available_mib():
     """Fixed query in the supervisor. No arguments or environment from the request."""
     try:
@@ -35,14 +44,14 @@ def available_mib():
         return 0
 
 
-def reserve(gpu, reply, minimum=0, log=None, remote=None):
+def reserve(gpu, reply, minimum=0, log=None, remote=None, *, wait=None, remote_only=False, local_check=None):
     """Never hold the GPU lock while waiting for another application to release VRAM."""
     disconnected = select.poll()
     disconnected.register(reply, select.POLLRDHUP | select.POLLHUP | select.POLLERR)
-    deadline = time.monotonic() + 900
+    deadline = time.monotonic() + wait if wait else None
     notice = next_remote = 0.0
     while not disconnected.poll(0):
-        if time.monotonic() >= deadline:
+        if deadline is not None and time.monotonic() >= deadline:
             if log:
                 log.write(b"GPU queue timed out. No compute started. Try again later.\n")
             return False
@@ -51,13 +60,21 @@ def reserve(gpu, reply, minimum=0, log=None, remote=None):
             if assignment:
                 return assignment
             next_remote = time.monotonic() + 8
+        if remote_only:
+            if log and time.monotonic() >= notice:
+                log.write(b"Waiting for the selected worker. No fallback is permitted. You can cancel while queued.\n")
+                notice = time.monotonic() + 60
+            if disconnected.poll(500):
+                break
+            continue
         try:
             fcntl.flock(gpu, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             if disconnected.poll(150):
                 break
             continue
-        if not minimum or available_mib() >= minimum:
+        ready = local_check() if local_check else (not minimum or available_mib() >= minimum)
+        if ready:
             return True
         fcntl.flock(gpu, fcntl.LOCK_UN)
         if log and time.monotonic() >= notice:
@@ -100,7 +117,7 @@ def launch_spec(programs, prefix, root, folder, argv):
     env.update(USER="ligandry", LOGNAME="ligandry", TORCHINDUCTOR_CACHE_DIR=str(Path(env["TMPDIR"]) / "inductor"),
                TRITON_CACHE_DIR=str(Path(env["TMPDIR"]) / "triton"))
     # No inherited access to the queue, user-supplied Python program or shell.
-    for name in ("LIGANDRY_GPU_FD", "LIGANDRY_GPU_CLIENT", "LIGANDRY_GPU_LOCK", "LIGANDRY_POOL_SOCKET"):
+    for name in ("LIGANDRY_GPU_FD", "LIGANDRY_GPU_CLIENT", "LIGANDRY_GPU_LOCK", "LIGANDRY_POOL_SOCKET", "LIGANDRY_JOB_PLACEMENT"):
         env.pop(name, None)
     if key == "vina-gpu" and Path("/etc/OpenCL/vendors/nvidia.icd").is_file():
         # Prefer the installed NVIDIA driver. PoCL writes into the read-only
@@ -139,18 +156,19 @@ def launch_spec(programs, prefix, root, folder, argv):
 def serve(control, confine, ipc):
     prefix = Path(os.environ["LIGANDRY_HOME"])
     programs = commands(prefix)
+    from compute_pool import client, inventory, placement
     pool = os.environ.get("LIGANDRY_POOL_SOCKET")
     if pool:
-        from compute_pool import client
         if client.TICKETS != TICKETS:
             raise RuntimeError("Compute pool protocol mismatch")
+    wait_limit, run_limit = seconds("LIGANDRY_GPU_WAIT_SECONDS"), seconds("LIGANDRY_GPU_RUN_SECONDS")
     while True:
         # Only the native station has the peer. Never bind a listening port or parse
         # command data in the supervisor. Each dispatcher owns at most one lease.
-        packet, fds, _, _ = socket.recv_fds(control, 1, 2)
+        packet, fds, flags, _ = socket.recv_fds(control, placement.MAX_PACKET, 2)
         if not packet:
             return
-        if len(fds) != 2:
+        if len(fds) != 2 or flags & (socket.MSG_CTRUNC | socket.MSG_TRUNC):
             for fd in fds:
                 os.close(fd)
             continue
@@ -162,11 +180,36 @@ def serve(control, confine, ipc):
             if ticket >= len(TICKETS):
                 continue
             engine_id = TICKETS[ticket]
-            dispatch = None
-            if pool and not packet[0] & 0x80:
-                dispatch = lambda: client.lease(pool, engine_id)
             try:
-                assignment = reserve(gpu, reply, MINIMUM[engine_id], log, dispatch)
+                pin = placement.parse(packet[1:].decode("ascii"))
+            except ValueError:
+                continue
+            remote_only = bool(pin.node and pin.node != "coordinator")
+            local_only = pin.node == "coordinator"
+            dispatch = None
+            if pool and not local_only and not packet[0] & 0x80:
+                dispatch = lambda: client.lease(pool, engine_id, pin.token)
+            if remote_only and dispatch is None:
+                log.write(b"The selected worker cannot accept this batch. No alternate device was used.\n")
+                continue
+            local_facts = {}
+
+            def local_ready():
+                try:
+                    card = inventory.coordinator_card()
+                    if not card or not inventory.eligible(card, engine_id):
+                        return False
+                    if not pin.accepts("coordinator", inventory.public_gpu(card)):
+                        return False
+                    local_facts.update({k: card[k] for k in ("index", "name", "memory_mib", "driver", "capability")})
+                    return True
+                except (OSError, KeyError, ValueError, subprocess.SubprocessError):
+                    return False
+
+            try:
+                assignment = reserve(gpu, reply, MINIMUM[engine_id], log, dispatch,
+                                     wait=wait_limit or (900 if pin.node else None), remote_only=remote_only,
+                                     local_check=local_ready if pool or local_only else None)
                 if not assignment:
                     continue
             except (BrokenPipeError, ConnectionResetError):
@@ -188,9 +231,10 @@ def serve(control, confine, ipc):
                     os.chdir(cwd)
                     reply.close()
                     if assignment is not True:
-                        os._exit(client.execute(assignment, engine_id, folder, argv))
-                    if pool:
+                        os._exit(client.execute(assignment, engine_id, folder, argv, pin.label))
+                    if pool or local_only:
                         client.receipt(Path(folder), {"node": "coordinator", "engine": engine_id,
+                                                       "requested": pin.label, "gpu": local_facts,
                                                        "state": "assigned", "command": argv})
                         os.write(1, b"Processing on the local workstation.\n")
                     os.execve(argv[0], argv, env)
@@ -203,13 +247,13 @@ def serve(control, confine, ipc):
                 # stream on cancellation tells ssh to release the worker as well.
                 assignment[0].close()
             log.close()
-            deadline = time.monotonic() + 900
+            deadline = time.monotonic() + run_limit if run_limit else None
             while True:
                 done, status = os.waitpid(pid, os.WNOHANG)
                 if done:
                     break
                 # A cancelled local command closes its private response socket.
-                if time.monotonic() >= deadline or reply in select.select([reply], [], [], .1)[0] and not reply.recv(1, socket.MSG_PEEK):
+                if (deadline is not None and time.monotonic() >= deadline) or reply in select.select([reply], [], [], .1)[0] and not reply.recv(1, socket.MSG_PEEK):
                     try:
                         os.killpg(pid, signal.SIGKILL)  # include model subprocesses
                     except ProcessLookupError:
@@ -223,20 +267,57 @@ def serve(control, confine, ipc):
                 pass
 
 
+def build_configuration():
+    """Where CABS-flex's simulation engine is built for a confined process: the compiler, the Fortran source and the folder of finished engines, all
+    from the environment the gateway started this station with. None when CABS-flex is not installed here."""
+    builds, compiler, source = (os.environ.get(name) for name in ("LIGANDRY_CABS_BUILDS", "LIGANDRY_CABS_FORTRAN", "LIGANDRY_CABS_SOURCE"))
+    if builds and compiler and source and Path(compiler).is_file() and Path(source).is_file():
+        return {"builds": Path(builds), "compiler": Path(compiler), "data0": Path(source)}
+    return None
+
+
+def serve_builds(control):
+    """Build engines for the confined process on request, in a thread of the supervisor. The supervisor is not confined; the process that asks is.
+    It can ask for nothing but a size (cabs_build.serve takes the compiler, the source and the folder from here, never from a request)."""
+    settings = build_configuration()
+    if settings is None:
+        control.close()
+        return
+    from ligandry import cabs_build
+    import threading
+    threading.Thread(target=cabs_build.serve, kwargs=dict(control=control, workers=2, **settings), daemon=True, name="cabs-build").start()
+
+
 def start(confine, ipc):
     supervisor, client = socket.socketpair(type=socket.SOCK_SEQPACKET)
-    # The hosted plan permits at most two concurrent workers per account.
-    # Each receives an atomic ticket and private descriptors. The local GPU
-    # retains its original single lock across stations and the example queue.
-    for _ in range(2 if os.environ.get("LIGANDRY_POOL_SOCKET") else 1):
-        pid = os.fork()
-        if pid == 0:
+    # Keep compilation separate. The GPU supervisors fork a confined process
+    # for each ticket and must remain single-threaded.
+    wanted = build_configuration() is not None
+    if wanted:
+        from ligandry import cabs_build
+        builder, requester = socket.socketpair(type=socket.SOCK_SEQPACKET)
+        if os.fork() == 0:
             client.close()
+            supervisor.close()
+            requester.close()
+            try:
+                cabs_build.serve(control=builder, workers=2, **build_configuration())
+            finally:
+                os._exit(0)
+        builder.close()
+    # Two concurrent dispatches per account, one local lock across all accounts.
+    for _ in range(2 if os.environ.get("LIGANDRY_POOL_SOCKET") else 1):
+        if os.fork() == 0:
+            client.close()
+            if wanted:
+                requester.close()
             try:
                 serve(supervisor, confine, ipc)
             finally:
                 os._exit(0)
     supervisor.close()
+    if wanted:
+        os.environ["LIGANDRY_CABS_BUILD_FD"] = str(requester.detach())
     os.environ["LIGANDRY_GPU_FD"] = str(client.detach())
     os.environ["LIGANDRY_GPU_CLIENT"] = str(Path(__file__).resolve())
 
@@ -260,7 +341,8 @@ if __name__ == "__main__":
                 from compute_pool.client import eligible
                 if not eligible(engine_id, os.getcwd(), sys.argv[1:]):
                     ticket |= 0x80
-            socket.send_fds(control, [bytes([ticket])], [remote.fileno(), 1])
+            selector = os.environ.get("LIGANDRY_JOB_PLACEMENT", "").encode("ascii")
+            socket.send_fds(control, [bytes([ticket]) + selector], [remote.fileno(), 1])
             remote.close()
             local.sendall(json.dumps([os.getcwd(), sys.argv[1:]]).encode())
             result = local.recv(32)

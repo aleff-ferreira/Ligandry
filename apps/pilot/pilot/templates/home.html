@@ -18,9 +18,25 @@
         </fieldset>
         <div class="field">{{ form.smiles.label_tag }}{{ form.smiles.errors }}{{ form.smiles }}<small>{{ i18n.home_smiles_help }}</small></div>
         <div class="field">{{ form.seed.label_tag }}{{ form.seed.errors }}{{ form.seed }}</div>
+        {% if fleet %}
+        <div class="field" data-example-placement>
+          <label for="target">{{ i18n.device_label }}</label>
+          <select id="target" name="target">
+            <option value="auto">{{ i18n.device_auto }}</option>
+            {% for machine in fleet.nodes %}{% if machine.online %}
+              <optgroup label="{{ machine.id|capfirst }}">
+                {% if machine.gpus|length > 1 %}<option value="{{ machine.id }}">{{ machine.id|capfirst }} · {{ i18n.device_any }}</option>{% endif %}
+                {% for gpu in machine.gpus %}
+                <option value="{{ machine.id }}:{{ gpu.index }}@{{ gpu.revision }}"{% if gpu.state != "ready" or not gpu.revision or gpu.free_mib < gpu_minimum %} disabled{% endif %}>{{ machine.id|capfirst }} · GPU {{ gpu.index }} · {{ gpu.name }} · {{ gpu.free_mib }} MiB</option>
+                {% endfor %}
+              </optgroup>
+            {% endif %}{% endfor %}
+          </select>
+        </div>
+        {% elif approval_needed %}<p class="muted">{{ i18n.approval_hint }}</p>{% endif %}
         <button class="primary"
-                {% if not online %}disabled aria-describedby="offline-note"{% endif %}>{{ i18n.home_submit }}</button>{% if not online %}<p id="offline-note">{{ i18n.home_offline_note }}</p>{% endif %}</form></section>
+                {% if not online %}disabled aria-describedby="offline-note"{% endif %}>{% if approval_needed %}{{ i18n.submit_approval }}{% else %}{{ i18n.home_submit }}{% endif %}</button>{% if not online %}<p id="offline-note">{{ i18n.home_offline_note }}</p>{% endif %}</form></section>
       <section class="target"><h2>{{ i18n.home_target_h2 }}</h2>{% include "viewer.html" %}<dl><div><dt>{{ i18n.home_target_dt }}</dt><dd>{{ i18n.home_target_dd }}</dd></div><div><dt>{{ i18n.home_engine_dt }}</dt><dd>{{ i18n.home_engine_dd }}</dd></div></dl></section></div>
-    <section class="history"><h2>{{ i18n.home_history_h2 }}</h2>{% if jobs %}<ul class="jobs">{% for job in jobs %}<li><a href="{% url 'screen' job.pk %}">{{ job.created|date:"d/m/Y · H:i:s" }}</a><span>{{ job.status_label }}</span></li>{% endfor %}</ul>{% else %}<p class="muted">{{ i18n.home_history_empty }}</p>{% endif %}<small>{{ i18n.home_retention_prefix }} {{ daily }} {{ i18n.home_retention_suffix }}</small></section>
+    <section class="history"><h2>{{ i18n.home_history_h2 }}</h2>{% if jobs %}<ul class="jobs">{% for job in jobs %}<li><a href="{% url 'screen' job.pk %}">{{ job.created|date:"d/m/Y · H:i:s" }}</a><span>{{ job.status_label }}</span></li>{% endfor %}</ul>{% else %}<p class="muted">{{ i18n.home_history_empty }}</p>{% endif %}<small>{{ i18n.home_retention_prefix }}</small></section>
     {% if jobs.has_other_pages %}<nav class="downloads" aria-label="{{ i18n.home_pagination_aria }}">{% if jobs.has_previous %}<a href="?page={{ jobs.previous_page_number }}">{{ i18n.home_newer }}</a>{% endif %}{% if jobs.has_next %}<a href="?page={{ jobs.next_page_number }}">{{ i18n.home_older }}</a>{% endif %}</nav>{% endif %}
 {% endblock %}

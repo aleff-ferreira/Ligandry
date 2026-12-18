@@ -1,0 +1,89 @@
+{
+ "machine": "AMD Ryzen Threadripper 3970X (one core for the simulation)",
+ "measured": "2026-12-17",
+ "runs": [
+  {
+   "name": "ubiquitin flexibility, default",
+   "kind": "flex",
+   "residues": 76,
+   "annealing": 20,
+   "cycles": 50,
+   "replicas": 1,
+   "mc_cycles": 50000,
+   "models": 10,
+   "stages_s": {
+    "sampling": 130.0,
+    "cluster": 26.0
+   },
+   "tolerance": 0.2,
+   "note": "cabs-spike runs/ubq2 (-o MCS): 'simulation done in 00:02:10'; the first model is rebuilt at 00:02:42, 26 s after the log says the simulation is done"
+  },
+  {
+   "name": "lysozyme flexibility, default",
+   "kind": "flex",
+   "residues": 129,
+   "annealing": 20,
+   "cycles": 50,
+   "replicas": 1,
+   "mc_cycles": 50000,
+   "models": 10,
+   "stages_s": {
+    "sampling": 326.0,
+    "cluster": 69.0
+   },
+   "tolerance": 0.2,
+   "note": "runs/lyz: 'simulation done in 00:05:26', first model rebuilt 69 s later; the run shared the machine with three other jobs, so its clustering ran slower than it would alone",
+   "tolerances": {
+    "cluster": 0.4
+   }
+  },
+  {
+   "name": "trypanothione reductase chain A flexibility, default",
+   "kind": "flex",
+   "residues": 491,
+   "annealing": 20,
+   "cycles": 50,
+   "replicas": 1,
+   "mc_cycles": 50000,
+   "models": 10,
+   "stages_s": {
+    "sampling": 2013.0,
+    "cluster": 251.0,
+    "reconstruct": 150.0
+   },
+   "tolerance": 0.1,
+   "note": "runs/trA, finished: 'simulation done in 00:33:33', first model rebuilt at 00:37:58, 'completed successfully' at 00:40:28 (10 models)"
+  },
+  {
+   "name": "ubiquitin plus a 5-mer docking, three replicas",
+   "kind": "dock",
+   "residues": 81,
+   "annealing": 2,
+   "cycles": 10,
+   "replicas": 3,
+   "mc_cycles": 3000,
+   "models": 10,
+   "stages_s": {
+    "sampling": 9.0
+   },
+   "tolerance": 0.5,
+   "note": "runs/dockt: 'simulation done in 00:00:09'"
+  },
+  {
+   "name": "ubiquitin quick preset through the worker",
+   "kind": "flex",
+   "residues": 76,
+   "annealing": 10,
+   "cycles": 25,
+   "replicas": 1,
+   "mc_cycles": 12500,
+   "models": 10,
+   "stages_s": {
+    "sampling": 33.6,
+    "reconstruct": 53.7
+   },
+   "tolerance": 0.25,
+   "note": "host smoke test: timings_s of result.json"
+  }
+ ]
+}

@@ -1,9 +1,9 @@
 // The rail (UX_SPEC 2.2): Home, Screens, Targets, Molecules, Engines, Doctor, Settings (bottom). Icon and label in
 // Guided; icon with the accessible name when collapsed (`[`). The current item carries aria-current and a 2 px bar.
 import { Link, useRouterState } from '@tanstack/react-router';
-import { Activity, Atom, Boxes, Cpu, FlaskConical, Home, Layers, PanelLeftClose, PanelLeftOpen, Plus, Settings, Stethoscope } from 'lucide-react';
+import { Activity, Atom, Boxes, Cpu, FlaskConical, Home, Inbox, Layers, PanelLeftClose, PanelLeftOpen, Plus, Settings, ShieldCheck, Stethoscope, Waves } from 'lucide-react';
 import { copy } from '../../shared/messages';
-import { useUiStore } from '../../shared/shell';
+import { useShellSlots, useUiStore } from '../../shared/shell';
 import { IconButton, cn } from '../../shared/ui';
 
 const ITEMS = [
@@ -13,11 +13,19 @@ const ITEMS = [
   { to: '/targets', label: () => copy('ui.rail.targets'), icon: Boxes, exact: false },
   { to: '/molecules', label: () => copy('ui.rail.molecules'), icon: FlaskConical, exact: false },
   { to: '/protonation', label: () => copy('ui.rail.protonation'), icon: Atom, exact: false },
+  { to: '/cabs', label: () => copy('ui.rail.cabs'), icon: Waves, exact: false },
   { to: '/engines', label: () => copy('ui.rail.engines'), icon: Cpu, exact: false },
   { to: '/doctor', label: () => copy('ui.rail.doctor'), icon: Stethoscope, exact: false },
 ] as const;
 
+/** The two entries the hosted workstation adds: the person's submissions, and for an operator the console. The hosted feature fills the slot once the gateway has said who is signed in. */
+const HOSTED_ITEMS = [
+  { to: '/submissions', label: () => copy('ui.rail.submissions'), icon: Inbox, exact: false, operatorOnly: false },
+  { to: '/operator', label: () => copy('ui.rail.operator'), icon: ShieldCheck, exact: false, operatorOnly: true },
+] as const;
+
 export function Rail() {
+  const hosted = useShellSlots((s) => s.hosted);
   const collapsed = useUiStore((s) => s.railCollapsed);
   const toggle = useUiStore((s) => s.toggleRail);
   const pathname = useRouterState({ select: (s) => s.location.pathname });
@@ -28,7 +36,7 @@ export function Rail() {
     return pathname === to || pathname.startsWith(`${to}/`);
   };
   const newLabel = copy('ui.rail.new_screen');
-  const item = (to: string, label: string, Icon: typeof Home, current: boolean) => (
+  const item = (to: string, label: string, Icon: typeof Home, current: boolean, badge = 0) => (
     <Link
       key={to}
       to={to as never}
@@ -44,6 +52,12 @@ export function Rail() {
       {current ? <span className="spectrum-v absolute bottom-1.5 left-0 top-1.5 max-md:bottom-0 max-md:left-2 max-md:right-2 max-md:top-auto max-md:h-0.5 max-md:w-auto max-md:[background-image:var(--spectrum)]" aria-hidden="true" /> : null}
       <Icon size={18} aria-hidden="true" />
       {!collapsed ? <span>{label}</span> : null}
+      {badge > 0 ? (
+        <span className={cn('num grid h-5 min-w-5 place-items-center rounded-pill border border-line-2 bg-surface-3 px-1 text-xs font-[600] text-ink', collapsed ? 'absolute right-1 top-1 h-4 min-w-4 text-[10px]' : 'ml-auto')} data-rail-badge={badge}>
+          <span aria-hidden="true">{badge}</span>
+          <span className="sr-only">{copy('ui.rail.waiting', { count: badge })}</span>
+        </span>
+      ) : null}
     </Link>
   );
   return (
@@ -65,6 +79,11 @@ export function Rail() {
         {ITEMS.map((i) => (
           <li key={i.to}>{item(i.to, i.label(), i.icon, isCurrent(i.to, i.exact))}</li>
         ))}
+        {hosted
+          ? HOSTED_ITEMS.filter((i) => !i.operatorOnly || hosted.operator).map((i) => (
+              <li key={i.to}>{item(i.to, i.label(), i.icon, isCurrent(i.to, i.exact), i.operatorOnly ? hosted.pending : 0)}</li>
+            ))
+          : null}
       </ul>
       <div className="mt-auto flex flex-col gap-1 max-md:ml-auto max-md:mt-0 max-md:flex-row">
         {item('/settings/appearance', copy('ui.rail.settings'), Settings, pathname.startsWith('/settings'))}

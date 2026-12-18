@@ -4,7 +4,8 @@ import { useMutation } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { useCallback, useState } from 'react';
 import { api, asAppError, fetchText, unwrap, type AppError, type Decision, type Draft, type Plan, type Schemas } from '../../../shared/api';
-import { formatHash } from '../../../shared/lib';
+import { isAwaitingApproval, type Submission } from '../../../shared/approval';
+import { HOSTED, formatHash } from '../../../shared/lib';
 import { adoptPlan, wizard } from '../../../shared/plan';
 
 type PlanDiff = Schemas['PlanDiff'];
@@ -25,18 +26,30 @@ export function decisionsOf(error: AppError): Decision[] {
   return cur?.decisions ?? [];
 }
 
-export function useStartRun() {
+// Placement is an operator-only gateway option. It never alters the scientific plan or an exported script.
+function routing(target: string) {
+  return HOSTED && target !== 'auto' ? { headers: { 'x-ligandry-target': target } } : {};
+}
+
+export function useStartRun(target = 'auto') {
   const navigate = useNavigate();
   const [stale, setStale] = useState<{ plan: Plan | null; diff: PlanDiff | null } | null>(null);
   const [open, setOpen] = useState<Decision[] | null>(null);
+  // On the hosted workstation a screen waits for the operator: the answer is 202 with the submission in place of the run, and nothing has started.
+  const [held, setHeld] = useState<Submission | null>(null);
   const mutation = useMutation({
-    mutationFn: async (planId: string) => unwrap(await api.POST('/api/runs', { body: { plan_id: planId } })),
+    mutationFn: async (planId: string): Promise<unknown> => unwrap(await api.POST('/api/runs', { ...routing(target), body: { plan_id: planId } })),
     onMutate: () => {
       setStale(null);
       setOpen(null);
+      setHeld(null);
     },
     onSuccess: (run) => {
-      void navigate({ to: '/screens/$id', params: { id: run.id } });
+      if (HOSTED && isAwaitingApproval(run)) {
+        setHeld(run.submission);
+        return;
+      }
+      void navigate({ to: '/screens/$id', params: { id: (run as { id: string }).id } });
     },
     onError: (error) => {
       const e = asAppError(error);
@@ -56,13 +69,14 @@ export function useStartRun() {
   }, [stale, mutation]);
   const e = mutation.error ? asAppError(mutation.error) : null;
   const shown = e && e.code !== 'PLAN_STALE' && e.code !== 'DECISIONS_OPEN' ? e : null;
-  return { start: mutation.mutate, starting: mutation.isPending, error: shown, stale, openDecisions: open, acknowledge, reset: mutation.reset };
+  return { start: mutation.mutate, starting: mutation.isPending, error: shown, stale, openDecisions: open, acknowledge, reset: mutation.reset, held, clearHeld: () => setHeld(null) };
 }
 
 /** The draft as a new one with a random subset of a few molecules, planned and started on its own (4.6: a normal screen, seed recorded). */
-export function useTrial(draft: Draft | null) {
+export function useTrial(draft: Draft | null, target = 'auto') {
   const navigate = useNavigate();
   const [blocked, setBlocked] = useState<Plan | null>(null);
+  const [held, setHeld] = useState<Submission | null>(null);
   const mutation = useMutation({
     mutationFn: async (name: string) => {
       if (!draft) throw new Error('no draft');
@@ -75,14 +89,18 @@ export function useTrial(draft: Draft | null) {
         setBlocked(plan);
         return null;
       }
-      return unwrap(await api.POST('/api/runs', { body: { plan_id: plan.plan_id, name } }));
+      return unwrap(await api.POST('/api/runs', { ...routing(target), body: { plan_id: plan.plan_id, name } })) as unknown;
     },
-    onMutate: () => setBlocked(null),
+    onMutate: () => {
+      setBlocked(null);
+      setHeld(null);
+    },
     onSuccess: (run) => {
-      if (run) void navigate({ to: '/screens/$id', params: { id: run.id } });
+      if (HOSTED && isAwaitingApproval(run)) setHeld(run.submission);
+      else if (run) void navigate({ to: '/screens/$id', params: { id: (run as { id: string }).id } });
     },
   });
-  return { run: mutation.mutate, running: mutation.isPending, error: mutation.error ? asAppError(mutation.error) : null, blocked };
+  return { run: mutation.mutate, running: mutation.isPending, error: mutation.error ? asAppError(mutation.error) : null, blocked, held, clearHeld: () => setHeld(null) };
 }
 
 /** The script of this plan, as a file the browser saves. Every effective parameter is in it (I15, HT12): the server writes it from the stored Plan. */

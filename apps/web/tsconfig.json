@@ -18,6 +18,7 @@
     "allowJs": false,
     "skipLibCheck": true,
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "types": ["vite/client", "node", "@webgpu/types"]
   },
   "include": ["src", "gallery", "test", "e2e", "messages/*.json", "../../packages/api-client/*.d.ts", "vite.config.ts", "vitest.config.ts", "playwright.config.ts"],

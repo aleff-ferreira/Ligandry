@@ -244,6 +244,7 @@ class LocalBackend(Backend):
     def __init__(self, owner: Optional[str] = None, term_grace: float = TERM_GRACE_S) -> None:
         self.owner = owner                  # the screen these commands belong to, written beside each group's record
         self.term_grace = term_grace
+        self.placement = ""
 
     def run(self, cmd: List[str], cwd: Optional[Path], env: Optional[Dict[str, str]], log: LogFn,
             cancel: Optional[threading.Event] = None, timeout: Optional[float] = None) -> int:
@@ -253,6 +254,9 @@ class LocalBackend(Backend):
         launch = cmd
         inherited = ()
         if os.environ.get("LIGANDRY_HOSTED") == "1":
+            # Per-run environment only. Concurrent screens must never exchange
+            # preferences through process-global environment variables.
+            env = {**(env or {}), "LIGANDRY_JOB_PLACEMENT": self.placement}
             launch = [sys.executable, "-IB", os.environ["LIGANDRY_GPU_CLIENT"], *cmd]
             inherited = (int(os.environ["LIGANDRY_GPU_FD"]),)
         proc = subprocess.Popen(launch, cwd=cwd, env={**os.environ, **(env or {})}, text=True, encoding="utf-8", errors="replace", bufsize=1,

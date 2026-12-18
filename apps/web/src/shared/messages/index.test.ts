@@ -13,9 +13,10 @@ describe('message catalogue loader (UX_SPEC 9.4)', () => {
     expect(copyCode('install', 'S47', 'title')).toBe('Your disk is full');
     expect(copyCode('install', 'NOPE', 'title', undefined, 'fallback')).toBe('fallback');
   });
-  it('lists the 66 glossary terms of Appendix A.5 and the 9 that the settings pages explain in their labels', () => {
+  it('lists the 66 glossary terms of Appendix A.5, the 9 that the settings pages explain in their labels and the 6 that the CABS-flex pages explain', () => {
     const ids = glossary().map((t) => t.id);
-    expect(ids).toHaveLength(75);
+    expect(ids).toHaveLength(81);
+    for (const id of ['rmsf', 'annealing', 'replicas', 'ensemble', 'radius_of_gyration', 'native_contacts']) expect(ids).toContain(id);
     // The nine added by the settings pattern (UX_SPEC 4.4: a label explains its own term, in one plain sentence).
     for (const id of ['padding', 'ph', 'hydrogens', 'nrun', 'heuristics', 'lsmet', 'nev', 'cnn_scoring', 'autobox_add']) expect(ids).toContain(id);
   });

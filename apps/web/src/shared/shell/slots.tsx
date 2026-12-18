@@ -39,6 +39,8 @@ interface ShellSlotsState {
   primaryAction: (() => void) | null;
   /** The page's search or filter box, for `/` (2.7). */
   searchFocus: (() => void) | null;
+  /** Who is signed in on the hosted workstation (the gateway's session), set by the hosted feature once it has asked; null on a local build and until then. */
+  hosted: { operator: boolean; pending: number; placement?: boolean; approval?: boolean } | null;
   set: (patch: Partial<Omit<ShellSlotsState, 'set'>>) => void;
 }
 
@@ -49,6 +51,7 @@ export const useShellSlots = create<ShellSlotsState>()((set) => ({
   runBanner: null,
   primaryAction: null,
   searchFocus: null,
+  hosted: null,
   set: (patch) => set(patch),
 }));
 

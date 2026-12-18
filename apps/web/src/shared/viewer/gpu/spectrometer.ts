@@ -1,5 +1,6 @@
 import type { DrawTarget, Frame } from '../gl/renderer';
 import { sweep } from '../gl/sweep';
+import { SLOT_COUNT } from '../palette';
 import type { PartData } from '../scene';
 import bench from './bench.wgsl?raw';
 import resolve from './resolve.wgsl?raw';
@@ -13,9 +14,26 @@ const shapes = {
 } as const;
 type Shape = keyof typeof shapes;
 type Batch = { shape: Shape; buffer: GPUBuffer; count: number };
-const uniformBytes = 59 * 16;
+// 17 vec4s of frame numbers, then one vec4 for each palette slot (the layout of `Frame` in bench.wgsl; a test keeps its array as long as the palette).
+const uniformBytes = (17 + SLOT_COUNT) * 16;
 const litFormat = 'rgba16float';
 const geometryFormat = 'rgba32float';
+// A dense transparent view can be resolved in smaller rectangles, reusing
+// the node storage. Cap the number of replays, never the layers per pixel.
+const maxGrid = 8;
+const countsBytes = maxGrid * maxGrid * Uint32Array.BYTES_PER_ELEMENT;
+type Rect = { x: number; y: number; width: number; height: number };
+
+function tiles(width: number, height: number, grid: number): Rect[] {
+  const result: Rect[] = [];
+  const dx = Math.ceil(width / grid), dy = Math.ceil(height / grid);
+  for (let y = 0; y < height; y += dy) {
+    for (let x = 0; x < width; x += dx) {
+      result.push({ x, y, width: Math.min(dx, width - x), height: Math.min(dy, height - y) });
+    }
+  }
+  return result;
+}
 
 async function compile(d: GPUDevice, format: GPUTextureFormat) {
   const module = d.createShaderModule({ label: 'Spectral bench', code: bench + '\n' + resolve });
@@ -67,15 +85,15 @@ function targets(d: GPUDevice, pipes: Optics, pixels: number, width: number, hei
   const make = (size: number, usage: number) => d.createBuffer({ size, usage });
   const uniforms = make(uniformBytes, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
   const lists = make((pixels + 1) * 4, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC);
-  // Shared across samples, not a fixed number per pixel. Overflow is checked
-  // asynchronously and causes a complete scene replay on the fallback.
+  // Shared across the entire sample grid. Check the number of fragments
+  // before presenting the image or accepting the export.
   const slots = Math.min(Math.max(65536, pixels * 3), Math.floor(d.limits.maxStorageBufferBindingSize / 16));
   const pool = make(slots * 16, GPUBufferUsage.STORAGE);
   const scene = d.createBindGroup({ layout: pipes.scene, entries: [uniforms, lists, pool].map((buffer, binding) => ({ binding, resource: { buffer } })) });
   const view = [color, geometry, depth].map(t => t.createView());
   const textures = d.createBindGroup({ layout: pipes.gbuffer, entries: view.slice(0, 2).map((resource, binding) => ({ binding, resource })) });
   return {
-    width, height, view, lists, scene, textures, uniforms, slots,
+    width, height, view, lists, scene, textures, uniforms, slots, grid: 1,
     destroy() { for (const object of [color, geometry, depth, lists, pool, uniforms]) object.destroy(); },
   };
 }
@@ -102,10 +120,13 @@ export class Spectrometer {
   private dead = false;
   private readonly spare: GPUBuffer[] = [];
 
+  private revision = 0;
   private sequence = 0;
   private presented = 0;
   private pending = 0;
   private spareImages: GPUBuffer[] = [];
+  private presentation?: GPUTexture;
+  private readonly surfaces: GPUTexture[] = [];
   ready: Promise<void> = Promise.resolve();
 
   constructor(
@@ -128,6 +149,7 @@ export class Spectrometer {
   }
 
   private clear(id: string) {
+    this.revision++;
     for (const batch of this.parts.get(id) ?? []) batch.buffer.destroy();
     this.parts.delete(id);
   }
@@ -150,12 +172,14 @@ export class Spectrometer {
 
   appendDots(data: Float32Array) {
     if (!data.length) return;
+    this.revision++;
     const dots = this.parts.get('dots') ?? [];
     dots.push(this.upload('samplePoint', data));
     this.parts.set('dots', dots);
   }
 
-  private render(frame: Frame, out: GPUTexture, opts: DrawTarget & { transparent?: boolean }, exportImage: boolean) {
+  private async render(frame: Frame, out: GPUTexture, opts: DrawTarget & { transparent?: boolean }, exportImage: boolean,
+                 transfer?: { buffer: GPUBuffer; bytesPerRow: number }) {
     const { width, height, box } = frame;
     const d = this.device;
     const limit = d.limits.maxTextureDimension2D;
@@ -169,45 +193,118 @@ export class Spectrometer {
     }
     const t = this.target;
     d.queue.writeBuffer(t.uniforms, 0, uniforms(frame, rate, opts.transparent ? -1 : Number(!exportImage), refined));
-    const encoder = d.createCommandEncoder();
-    encoder.clearBuffer(t.lists, 0, (1 + w * h) * 4);
-    const pass = encoder.beginRenderPass({
-      colorAttachments: t.view.slice(0, 2).map(view => ({ view, loadOp: 'clear', storeOp: 'store' })),
-      depthStencilAttachment: { view: t.view[2]!, depthLoadOp: 'clear', depthClearValue: 1, depthStoreOp: 'discard' },
-    });
-    pass.setViewport(0, 0, w, h, 0, 1);
-    pass.setScissorRect(0, 0, w, h);
-    pass.setBindGroup(0, t.scene);
-    const draw = ({ shape, buffer, count }: Batch) => {
-      pass.setPipeline(this.pipes.gather[shape]);
-      pass.setVertexBuffer(0, buffer);
-      pass.draw(shapes[shape][2], count);
-    };
-    for (const [id, parts] of this.parts) if (!opts.hide?.includes(id)) parts.forEach(draw);
+    const revision = ++this.revision;
     if (box) {
       if (!this.edges) this.edges = this.upload('rod', box.edges);
       else d.queue.writeBuffer(this.edges.buffer, 0, box.edges.buffer, box.edges.byteOffset, box.edges.byteLength);
-      draw(this.edges);
-      pass.setPipeline(this.pipes.gather.screen);
-      pass.draw(4);
     }
-    pass.end();
-    const blend = encoder.beginRenderPass({ colorAttachments: [{ view: out.createView(), loadOp: 'clear', storeOp: 'store' }] });
-    blend.setPipeline(this.pipes.composite);
-    blend.setBindGroup(0, t.scene);
-    blend.setBindGroup(1, t.textures);
-    blend.draw(4);
-    blend.end();
-    const counter = this.spare.pop() ?? d.createBuffer({ size: 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-    encoder.copyBufferToBuffer(t.lists, 0, counter, 0, 4);
-    d.queue.submit([encoder.finish()]);
-    return counter.mapAsync(GPUMapMode.READ).then(() => {
-      const overflow = new Uint32Array(counter.getMappedRange())[0]! > t.slots;
-      counter.unmap();
-      if (this.dead || this.spare.length >= 4) counter.destroy();
-      else this.spare.push(counter);
-      if (overflow) throw Error('Transparency storage exhausted');
-    });
+    const full = { x: 0, y: 0, width, height };
+    const gather = (encoder: GPUCommandEncoder, tile: Rect, clear: boolean) => {
+      const pass = encoder.beginRenderPass({
+        colorAttachments: t.view.slice(0, 2).map(view => ({ view, loadOp: clear ? 'clear' : 'load', storeOp: 'store' })),
+        depthStencilAttachment: { view: t.view[2]!, depthLoadOp: 'clear', depthClearValue: 1, depthStoreOp: 'discard' },
+      });
+      pass.setViewport(0, 0, w, h, 0, 1);
+      pass.setScissorRect(tile.x * rate, tile.y * rate, tile.width * rate, tile.height * rate);
+      pass.setBindGroup(0, t.scene);
+      const draw = ({ shape, buffer, count }: Batch) => {
+        pass.setPipeline(this.pipes.gather[shape]);
+        pass.setVertexBuffer(0, buffer);
+        pass.draw(shapes[shape][2], count);
+      };
+      for (const [id, parts] of this.parts) if (!opts.hide?.includes(id)) parts.forEach(draw);
+      if (box && this.edges) {
+        draw(this.edges);
+        pass.setPipeline(this.pipes.gather.screen);
+        pass.draw(4);
+      }
+      pass.end();
+    };
+    // A texture transfer already crosses the GPU/CPU boundary. Map its
+    // counters and padded image together, in the same queue submission.
+    const read = transfer?.buffer ?? this.spare.pop() ?? d.createBuffer({ size: countsBytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const end = transfer ? transfer.bytesPerRow * height : 0;
+    let grid = t.grid;
+    let first = true;
+    try {
+      for (;;) {
+        const encoder = d.createCommandEncoder();
+        const areas = grid === 1 ? [full] : tiles(width, height, grid);
+        const bytes = (1 + w * h) * 4;
+        if (grid > 1 && first) {
+          // Establish full-resolution opaque neighbours across tile edges.
+          // On a retry this data is already valid from the original pass.
+          encoder.clearBuffer(t.lists, 0, bytes);
+          gather(encoder, full, true);
+        }
+        const view = out.createView();
+        for (const [i, area] of areas.entries()) {
+          // The rectangles are disjoint. Clear heads once, the allocator
+          // for each tile. Keep the same global rays and sampling positions.
+          encoder.clearBuffer(t.lists, 0, i === 0 ? bytes : 4);
+          gather(encoder, area, grid === 1);
+          const blend = encoder.beginRenderPass({ colorAttachments: [{ view, loadOp: i === 0 ? 'clear' : 'load', storeOp: 'store' }] });
+          blend.setScissorRect(area.x, area.y, area.width, area.height);
+          blend.setPipeline(this.pipes.composite);
+          blend.setBindGroup(0, t.scene);
+          blend.setBindGroup(1, t.textures);
+          blend.draw(4);
+          blend.end();
+          encoder.copyBufferToBuffer(t.lists, 0, read, end + 4 * i, 4);
+        }
+        if (transfer) encoder.copyTextureToBuffer({ texture: out }, transfer, [width, height]);
+        d.queue.submit([encoder.finish()]);
+        await read.mapAsync(GPUMapMode.READ);
+        const counts = new Uint32Array(read.getMappedRange(end, 4 * areas.length));
+        const peak = Math.max(...counts);
+        if (peak <= t.slots) {
+          if (grid > 1 && revision === this.revision && counts.reduce((a, b) => a + b, 0) < 0.7 * t.slots) t.grid = 1;
+          return true;
+        }
+        if (grid >= maxGrid) throw Error('Transparency storage exhausted');
+        grid = t.grid = Math.min(maxGrid, grid * Math.ceil(Math.sqrt(peak / t.slots)));
+        if (revision !== this.revision || this.dead) {
+          if (exportImage) throw Error('View changed during transparency export');
+          return false;
+        }
+        first = false;
+        read.unmap();
+      }
+    } finally {
+      if (!transfer) {
+        read.unmap();
+        if (this.dead || this.spare.length >= 4) read.destroy();
+        else this.spare.push(read);
+      }
+    }
+  }
+
+  // A swapchain texture can become visible while mapAsync is pending.
+  // Check the fragment counters first. Keep images on the device, and
+  // acquire the swapchain only for the single, complete result.
+  private async direct(ctx: GPUCanvasContext, frame: Frame, opts: DrawTarget) {
+    if (this.pending >= 3 && !opts.refined) return false;
+    const id = ++this.sequence;
+    const { width, height } = frame;
+    const d = this.device;
+    let image = this.surfaces.pop();
+    if (image && (image.width !== width || image.height !== height)) { image.destroy(); image = undefined; }
+    image ??= d.createTexture({ format: this.format, size: [width, height],
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+    this.pending++;
+    try {
+      if (!await this.render(frame, image, opts, false)) return false;
+      if (this.dead || id <= this.presented || width !== this.surface.width || height !== this.surface.height) return false;
+      const encoder = d.createCommandEncoder();
+      encoder.copyTextureToTexture({ texture: image }, { texture: ctx.getCurrentTexture() }, [width, height]);
+      d.queue.submit([encoder.finish()]);
+      this.presented = id;
+      return true;
+    } finally {
+      this.pending--;
+      if (!this.dead && this.surfaces.length < 3) this.surfaces.push(image);
+      else image.destroy();
+    }
   }
 
   // Some Linux headless and remote compositors expose a hardware device but
@@ -215,30 +312,32 @@ export class Spectrometer {
   // there. Copy asynchronously, with back pressure and monotonically ordered
   // presentation. Ordinary displays never pay for a full-frame readback.
   private async present(ctx: CanvasRenderingContext2D, frame: Frame, opts: DrawTarget) {
-    if (this.pending >= 3 && !opts.refined) return;
+    if (this.pending >= 3 && !opts.refined) return false;
     const id = ++this.sequence;
     const { width, height } = frame;
     const d = this.device;
     const bytesPerRow = Math.ceil(width / 64) * 256;
-    const size = bytesPerRow * height;
-    const out = d.createTexture({ format: this.format, size: [width, height], usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+    const size = bytesPerRow * height + countsBytes;
+    // Each copy is encoded immediately after its render in one queue submission.
+    // Only the read buffers need separate ownership while the CPU presents.
+    if (!this.presentation || this.presentation.width !== width || this.presentation.height !== height) {
+      this.presentation?.destroy();
+      this.presentation = d.createTexture({ format: this.format, size: [width, height], usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+    }
     let read = this.spareImages.pop();
     if (read && read.size !== size) { read.destroy(); read = undefined; }
     read ??= d.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
     this.pending++;
     try {
-      const count = this.render(frame, out, opts, false);
-      const encoder = d.createCommandEncoder();
-      encoder.copyTextureToBuffer({ texture: out }, { buffer: read, bytesPerRow }, [width, height]);
-      d.queue.submit([encoder.finish()]);
-      await Promise.all([count, read.mapAsync(GPUMapMode.READ)]);
+      if (!await this.render(frame, this.presentation, opts, false, { buffer: read, bytesPerRow })) return false;
       if (!this.dead && id > this.presented && width === this.surface.width && height === this.surface.height) {
-        const pixels = new Uint8ClampedArray(read.getMappedRange());
+        const pixels = new Uint8ClampedArray(read.getMappedRange(0, size - countsBytes));
         ctx.putImageData(new ImageData(pixels, bytesPerRow / 4, height), 0, 0, 0, 0, width, height);
         this.presented = id;
+        return true;
       }
+      return false;
     } finally {
-      out.destroy();
       this.pending--;
       read.unmap();
       if (!this.dead && this.spareImages.length < 3) this.spareImages.push(read);
@@ -252,8 +351,8 @@ export class Spectrometer {
       if (this.surface.width !== frame.width) this.surface.width = frame.width;
       if (this.surface.height !== frame.height) this.surface.height = frame.height;
       this.ready = ('getCurrentTexture' in this.context
-        ? this.render(frame, this.context.getCurrentTexture(), opts, false)
-        : this.present(this.context, frame, opts)).then(() => { this.surface.style.visibility = 'visible'; }, () => this.fail());
+        ? this.direct(this.context, frame, opts)
+        : this.present(this.context, frame, opts)).then(shown => { if (shown && !this.dead) this.surface.style.visibility = 'visible'; }, () => this.fail());
     } catch { this.fail(); }
   }
 
@@ -262,14 +361,10 @@ export class Spectrometer {
     const d = this.device;
     const out = d.createTexture({ format: this.format, size: [width, height], usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
     const bytesPerRow = Math.ceil(width / 64) * 256;
-    const read = d.createBuffer({ size: bytesPerRow * height, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const read = d.createBuffer({ size: bytesPerRow * height + countsBytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
     try {
-      const done = this.render(frame, out, { ...opts, refined: true }, true);
-      const encoder = d.createCommandEncoder();
-      encoder.copyTextureToBuffer({ texture: out }, { buffer: read, bytesPerRow }, [width, height]);
-      d.queue.submit([encoder.finish()]);
-      await Promise.all([done, read.mapAsync(GPUMapMode.READ)]);
-      const src = new Uint8Array(read.getMappedRange());
+      await this.render(frame, out, { ...opts, refined: true }, true, { buffer: read, bytesPerRow });
+      const src = new Uint8Array(read.getMappedRange(0, bytesPerRow * height));
       const result = new Uint8Array(width * height * 4);
       for (let y = 0; y < height; y++) result.set(src.subarray(y * bytesPerRow, y * bytesPerRow + width * 4), (height - 1 - y) * width * 4);
       if (this.format === 'bgra8unorm') {
@@ -286,6 +381,8 @@ export class Spectrometer {
     this.dead = true;
     this.surface.remove();
     if ('unconfigure' in this.context) this.context.unconfigure();
+    this.presentation?.destroy();
+    for (const image of this.surfaces) image.destroy();
     for (const image of this.spareImages) image.destroy();
     this.target?.destroy();
     this.edges?.buffer.destroy();
@@ -333,7 +430,7 @@ export async function openBench(canvas: HTMLCanvasElement, fallback: () => void,
     const format = direct ? gpu.getPreferredCanvasFormat() : 'rgba8unorm';
     const context = direct ? surface.getContext('webgpu') : surface.getContext('2d', { alpha: false, willReadFrequently: true });
     if (!context) { device.destroy(); return; }
-    if ('configure' in context) context.configure({ device, format, alphaMode: 'opaque' });
+    if ('configure' in context) context.configure({ device, format, alphaMode: 'opaque', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST });
     surface.dataset.presentation = direct ? 'direct' : 'copy';
     const pipes = await compile(device, format);
     return new Spectrometer(surface, context, device, pipes, format, fallback);

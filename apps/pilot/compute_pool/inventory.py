@@ -1,5 +1,6 @@
 """Read-only capacity inventory and admission to an individual GPU."""
 import fcntl
+import hashlib
 import os
 import re
 import shutil
@@ -107,5 +108,18 @@ def reserve(locks, cards, engine):
     return None, None
 
 
+def device_tag(gpu):
+    """Bind an internal ticket to the device even if the driver changes its ordinal."""
+    return hashlib.sha256(gpu["uuid"].encode("ascii")).hexdigest()[:16]
+
+
 def public_gpu(gpu):
-    return {k: v for k, v in gpu.items() if k not in {"uuid", "minor", "occupied"}}
+    result = {k: v for k, v in gpu.items() if k not in {"uuid", "minor", "occupied"}}
+    result["device_tag"] = device_tag(gpu)
+    return result
+
+
+def coordinator_card():
+    """This installation exposes one local device, shared with the example queue."""
+    cards = inventory()
+    return next((card for card in cards if card["index"] == 0 and card["minor"] == 0), None)

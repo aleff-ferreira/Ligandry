@@ -255,11 +255,11 @@
     border-radius: 1px;
   }
   /* Primary buttons carry the spectrum on hover and focus: a 2 px line that grows from the centre. */
-  button[data-variant="primary"] {
+  :is(button, a)[data-variant="primary"] {
     position: relative;
     overflow: hidden;
   }
-  button[data-variant="primary"]:not([data-disabled="true"])::after {
+  :is(button, a)[data-variant="primary"]:not([data-disabled="true"])::after {
     content: "";
     position: absolute;
     left: 0;
@@ -270,8 +270,8 @@
     transform: scaleX(0);
     transition: transform var(--dur-3) var(--ease-expo);
   }
-  button[data-variant="primary"]:not([data-disabled="true"]):hover::after,
-  button[data-variant="primary"]:not([data-disabled="true"]):focus-visible::after {
+  :is(button, a)[data-variant="primary"]:not([data-disabled="true"]):hover::after,
+  :is(button, a)[data-variant="primary"]:not([data-disabled="true"]):focus-visible::after {
     transform: scaleX(1);
   }
   button[data-variant="secondary"] {

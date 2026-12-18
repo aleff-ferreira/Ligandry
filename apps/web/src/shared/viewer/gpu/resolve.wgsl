@@ -56,25 +56,39 @@ fn contact(xy:vec2i, pos:vec2f, g:vec4f) -> f32 {
   let px = pixelSize(g.w);
   var axis = vec2f(0.76822,0.64018);
   var occ = 0.0;
-  let steps = select(4,10,f.quality.z>0);
+  var reflected = 0.0;
+  // A near-field estimate in angstroms. Reuse the same samples for a
+  // neutral diffuse return from facing surfaces. Only luminance travels
+  // between atoms, so a nearby element cannot stain a scientific colour.
+  let fine = f.quality.z>0;
+  let steps = select(4,12,fine);
+  let radius = min(64*f.pixels.z,3.0/px);
   for (var i=0; i<steps; i++) {
     let t = (f32(i)+0.65)/f32(steps);
-    let offset = vec2i(round(axis*max(1.4, min(42*f.pixels.z,2.1/px)*t*t)));
+    let offset = vec2i(round(axis*max(1.4,radius*t*t)));
     for (var side=-1; side<=1; side+=2) {
       let delta = side*offset;
-      let sampleZ = textureLoad(geometry,xy+delta,0).w;
-      if (sampleZ>0 && abs(sampleZ-g.w)<2.8 && all(xy+delta>=vec2i(0)) && all(xy+delta<vec2i(f.pixels.xy))) {
-        let d = ray(pos+vec2f(delta))*sampleZ-origin;
-        let dir = d*inverseSqrt(max(1e-8,dot(d,d)));
-        let key = saturate(dot(dir,vec3f(-0.43,0.72,0.54)));
-        let angle = saturate(dot(n,dir)-0.085);
-        occ += angle*(1-smoothstep(0.15,2.8,length(d)))*(0.85+0.7*key);
+      let sampleXY = xy+delta;
+      if (any(sampleXY<vec2i(0)) || any(sampleXY>=vec2i(f.pixels.xy))) { continue; }
+      let other = textureLoad(geometry,sampleXY,0);
+      if (other.w<=0 || abs(other.w-g.w)>=3.2) { continue; }
+      let d = ray(pos+vec2f(delta))*other.w-origin;
+      let dir = d*inverseSqrt(max(1e-8,dot(d,d)));
+      let key = saturate(dot(dir,vec3f(-0.43,0.72,0.54)));
+      let angle = saturate(dot(n,dir)-0.055);
+      let weight = angle*(1-smoothstep(0.22,3.2,length(d)));
+      occ += weight*(0.92+0.48*key);
+      if (fine && weight>0) {
+        let facing = saturate(dot(-dir,other.xyz));
+        let light = textureLoad(lit,sampleXY,0).rgb;
+        reflected += weight*facing*saturate(dot(light,vec3f(0.2126,0.7152,0.0722)));
       }
     }
     axis = mat2x2f(-0.737369,0.67549,-0.67549,-0.737369)*axis;
   }
-  let visibility = max(0.23,1-2.6*occ/(2*f32(steps)));
-  return visibility*(1-0.59*shadow(origin,n,px));
+  let visibility = max(0.16,exp(-6.45*occ/(2*f32(steps))));
+  let indirect = 0.48*reflected/max(occ,0.001)*(1-visibility);
+  return min(1,visibility*(1-0.72*shadow(origin,n,px))+indirect);
 }
 
 // Sort only covered samples. A key includes colour and opacity for a stable
@@ -132,6 +146,9 @@ fn resolveAt(xy: vec2u) -> vec4f {
   return vec4f(sum+transmission*color,1);
 }
 @fragment fn resolve(@builtin(position) p:vec4f) -> @location(0) vec4f {
+  // An incomplete list is never a scientific image. The CPU checks the
+  // same count and schedules a smaller scissor region before export.
+  if (atomicLoad(&lists.count)>arrayLength(&nodes)) { return vec4f(0); }
   let rate = u32(f.pixels.w);
   let xy = vec2u(p.xy)*rate;
   var c = resolveAt(xy);

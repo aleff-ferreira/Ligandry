@@ -6,7 +6,7 @@ import socket
 import tempfile
 from pathlib import Path
 
-from . import contract, wire
+from . import contract, placement, wire
 
 TICKETS = tuple(contract.MINIMUM)
 RECEIPT = ".ligandry-placement.json"
@@ -27,20 +27,24 @@ def validate_lease(header, engine):
         wire.require(isinstance(gpu.get(key), str) and gpu[key].isprintable() and 0 < len(gpu[key]) <= 96)
 
 
-def lease(path, engine):
+def lease(path, engine, target=""):
     """Called by a privileged supervisor. Never accept a host or command from a client."""
+    pin = placement.parse(target)
+    if pin.node == "coordinator":
+        return None
     fds = []
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as broker:
             broker.settimeout(17)
             broker.connect(str(path))
-            broker.sendall(bytes([TICKETS.index(engine)]))
+            broker.sendall(bytes([TICKETS.index(engine)]) + pin.token.encode("ascii"))
             data, fds, flags, _ = socket.recv_fds(broker, 2048, 1)
             if not fds:
                 return None
             wire.require(len(fds) == 1 and not flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC))
             header = json.loads(data)
             validate_lease(header, engine)
+            wire.require(pin.accepts(header["node"], header["gpu"]))
             channel = socket.socket(fileno=fds[0])
             fds.clear()
             channel.set_inheritable(False)
@@ -67,7 +71,7 @@ def eligible(engine, folder, argv):
     return True
 
 
-def execute(remote, engine, folder, argv):
+def execute(remote, engine, folder, argv, requested="auto"):
     """Only called after the account's Landlock and seccomp rules are active."""
     channel, header = remote
     account = Path(os.environ["LIGANDRY_DATA"])
@@ -75,7 +79,7 @@ def execute(remote, engine, folder, argv):
     args, inputs, result = contract.package(engine, account, job, argv)
     gpu = header["gpu"]
     cwd, program = contract.invocation(engine, inputs, args)
-    facts = {"node": header["node"], "engine": engine, "runtime": header["runtime"],
+    facts = {"requested": requested, "node": header["node"], "engine": engine, "runtime": header["runtime"],
              "gpu": {k: gpu[k] for k in ("index", "name", "memory_mib", "driver", "capability")},
              "cwd": cwd, "command": program, "state": "assigned", "gpu_checked_at": header["verified_at"]}
     receipt(job, facts)
