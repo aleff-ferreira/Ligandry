@@ -71,10 +71,10 @@ const frames = (milliseconds: number): void => {
 /** The contexts a canvas was given and the ones given back (`WEBGL_lose_context.loseContext`), counted across the stages of a test. */
 const contexts = { created: 0, released: 0 };
 
-function makeStage(): Stage {
+function makeStage(width = 800, height = 600): Stage {
   const host = document.createElement('div');
-  Object.defineProperty(host, 'clientWidth', { value: 800 });
-  Object.defineProperty(host, 'clientHeight', { value: 600 });
+  Object.defineProperty(host, 'clientWidth', { value: width });
+  Object.defineProperty(host, 'clientHeight', { value: height });
   host.tabIndex = 0;
   document.body.appendChild(host);
   const canvas = document.createElement('canvas');
@@ -150,6 +150,54 @@ beforeEach(() => {
 
 afterEach(() => {
   document.body.replaceChildren();
+});
+
+describe('moving the viewer between displays', () => {
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+  it('re-sizes a fixed CSS viewport, draws once per density change and stops listening when closed', () => {
+    const original = window.matchMedia.bind(window);
+    const queries: MediaQueryList[] = [];
+    vi.spyOn(window, 'matchMedia').mockImplementation(query => {
+      const list = original(query);
+      if (query.startsWith('(resolution:')) {
+        const events = new EventTarget();
+        list.addEventListener = events.addEventListener.bind(events);
+        list.removeEventListener = events.removeEventListener.bind(events);
+        list.dispatchEvent = events.dispatchEvent.bind(events);
+        queries.push(list);
+      }
+      return list;
+    });
+    vi.stubGlobal('devicePixelRatio', 3);
+    const { viewer, canvas, host } = makeStage(325, 256);
+    viewer.update(input([]));
+    frames(400);
+    expect([canvas.width, canvas.height]).toEqual([975, 768]);
+    const frame = Number(host.dataset.frame);
+    for (const [i, ratio] of [1.5, 3, 2, 3].entries()) {
+      vi.stubGlobal('devicePixelRatio', ratio);
+      queries[i]!.dispatchEvent(new Event('change'));
+      frames(200);
+      expect([canvas.width, canvas.height]).toEqual([Math.round(325 * ratio), 256 * ratio]);
+      expect(Number(host.dataset.frame)).toBe(frame + i + 1);
+      expect(queries[i + 1]!.media).toBe(`(resolution: ${ratio}dppx)`);
+    }
+    viewer.dispose();
+    queries.at(-1)!.dispatchEvent(new Event('change'));
+    expect(queries).toHaveLength(5);
+  });
+
+  it('bounds the additional pixels without shrinking an existing desktop render target', () => {
+    vi.stubGlobal('devicePixelRatio', 4);
+    for (const [width, height, expected] of [[320, 240, 1280], [960, 540, 1920], [1440, 900, 2880]] as const) {
+      const { viewer, canvas } = makeStage(width, height);
+      viewer.update(input([]));
+      frames(300);
+      expect(canvas.width).toBe(expected);
+      viewer.dispose();
+    }
+  });
 });
 
 describe('how a docked atom is named in the tooltip and the live region (F217)', () => {

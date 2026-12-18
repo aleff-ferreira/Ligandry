@@ -76,10 +76,10 @@ function compactShaders(): Plugin {
         const code = text.replace(/\s+/g, ' ').replace(/ *([{}(),:;]) */g, '$1');
         return 'export default ' + JSON.stringify(code);
       }
-      // Only the GLSL literals. Leave newlines (especially #version) and
-      // signed operators alone so adjacent unary signs never become -- or ++.
+      // A preprocessor directive (including #version) needs a line of its
+      // own. Only fold ordinary GLSL whitespace. Keep consecutive signs apart.
       return text.replace(/`[^`]*`/g, (shader) =>
-        shader.replace(/ *([,;(){}=:*<>/?&|]) */g, '$1'),
+        (shader.includes('#') ? shader : shader.replace(/\s+/g, ' ')).replace(/ *([,;(){}=:*<>/?&|]) */g, '$1'),
       );
     },
   };
