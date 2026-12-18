@@ -51,9 +51,15 @@ export function Chrome({ session, children }: { session: SessionState; children:
   const value = useMemo(() => ({ session, openPalette, connected }), [session, openPalette, connected]);
   return (
     <AppContext.Provider value={value}>
-      {!connected || reconnected ? <ServerDownBanner reconnected={reconnected} /> : null}
-      <OfflineBanner enabled={session.kind === 'signed_in'} />
-      {session.kind === 'not_signed_in' ? <NotSignedIn /> : children}
+      {/* Reserve the notices' actual height, including wrapped text and reconnects.
+          The rail and status strip must stay inside the remaining viewport. */}
+      <div className="flex h-full min-h-0 flex-col">
+        <div className="shrink-0">
+          {!connected || reconnected ? <ServerDownBanner reconnected={reconnected} /> : null}
+          <OfflineBanner enabled={session.kind === 'signed_in'} />
+        </div>
+        <div className="min-h-0 flex-1">{session.kind === 'not_signed_in' ? <NotSignedIn /> : children}</div>
+      </div>
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} scope={paletteScope} />
       <ShortcutSheet open={sheetOpen} onOpenChange={setSheetOpen} />
     </AppContext.Provider>
