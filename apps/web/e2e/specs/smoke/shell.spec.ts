@@ -72,6 +72,21 @@ test.describe('shell', () => {
     await expect(page.locator('[data-primary-card]')).toHaveCount(0);
   });
 
+  test('the network notice leaves the navigation and status strip in the viewport', async ({ page }) => {
+    await signIn(page, '/', { state: 'screens', fault: 'net_down' });
+    await expect(page.locator('output[data-state="offline"]')).toBeVisible();
+    const rail = page.getByRole('navigation', { name: 'Main' });
+    for (const [width, height] of [[390, 844], [320, 600], [768, 820], [1024, 520], [1440, 900]] as const) {
+      await page.setViewportSize({ width, height });
+      await expect(rail).toBeInViewport({ ratio: 1 });
+      const bounds = await page.evaluate(() => {
+        const bottom = (selector: string) => document.querySelector(selector)!.getBoundingClientRect().bottom;
+        return { rail: bottom('.app-rail'), strip: bottom('.app-strip'), page: document.documentElement.scrollHeight };
+      });
+      expect(Math.max(bounds.page, bounds.rail, bounds.strip), 'shell height at ' + width).toBeLessThanOrEqual(height + 1);
+    }
+  });
+
   test('Home, the lists and Settings reflow to 360 px', async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 740 });
     await signIn(page, '/', { state: 'screens' });

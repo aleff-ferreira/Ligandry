@@ -2,6 +2,7 @@
 // Guided; icon with the accessible name when collapsed (`[`). The current item carries aria-current and a 2 px bar.
 import { Link, useRouterState } from '@tanstack/react-router';
 import { Activity, Atom, Boxes, Cpu, FlaskConical, Home, Inbox, Layers, PanelLeftClose, PanelLeftOpen, Plus, Settings, ShieldCheck, Stethoscope, Waves } from 'lucide-react';
+import { useLayoutEffect, useRef } from 'react';
 import { copy } from '../../shared/messages';
 import { useShellSlots, useUiStore } from '../../shared/shell';
 import { IconButton, cn } from '../../shared/ui';
@@ -29,6 +30,23 @@ export function Rail() {
   const collapsed = useUiStore((s) => s.railCollapsed);
   const toggle = useUiStore((s) => s.toggleRail);
   const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const rail = useRef<HTMLElement>(null);
+  // A deep link can open beyond either edge of the narrow, horizontal rail.
+  // Watch dimensions, not scroll events. A manual swipe stays where the
+  // person left it until a route change, rotation or real layout change.
+  const hostedItems = hosted?.operator;
+  useLayoutEffect(() => {
+    const bar = rail.current;
+    const node = bar?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!node || !bar) return;
+    const reveal = () => node.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+    reveal();
+    if (typeof ResizeObserver === 'undefined') return;
+    const sizes = new ResizeObserver(reveal);
+    sizes.observe(bar);
+    sizes.observe(node);
+    return () => sizes.disconnect();
+  }, [pathname, hostedItems]);
   const inWizard = pathname === '/screens/new' || pathname.startsWith('/screens/new/');
   const isCurrent = (to: string, exact: boolean) => {
     if (exact) return pathname === to;
@@ -61,7 +79,7 @@ export function Rail() {
     </Link>
   );
   return (
-    <nav aria-label={copy('ui.rail.label')} className={cn('app-rail flex flex-col gap-1 border-r border-line bg-surface-1 p-2', collapsed ? 'w-[var(--layout-rail-collapsed)]' : 'w-[var(--layout-rail)]', 'max-md:w-full max-md:flex-row max-md:overflow-x-auto max-md:border-r-0 max-md:border-t')}>
+    <nav ref={rail} aria-label={copy('ui.rail.label')} className={cn('app-rail flex min-h-0 scroll-p-2 flex-col gap-1 overflow-y-auto border-r border-line bg-surface-1 p-2', collapsed ? 'w-[var(--layout-rail-collapsed)]' : 'w-[var(--layout-rail)]', 'max-md:w-full max-md:flex-row max-md:overflow-x-auto max-md:overflow-y-hidden max-md:whitespace-nowrap max-md:border-r-0 max-md:border-t')}>
       <Link
         to="/screens/new"
         aria-current={inWizard ? 'page' : undefined}
