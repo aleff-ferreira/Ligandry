@@ -21,7 +21,7 @@ from compute_pool import inventory, sandbox, wire
 from compute_pool.contract import MINIMUM, PROGRAMS, input_ok, invocation, output_ok
 
 MAX_LOG = 8 << 20
-WALL_SECONDS = 900
+PROBE_SECONDS = 900      # a diagnostic that has not finished by then is hung; an engine run has no wall-clock limit
 MIN_FREE_GIB = 10
 MIN_AVAILABLE_MIB = 8192
 
@@ -31,7 +31,10 @@ def interrupted(*_):
 
 
 def serve_process(proc, probe=False):
-    """Only report events framed by this supervisor. SSH EOF is cancellation."""
+    """Only report events framed by this supervisor. SSH EOF is cancellation.
+
+    An engine run ends when the engine does, or when the coordinator closes the stream (Stop, or the operator's time limit); no clock of this
+    program ends it. A diagnostic (`probe`) is the exception: one that hangs would hold the card, so it has a deadline."""
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
     received = 0
     report = []
@@ -39,9 +42,9 @@ def serve_process(proc, probe=False):
         with selectors.DefaultSelector() as poll:
             poll.register(proc.stdout, selectors.EVENT_READ)
             poll.register(0, selectors.EVENT_READ)
-            deadline = time.monotonic() + WALL_SECONDS
+            deadline = time.monotonic() + PROBE_SECONDS if probe else None
             while True:
-                if time.monotonic() > deadline:
+                if deadline is not None and time.monotonic() > deadline:
                     raise TimeoutError
                 for key, _ in poll.select(1):
                     if key.fileobj == 0:
@@ -206,7 +209,7 @@ def main():
         wire.require(request.keys() == {"args"})
         inputs = wire.receive_files(0, job, lambda name: input_ok(engine, name))
         cwd, argv = invocation(engine, inputs, request["args"])
-        signal.alarm(WALL_SECONDS + 15)
+        signal.alarm(0)  # the run lasts as long as its engine; only the coordinator closing the stream ends it early (EOF in serve_process)
         proc = sandbox.launch(runtime, HERE / "code", job, card, engine, cwd, argv)
         rc, _ = serve_process(proc)
         signal.alarm(180)

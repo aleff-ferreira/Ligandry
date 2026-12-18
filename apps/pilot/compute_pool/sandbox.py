@@ -79,7 +79,7 @@ def command(runtime, code, job, gpu, engine, cwd, argv, filter_fd):
 def limits():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_FILE, MAX_FILE))
-    resource.setrlimit(resource.RLIMIT_CPU, (3600, 3610))
+    # No CPU-time limit: a run is as long as its engine. Writes, processes and descriptors stay bounded; the coordinator ends a run by closing the stream.
     for key, value in ((resource.RLIMIT_NPROC, 1536), (resource.RLIMIT_NOFILE, 2048)):
         _, hard = resource.getrlimit(key)
         limit = min(value, hard) if hard != resource.RLIM_INFINITY else value

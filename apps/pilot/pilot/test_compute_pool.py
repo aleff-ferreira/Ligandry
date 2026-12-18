@@ -1,10 +1,14 @@
 """Regression tests for the pool without SSH, credentials or NVIDIA hardware."""
 import ast
 import contextlib
+import itertools
 import json
 import os
+import resource
 import socket
 import struct
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -208,6 +212,82 @@ class WaitTests(WorkingDirectory):
             self.assertFalse(waiting.done())
             peer.close()
             self.assertFalse(waiting.result(timeout=3))
+
+
+@contextlib.contextmanager
+def stream_from_the_coordinator():
+    """Descriptor 0 of a worker is the ssh stream: it becomes readable (end of file, or data) when the coordinator stops the run."""
+    read, write = os.pipe()
+    try:
+        saved = os.dup(0)
+    except OSError:
+        saved = None
+    os.dup2(read, 0)
+    os.close(read)
+    try:
+        yield write
+    finally:
+        if saved is not None:
+            os.dup2(saved, 0)
+            os.close(saved)
+        else:
+            os.close(0)
+        with contextlib.suppress(OSError):
+            os.close(write)
+
+
+def child(seconds):
+    return subprocess.Popen([sys.executable, "-c", f"import time; time.sleep({seconds}); print('finished')"], stdout=subprocess.PIPE)
+
+
+class WorkerRunTests(WorkingDirectory):
+    """A worker no longer ends a run at 15 minutes of wall time or an hour of CPU: the engine, or the coordinator closing the stream, ends it."""
+
+    def test_an_engine_run_has_no_wall_clock_limit(self):
+        proc = child(0.4)
+        with stream_from_the_coordinator(), patch.object(node.wire, "put"), patch.object(node, "time") as clock:
+            clock.monotonic.side_effect = itertools.count(0, 10_000)             # every look at the clock is nearly three hours later
+            rc, _ = node.serve_process(proc)
+        self.assertEqual(rc, 0)
+
+    def test_a_diagnostic_that_hangs_is_still_cut_off_and_the_card_released(self):
+        proc = child(30)
+        with stream_from_the_coordinator(), patch.object(node, "time") as clock:
+            clock.monotonic.side_effect = itertools.count(0, 10_000)
+            with self.assertRaises(TimeoutError):
+                node.serve_process(proc, probe=True)
+        self.assertIsNotNone(proc.poll())
+
+    def test_the_coordinator_closing_the_stream_still_stops_a_run_that_has_no_deadline(self):
+        proc = child(30)
+        with stream_from_the_coordinator() as write, patch.object(node.wire, "put"):
+            os.close(write)                                                         # Stop, or the operator's time limit, arrives as end of file
+            with self.assertRaises(EOFError):
+                node.serve_process(proc)
+        self.assertIsNotNone(proc.poll())
+
+    def test_the_run_is_not_armed_with_an_alarm(self):
+        """The alarm that used to follow the 900-second limit is cancelled before the engine starts, and no constant of it is left."""
+        source = Path(node.__file__).read_text()
+        self.assertNotIn("WALL_SECONDS", source)
+        main = next(item for item in ast.parse(source).body if isinstance(item, ast.FunctionDef) and item.name == "main")
+        launches = 0
+        for owner in ast.walk(main):
+            body = getattr(owner, "body", None)
+            if not isinstance(body, list):
+                continue
+            for i, statement in enumerate(body):
+                if isinstance(statement, ast.Assign) and ast.unparse(statement.value).startswith("sandbox.launch(") and ast.unparse(statement.targets[0]) == "proc":
+                    launches += 1
+                    self.assertEqual(ast.unparse(body[i - 1]), "signal.alarm(0)")
+        self.assertEqual(launches, 1)
+
+    def test_the_sandbox_bounds_writes_processes_and_descriptors_but_not_cpu_time(self):
+        applied = {}
+        with patch.object(sandbox.resource, "setrlimit", lambda key, value: applied.__setitem__(key, value)):
+            sandbox.limits()
+        self.assertEqual(set(applied), {resource.RLIMIT_CORE, resource.RLIMIT_FSIZE, resource.RLIMIT_NPROC, resource.RLIMIT_NOFILE})
+        self.assertEqual(applied[resource.RLIMIT_FSIZE], (wire.MAX_FILE, wire.MAX_FILE))
 
 
 class ContractTests(WorkingDirectory):
