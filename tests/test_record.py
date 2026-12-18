@@ -103,6 +103,31 @@ def test_a_checkout_git_cannot_read_still_gets_a_version(tmp_path, monkeypatch):
     assert entry["id"] == "ligandry" and entry["version"] and entry["source"] == "installed package"
 
 
+def test_hosted_build_verifies_the_actual_package_without_repository_access(tmp_path, monkeypatch):
+    from ligandry import __version__
+
+    root = tmp_path / ("d" * 40)
+    package = root / "ligandry"
+    package.mkdir(parents=True)
+    (root / ".git").mkdir()
+    (package / "core.py").write_bytes(b"original")
+    monkeypatch.setattr(R.subprocess, "run", lambda *a, **k: pytest.fail("A hosted build should not invoke Git"))
+    info = {"kind": "hosted-source", "version": __version__, "sha256": R._package_tree_sha256(package), "commit": root.name}
+    stamp = package / "_build_info.json"
+    stamp.write_text(json.dumps(info))
+    entry = R.ligandry_component(root)
+    assert entry["source"] == f"hosted release (git {root.name})"
+    assert entry["sha256"] == info["sha256"]
+    for mismatch in ({"commit": "a" * 40}, {"commit": 7}, {"version": "other"}, {"sha256": None}):
+        stamp.write_text(json.dumps({**info, **mismatch}))
+        assert R.ligandry_component(root)["source"] == "hosted package (unverified build)"
+    stamp.write_text(json.dumps(info))
+    (package / "core.py").write_bytes(b"changed")
+    changed = R.ligandry_component(root)
+    assert changed["source"] == "hosted package (unverified build)"
+    assert changed["sha256"] and changed["sha256"] != entry["sha256"]
+
+
 def test_receipts_confirm_differ_and_say_not_verifiable(tmp_path):
     record = R.seal(PLAN, "run1", {}, run_folder=tmp_path / "run1")
     run = {"id": "run1", "status": "done", "finished": time.time(), "config": {"box": PLAN["box"]},

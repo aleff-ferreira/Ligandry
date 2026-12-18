@@ -193,7 +193,7 @@ def _read_build_info(pkg_dir: Path) -> Optional[Dict[str, Any]]:
     try:
         data = json.loads(info_path.read_text(encoding="utf-8", errors="ignore"))
         return data if isinstance(data, dict) else None
-    except ValueError:
+    except (OSError, ValueError):
         return None
 
 
@@ -245,6 +245,22 @@ def ligandry_component(root: Optional[Path] = None) -> Dict[str, Any]:
 
     entry: Dict[str, Any] = {"id": "ligandry", "version": __version__, "sha256": None, "source": "installed package"}
     root = root or Path(__file__).resolve().parents[1]
+    pkg_dir = root / "ligandry" if (root / "ligandry").is_dir() else root
+    build_info = _read_build_info(pkg_dir)
+    if build_info and build_info.get("kind") == "hosted-source":
+        # Stations can read only their immutable package, never .git. Check its bytes once per process
+        # before attributing a run to the release. A directory name alone is not proof of a build.
+        try:
+            entry["sha256"] = _package_tree_sha256(pkg_dir)
+        except OSError:
+            pass
+        commit = build_info.get("commit")
+        if (isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit) and commit == root.name
+                and build_info.get("version") == __version__ and entry["sha256"] and entry["sha256"] == build_info.get("sha256")):
+            entry["source"] = f"hosted release (git {commit})"
+        else:
+            entry["source"] = "hosted package (unverified build)"
+        return entry
     if (root / ".git").exists():
         try:
             head = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=5, check=False).stdout.strip()
@@ -256,8 +272,6 @@ def ligandry_component(root: Optional[Path] = None) -> Dict[str, Any]:
             entry["source"] = f"git checkout {head[:12]}" + (" with uncommitted changes" if changed else "")
         return entry
 
-    pkg_dir = root / "ligandry" if (root / "ligandry").is_dir() else root
-    build_info = _read_build_info(pkg_dir)
     dist: Optional[importlib.metadata.Distribution] = None
     try:
         dists = list(importlib.metadata.Distribution.discover(path=[str(root)], name="ligandry"))
