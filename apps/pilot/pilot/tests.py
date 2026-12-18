@@ -1,7 +1,9 @@
 import uuid
+from hashlib import sha256
 from urllib.parse import urlencode
 from unittest.mock import patch
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
@@ -109,6 +111,20 @@ class LocalizationTests(TestCase):
             for key, value in entries.items():
                 self.assertTrue(value.strip(), f"Empty {lang} key: {key}")
                 self.assertNotIn("🇵🇹", value)
+
+    def test_public_preview_is_local_and_labels_the_inferred_connections(self):
+        for name in ("login", "register"):
+            for language in ("pt-BR", "en-GB"):
+                response = self.client.get(reverse(name), {"lang": language}, secure=True)
+                self.assertContains(response, 'name="color-scheme" content="dark light"')
+                for asset in ("bench.css", "pilot.css", "viewer.js", "mark.svg"):
+                    tag = sha256((settings.STATIC_ROOT / asset).read_bytes()).hexdigest()[:16]
+                    self.assertContains(response, f'"/ligandry/static/{asset}?v={tag}"')
+                self.assertContains(response, 'data-reference="' + reverse("reference") + '"')
+                self.assertContains(response, COPY[language]["viewer_bonds"])
+                self.assertNotRegex(response.content.decode(), r'<form\b[^>]*\brole="group"')
+                self.assertContains(response, 'data-aw-switcher="true"')
+                self.assertIn("script-src 'self'", response["Content-Security-Policy"])
 
     def test_geo_and_browser_fallback_resolution(self):
         for cc in LUSOPHONE_COUNTRIES:

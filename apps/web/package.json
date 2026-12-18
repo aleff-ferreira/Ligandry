@@ -26,7 +26,7 @@
     "gen:licenses": "node scripts/licenses.mjs",
     "gen:messages": "node scripts/gen-messages.mjs",
     "gen:routes": "node scripts/gen-routes.mjs",
-    "gen:tokens": "node scripts/gen-tokens.mjs",
+    "gen:tokens": "node scripts/gen-tokens.mjs && node --experimental-strip-types scripts/pilot-theme.mjs",
     "licenses": "node scripts/licenses.mjs --check",
     "lint": "eslint .",
     "lint:css": "stylelint \"src/**/*.css\" \"gallery/**/*.css\"",

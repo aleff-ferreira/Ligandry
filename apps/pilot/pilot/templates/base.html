@@ -4,15 +4,16 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="robots" content="noindex,nofollow">
-    <meta name="color-scheme" content="dark">
+    <meta name="color-scheme" content="dark light">
     <meta name="description" content="{{ i18n.meta_description }}">
     <title>{% block title %}Ligandry{% endblock %} · AMAZONIA WORKS</title>
-    <link rel="icon" href="/ligandry/static/mark.svg" type="image/svg+xml">
-    <link rel="stylesheet" href="/ligandry/static/pilot.css">
+    <link rel="icon" href="{{ pilot_assets.mark }}" type="image/svg+xml">
+    <link rel="stylesheet" href="{{ pilot_assets.bench }}">
+    <link rel="stylesheet" href="{{ pilot_assets.page }}">
     {% block head %}{% endblock %}
   </head>
   <body>
-    <header class="top"><div class="wrap nav"><a class="wordmark" href="{% url 'home' %}"><img alt="" width="30" height="30" src="/ligandry/static/mark.svg">Ligandry</a><a class="studio" href="https://amazoniaworks.com/#work">AMAZONIA WORKS</a><form class="lang-switch" method="post" action="{% url 'set_language' %}" role="group" aria-label="{{ i18n.lang_switcher_aria }}" data-aw-switcher="true">{% csrf_token %}<input type="hidden" name="next" value="{{ request.get_full_path }}"><button type="submit" name="lang" value="pt-BR" lang="pt-BR" aria-pressed="{% if aw_lang == 'pt-BR' %}true{% else %}false{% endif %}"><span aria-hidden="true">🇧🇷</span> Português (Brasil)</button><button type="submit" name="lang" value="en-GB" lang="en-GB" aria-pressed="{% if aw_lang == 'en-GB' %}true{% else %}false{% endif %}"><span aria-hidden="true">🇬🇧</span> English (UK)</button></form>{% if user.is_authenticated %}<form class="account" method="post" action="{% url 'logout' %}">{% csrf_token %}<span>{{ user.username }}</span><button class="text-button" type="submit">{{ i18n.nav_logout }}</button></form>{% endif %}</div></header>
+    <header class="top"><div class="wrap nav"><a class="wordmark" href="{% url 'home' %}"><img alt="" width="30" height="30" src="{{ pilot_assets.mark }}">Ligandry</a><a class="studio" href="https://amazoniaworks.com/#work">AMAZONIA WORKS</a><form class="lang-switch" method="post" action="{% url 'set_language' %}" aria-label="{{ i18n.lang_switcher_aria }}" data-aw-switcher="true">{% csrf_token %}<input type="hidden" name="next" value="{{ request.get_full_path }}"><button type="submit" name="lang" value="pt-BR" lang="pt-BR" aria-pressed="{% if aw_lang == 'pt-BR' %}true{% else %}false{% endif %}"><span aria-hidden="true">🇧🇷</span> Português (Brasil)</button><button type="submit" name="lang" value="en-GB" lang="en-GB" aria-pressed="{% if aw_lang == 'en-GB' %}true{% else %}false{% endif %}"><span aria-hidden="true">🇬🇧</span> English (UK)</button></form>{% if user.is_authenticated %}<form class="account" method="post" action="{% url 'logout' %}">{% csrf_token %}<span>{{ user.username }}</span><button class="text-button" type="submit">{{ i18n.nav_logout }}</button></form>{% endif %}</div></header>
     <main class="wrap">
       {% block content %}{% endblock %}
     </main>

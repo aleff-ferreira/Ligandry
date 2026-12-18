@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}{{ i18n.home_title }} · Ligandry{% endblock %}
-{% block head %}<script defer src="/ligandry/static/viewer.js"></script>{% endblock %}
+{% block head %}<script defer src="{{ pilot_assets.viewer }}"></script>{% endblock %}
 {% block content %}
   <div class="page-heading"><h1>{{ i18n.home_h1 }}</h1><span class="signal {% if online %}online{% endif %}">{% if online %}{{ i18n.home_station_online }}{% else %}{{ i18n.home_station_offline }}{% endif %}</span></div>
   <section class="panel full-bench">
