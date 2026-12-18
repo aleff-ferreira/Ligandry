@@ -1,15 +1,9 @@
 #!/usr/bin/env python3
-"""Check that CABS-flex runs inside the confined per-account process of this workstation.
+"""Exercise one CABS-flex study through the same isolation as a hosted station.
 
-It starts one station the way the gateway does (Landlock, seccomp, the supervisor that builds the simulation engine), runs a short peptide
-study through the station's own socket (about half a minute) and reports each step. Nothing of a real account is touched: the station is
-account 0, which no registered user has, and its folder is removed at the end. Run it with the deployment's environment loaded, after
-installing the `cabs-flex` component into the runtime:
-
-    set -a; . "$pilot_config/pilot.env"; set +a
-    "$pilot_software/venv/bin/python" apps/pilot/check_cabs.py
-
-Exit status 0: CABS-flex works here, hosted. Anything else: the last lines say which step failed and why.
+Use a disposable state directory and the full workbench runtime as described
+in README.md. Reserve account 0 for this check and remove only folders created
+by this invocation. Exit zero only after observing a supervisor-built result.
 """
 import asyncio
 import os
@@ -75,17 +69,34 @@ async def check():
 
 
 async def main():
+    claimed = []
     try:
-        return await check()
+        for group in ("workspaces", "sockets"):
+            parent = settings.STATE / group
+            folder = parent / str(ACCOUNT)
+            if parent.is_symlink():
+                say(f"Cannot use a redirected {group} folder.")
+                return 1
+            try:
+                folder.mkdir(parents=True, mode=0o700)
+            except FileExistsError:
+                say(f"Account 0 already has a {group} folder. Use fresh test state.")
+                return 1
+            claimed.append(folder)
+        return await asyncio.wait_for(check(), timeout=300)
+    except asyncio.TimeoutError:
+        say("The five-minute workstation check timed out.")
+        return 1
     except workspaces.Unavailable:
         say("The station did not start. Run the preflight for Landlock and the GPU first (see Workstation setup).")
         return 1
     finally:
-        station = workspaces.pool.pop(ACCOUNT, None)
-        if station is not None:
-            await station.close()
-        shutil.rmtree(settings.STATE / "workspaces" / str(ACCOUNT), ignore_errors=True)
-        shutil.rmtree(settings.STATE / "sockets" / str(ACCOUNT), ignore_errors=True)
+        if len(claimed) == 2:
+            station = workspaces.pool.pop(ACCOUNT, None)
+            if station is not None:
+                await station.close()
+        for folder in claimed:
+            shutil.rmtree(folder, ignore_errors=True)
 
 
 if __name__ == "__main__":

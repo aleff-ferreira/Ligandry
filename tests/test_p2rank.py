@@ -44,3 +44,15 @@ def test_cache_changes_with_receptor_choices(monkeypatch, tmp_path):
     path.write_text("[]")
     assert p2rank.cached(doc) == []
     assert p2rank.cached({**doc, "choices": "B"}) is None
+
+
+def test_java_uses_private_scratch_only_on_the_shared_server(tmp_path, monkeypatch):
+    monkeypatch.setenv("JAVA_OPTS", "-Xms64m")
+    monkeypatch.delenv("LIGANDRY_HOSTED", raising=False)
+    assert p2rank._environment(tmp_path)["JAVA_OPTS"] == "-Xms64m"
+    monkeypatch.setenv("LIGANDRY_HOSTED", "1")
+    env = p2rank._environment(tmp_path)
+    assert env["JAVA_HOME"] == str(tmp_path)
+    assert env["JAVA_OPTS"].split() == ["-Djava.io.tmpdir=.", "-XX:ActiveProcessorCount=2"]
+    monkeypatch.delenv("LIGANDRY_HOSTED")
+    assert p2rank._environment(tmp_path)["JAVA_OPTS"] == "-Xms64m"

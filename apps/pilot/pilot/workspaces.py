@@ -12,6 +12,8 @@ import httpx
 from django.conf import settings
 from django.contrib.auth import get_user_model
 
+from deploy.isolate import cabs_environment
+
 DEFAULT_STATIONS = 7 if os.environ.get("LIGANDRY_POOL_SOCKET") else 5
 MAX_STATIONS = int(os.environ.get("LIGANDRY_PILOT_MAX_STATIONS") or DEFAULT_STATIONS)
 RESERVE_OPERATOR = os.environ.get("LIGANDRY_PILOT_OPERATOR_SLOT") == "1"
@@ -69,19 +71,6 @@ def threads() -> int:
     return wanted if wanted > 0 else max(1, len(os.sched_getaffinity(0)) - 1)
 
 
-def cabs_environment() -> dict:
-    """Where a confined process finds CABS-flex's engine builds, when CABS-flex is installed in the runtime. The supervisor builds engines there on
-    request; the confined process may run them but not write them (station.py)."""
-    prefix = Path(settings.PREFIX)
-    compiler = prefix / "envs" / "cabs-flex-build" / "bin" / "gfortran"
-    source = prefix / "components" / "cabs-flex" / "CABSflex_standalone" / "CABS" / "data" / "data0.dat"
-    if not (compiler.is_file() and source.is_file()):
-        return {}
-    builds = settings.STATE / "cabs-builds"
-    builds.mkdir(parents=True, exist_ok=True, mode=0o755)
-    return {"LIGANDRY_CABS_BUILDS": str(builds), "LIGANDRY_CABS_FORTRAN": str(compiler), "LIGANDRY_CABS_SOURCE": str(source)}
-
-
 def command(ipc: Path):
     return [sys.executable, "-B", str(settings.BASE.parent / "station.py"), str(ipc)]
 
@@ -109,7 +98,7 @@ class Station:
                    LIGANDRY_GPU_LOCK=str(settings.STATE / "gpu.lock"),
                    LIGANDRY_DATA=str(home), LIGANDRY_HOSTED="1", OMP_NUM_THREADS=str(threads()), OPENBLAS_NUM_THREADS=str(threads()),
                    CUDA_VISIBLE_DEVICES="0", XDG_CACHE_HOME=str(tmp / "cache"))
-        env.update(cabs_environment())
+        env.update(cabs_environment(Path(settings.PREFIX), settings.STATE))
         for name in ("LIGANDRY_POOL_SOCKET", "LIGANDRY_GPU_WAIT_SECONDS", "LIGANDRY_GPU_RUN_SECONDS", "LIGANDRY_PILOT_MAX_FILE_GIB"):
             if os.environ.get(name):
                 env[name] = os.environ[name]

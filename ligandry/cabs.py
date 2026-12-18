@@ -172,9 +172,12 @@ def probe(prefix: Optional[Path] = None, refresh: bool = False) -> Dict[str, Any
     key = f"{python}:{python.stat().st_mtime_ns}"
     if key in _PROBE and not refresh:
         return _PROBE[key]
+    # The hosted runtime is read-only and shared. Each account already has a
+    # private data directory for its process and its tool caches.
+    cache = get_data() / "cache" if hosted() else get_cache()
     try:
         proc = subprocess.run([str(python), "-B", str(WORKER), "--probe"], capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
-                              env=_worker_env(prefix, Path(get_cache()) / "cabs-probe", hosted_fd=None))
+                              env=_worker_env(prefix, cache / "cabs-probe", hosted_fd=None))
         lines = [json.loads(line) for line in proc.stdout.splitlines() if line.startswith("{")]
         answer = next((item for item in lines if item.get("event") == "probe"), None)
     except (OSError, subprocess.SubprocessError, ValueError) as exc:

@@ -37,7 +37,8 @@ READ = re.compile(r"/api/(?:(?:jobs|plan|home|runs|drafts|receptors|libraries|ex
 WRITE = {
     "POST": re.compile(r"/api/(?:jobs/[^/]+/cancel|preflight/recheck|plan|plan/[^/]+/ligands/[^/]+/whatif|"
                        r"plan/rules/preview|home/attention/[^/]+/snooze|drafts|receptors|"
-                       r"receptors/[^/]+/(?:prepare|reference|box/(?:suggest|check)|pockets(?:/save)?)|"
+                       r"protonation/analyses(?:/[0-9a-f]{24}/(?:sdf|libraries))?|"
+                       r"receptors/[^/]+/(?:prepare|reference|box/(?:suggest|check)|pockets(?:/save|/p2rank)?)|"
                        r"samples/[^/]+/open|libraries|libraries/[^/]+/(?:mapping|validate|files|depictions|subset|"
                        r"selection|filters/preview|flex-sample)|runs|runs/estimate|runs/[^/]+/(?:stop|pause|resume|duplicate|"
                        r"followup|exports(?:/preview)?|ranking|record/verify)|cabs/estimate|cabs/studies|"
