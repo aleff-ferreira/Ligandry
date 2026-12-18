@@ -34,6 +34,7 @@ export interface ViewerStageProps {
   onInfo: (info: SceneInfo) => void;
   onAnnounce: (text: string) => void;
   onSurfaceToggle: () => void;
+  onSurfaceResult?: (progress: SurfaceProgress) => void;
   /** The image the person asked for, or null when it could not be made. */
   onSnapshot: (blob: Blob | null, variant: SnapshotVariant) => void;
   onRenderer?: (info: RendererInfo) => void;
@@ -106,7 +107,10 @@ export const ViewerStage = forwardRef<ViewerStageHandle, ViewerStageProps>(funct
         latest.current.onLifecycle(state);
       },
       onInfo: (info) => latest.current.onInfo(info),
-      onSurface: (progress) => setSurface(progress),
+      onSurface: (progress) => {
+        setSurface(progress);
+        if (progress.state !== 'working') latest.current.onSurfaceResult?.(progress);
+      },
       onAnnounce: (text) => latest.current.onAnnounce(text),
       onRenderer: (info) => latest.current.onRenderer?.(info),
     }),
@@ -348,6 +352,7 @@ export const ViewerStage = forwardRef<ViewerStageHandle, ViewerStageProps>(funct
           label={copy('ui.viewer.snapshot')}
           size="sm"
           variant="secondary"
+          disabledReason={input.probe && surface.state === 'working' ? copy('ui.viewer.surface_working', { percent }) : undefined}
           pressed={panel === 'snapshot'}
           aria-expanded={panel === 'snapshot'}
           aria-controls={panel === 'snapshot' ? panelId : undefined}

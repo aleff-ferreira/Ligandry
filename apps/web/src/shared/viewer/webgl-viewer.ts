@@ -44,6 +44,8 @@ import { pickNearest } from './picking';
 import { POCKET_CUTOFF, STICK_RESIDUES } from './limits';
 import { buildEnvelope, buildPocket, buildPose, buildReceptor, CYLINDER_FLOATS, LAYER, LAYER_COUNT, pocketNames, POSE_LAYERS, selectPocket, type PartData, type PickSet, type PoseBuild, type ReceptorBuild } from './scene';
 import { parseStructure, type Structure } from './structure';
+import type { ProbeLayer } from './probe-layer';
+import type { ProbeResponse } from './probe.worker';
 import { createDotSurface } from './surface';
 import { engines as engineTokens, themeColors } from '../theme';
 import { engineKey } from '../ui';
@@ -150,6 +152,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
   /** The scene's colours as custom properties on the frame, so the legend shows exactly what is drawn. */
   const SWATCHES: [string, number][] = [
     ['--viewer-protein', SLOT.CHAIN0],
+    ['--viewer-probe', SLOT.DOT],
     ['--viewer-cofactor', SLOT.CARBON_COFACTOR],
     ['--viewer-induced', SLOT.INDUCED],
     ['--viewer-box', SLOT.BOX],
@@ -194,6 +197,8 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
   let surface: ReturnType<typeof createDotSurface> | null = null;
   let surfaceWanted = false;
   let envelope: PartData | null = null;
+  let probe: ProbeLayer | null = null;
+  let probeWorker: Worker | null = null;
   let surfaceDots: Float32Array[] = [];
 
   const layerAlpha = new Float32Array(LAYER_COUNT).fill(1);
@@ -296,9 +301,9 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
         layerAlpha[entry.layer] = 1;
       }
     }
-    // A dense van der Waals envelope needs a cut through the pocket itself.
+    // Both solid surfaces need a cut through the pocket itself.
     // Slide the depth plane with the camera. Never move or rescale atoms.
-    section.to(envelope && pocketView && poses.some((p) => !p.leaving) ? 1 : 0, reducedMotion());
+    section.to((envelope || probe) && pocketView && poses.some((p) => !p.leaving) ? 1 : 0, reducedMotion());
     if (section.step(dt, fadeSeconds)) moving = true;
     if (surface && stepSurface()) moving = true;
     drawNow(!moving && !drag && !gesture);
@@ -313,7 +318,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
   const buildFrame = (width: number, height: number, ratio: number, pal: Palette, dragging: boolean): Frame =>
     makeFrame({ camera: rig.current, viewport, bounds: sceneBounds(), palette: pal, layerAlpha, focusRadius, section: section.opacity, width, height, ratio, box: boxShown, dragging });
 
-  const hiddenParts = () => envelope ? ['receptor', 'pocket'] : [];
+  const hiddenParts = () => envelope ? ['receptor', 'pocket'] : probe ? ['receptor'] : [];
 
   function drawNow(refined = true): void {
     if (!renderer || lost) return;
@@ -646,10 +651,62 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
   }
 
   // ---- the surface ------------------------------------------------------------------------------------------------
+  function cancelProbe() {
+    probeWorker?.terminate();
+    probeWorker = null;
+  }
+
+  function probeUnavailable() {
+    cancelProbe();
+    probe = null;
+    hooks.onSurface({ state: 'unavailable', fraction: 0 });
+  }
+
+  function startProbe(xyz: Float32Array, z: Uint8Array) {
+    hooks.onSurface({ state: 'working', fraction: 0 });
+    try {
+      const worker = new Worker(new URL('./probe.worker.ts', import.meta.url), { type: 'module' });
+      probeWorker = worker;
+      worker.onmessage = async ({ data }: MessageEvent<ProbeResponse>) => {
+        if (disposed || worker !== probeWorker) return;
+        if ('fraction' in data) {
+          hooks.onSurface({ state: 'working', fraction: data.fraction });
+          return;
+        }
+        if (!data.mesh) return probeUnavailable();
+        try {
+          const { prepareProbe } = await import('./probe-layer');
+          if (disposed || worker !== probeWorker) return;
+          const layer = prepareProbe(data.mesh);
+          renderer?.setProbe(layer);
+          probe = layer;
+        } catch {
+          if (!disposed && worker === probeWorker) probeUnavailable();
+          return;
+        }
+        cancelProbe();
+        candidates = null;
+        cursorAt = -1;
+        hover = null;
+        syncTooltip();
+        hooks.onSurface({ state: 'done', fraction: 1, spacing: probe.spacing });
+        request();
+      };
+      worker.onerror = worker.onmessageerror = () => {
+        if (!disposed && worker === probeWorker) probeUnavailable();
+      };
+      worker.postMessage({ xyz, z });
+    } catch {
+      probeUnavailable();
+    }
+  }
+
   function startSurface(): void {
     stopSurface();
     const s = receptorStructure;
-    if (!s || s.count === 0 || !renderer) return;
+    if (!s || s.count === 0) return;
+    if (input?.probe) return startProbe(s.xyz, s.z);
+    if (!renderer) return;
     if (input?.envelope) {
       envelope = buildEnvelope(s);
       renderer.setPart('envelope', envelope);
@@ -667,6 +724,9 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
   }
 
   function stopSurface(): void {
+    cancelProbe();
+    if (probe) renderer?.setProbe(null);
+    probe = null;
     envelope = null;
     candidates = null;
     cursorAt = -1;
@@ -710,7 +770,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     const slabbedT = Math.max(0, slabNear() - 0.5 * slabFeather()) / cosine;
     let best: { set: PickSet; index: number; t: number } | null = null;
     const sets: { set: PickSet; minT: number }[] = [];
-    if (receptor && !envelope) sets.push({ set: receptor.part.picks, minT: slabbedT });
+    if (receptor && !envelope && !probe) sets.push({ set: receptor.part.picks, minT: slabbedT });
     if (pocket && !envelope) sets.push({ set: pocket.picks, minT: slabbedT });
     if (envelope) sets.push({ set: envelope.picks, minT: slabbedT });
     for (const p of poses) if (!p.leaving) sets.push({ set: p.part.picks, minT: 0 });
@@ -718,7 +778,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
       const hit = pickNearest(ray, set.centers, set.radii, set.count, minRadius, minT);
       if (hit && (best === null || hit.t < best.t)) best = { set, index: hit.index, t: hit.t };
     }
-    if (!best) return null;
+    if (!best || probe?.occludes(ray, slabNear() / cosine, best.t)) return null;
     return { set: best.set, index: best.index, info: best.set.describe(best.index) };
   }
 
@@ -895,7 +955,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
 
   function candidateList(): Candidate[] {
     const target = envelope ?? pocket;
-    if (!candidates) candidates = candidateOrder(livePoses().map((p) => p.part.picks.count), target?.picks.centers ?? new Float32Array(0), target?.picks.count ?? 0, pocketFocus, envelope ? undefined : heteroPicks());
+    if (!candidates) candidates = candidateOrder(livePoses().map((p) => p.part.picks.count), target?.picks.centers ?? new Float32Array(0), target?.picks.count ?? 0, pocketFocus, envelope || probe ? undefined : heteroPicks());
     return candidates;
   }
 
@@ -1169,6 +1229,16 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     if (pocket) renderer.setPart('pocket', pocket);
     for (const p of poses) renderer.setPart(`pose:${p.id}`, p.part);
     if (envelope) renderer.setPart('envelope', envelope);
+    if (probe) {
+      try {
+        renderer.setProbe(probe);
+      } catch (error) {
+        // Leave the current GL scene intact if a WebGPU upgrade fails.
+        // On a GL restore, the receptor must remain usable without a mesh.
+        if ('surface' in renderer) throw error;
+        probeUnavailable();
+      }
+    }
     if (selectionPart) renderer.setPart('selection', selectionPart);
     for (const points of surfaceDots) renderer.appendDots(points);
   };
@@ -1263,13 +1333,13 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
       input = next;
       let sceneChanged = false;
       let reframe = previous === null;
-      if (previous === null || next.structureText !== receptorText || colourKey(next.colorBy) !== receptorColour) {
+      const newStructure = next.structureText !== receptorText;
+      if (previous === null || newStructure || colourKey(next.colorBy) !== receptorColour) {
         const before = receptor ? { center: receptor.part.center, radius: receptor.part.radius } : null;
         rebuildReceptor(next.structureText);
         sceneChanged = true;
         // A different protein (or the first one) deserves a fresh view; the same protein with a new pose does not.
         if (receptor && (!before || vdistance(before.center, receptor.part.center) > Math.max(10, before.radius * 0.5))) reframe = true;
-        if (surfaceWanted && next.surface) startSurface();
       }
       const reconciled = reconcilePoses(next.poses, next.showRoles);
       if (reconciled.changed) sceneChanged = true;
@@ -1310,7 +1380,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
       // A tooltip that is showing a pose's atom says the pose's name as it is now.
       if (reconciled.renamed) syncTooltip();
       for (const id of HANDLE_IDS) els.handles[id].dataset.active = String(id === next.activeHandle);
-      if (next.surface !== surfaceWanted || next.envelope !== previous?.envelope) {
+      if (next.surface !== surfaceWanted || next.envelope !== previous?.envelope || next.probe !== previous?.probe || (newStructure && next.surface)) {
         surfaceWanted = next.surface;
         if (surfaceWanted) startSurface();
         else stopSurface();
@@ -1336,6 +1406,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     dispose() {
       if (disposed) return;
       disposed = true;
+      cancelProbe();
       if (raf) win.cancelAnimationFrame(raf);
       if (hoverFrame) win.cancelAnimationFrame(hoverFrame);
       if (holdTimer) win.clearTimeout(holdTimer);
@@ -1386,7 +1457,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     void import('./gpu/spectrometer').then(m => m.openBench(canvas, fallback)).then(next => {
       if (!next) return;
       if (disposed || lost || !renderer) return next.dispose();
-      replay(next);
+      try { replay(next); } catch { next.dispose(); return; }
       renderer.dispose();
       renderer = next;
       canvas.after(next.surface);

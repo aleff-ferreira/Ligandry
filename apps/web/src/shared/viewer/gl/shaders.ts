@@ -1,16 +1,16 @@
 // GLSL ES 3.00 for the viewer. Atoms are ray-cast sphere impostors (exact silhouettes and depth at any zoom), bonds and the
-// backbone are instanced cylinders, the surface is point sprites, the box is thin cylinders plus faint faces. One shading
+// backbone are instanced cylinders, surfaces use points or indexed triangles, the box is thin cylinders plus faint faces. One shading
 // function lights them all: a key light and a fill in view space, a hemisphere term, a soft specular, an edge (rim) term
 // that separates objects from the stage, and depth cueing toward the background colour.
 import { LAYER_COUNT } from '../scene';
 import { SLOT_COUNT } from '../palette';
 
-const HEADER = `#version 300 es
+export const HEADER = `#version 300 es
 precision highp float;
 precision highp int;
 `;
 
-const FRAME_UNIFORMS = `
+export const FRAME_UNIFORMS = `
 uniform mat4 uView;
 uniform mat4 uProj;
 uniform vec2 uViewport;
@@ -18,7 +18,7 @@ uniform vec3 uPalette[${SLOT_COUNT}];
 uniform float uLayerAlpha[${LAYER_COUNT}];
 `;
 
-const SHADING = `
+export const SHADING = `
 uniform vec3 uBg;
 uniform vec3 uRimColor;
 uniform float uRim;
@@ -318,6 +318,7 @@ uniform highp sampler2D uDepth;
 uniform mat4 uProj;
 uniform vec2 uViewport;
 uniform int uPairs;
+uniform float uGridFloor;
 layout(location = 0) out vec4 outColor;
 float depthAt(ivec2 p) {
   if (any(lessThan(p, ivec2(0))) || any(greaterThanEqual(p, ivec2(uViewport)))) return 1e6;
@@ -339,7 +340,7 @@ void main() {
   for (int i = 0; i < 24; ++i) {
     if (i == uPairs) break;
     float fraction = fract(0.375 * float(i) + 0.08);
-    ivec2 offset = ivec2(round(axis * (1.25 + 1.65 * fraction * fraction / scale)));
+    ivec2 offset = ivec2(round(axis * (1.25 + (uGridFloor + 1.65 * fraction * fraction) / scale)));
     float r = length(vec2(offset)) * scale;
     float a = horizon(p + offset, here, r);
     float b = horizon(p - offset, here, r);
