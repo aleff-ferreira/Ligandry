@@ -101,7 +101,10 @@ if [ ! -x "$pilot_software/bench-venv/bin/python" ]; then
 fi
 uv pip install --python "$pilot_software/bench-venv/bin/python" --reinstall-package ligandry '.[server]' -r apps/pilot/requirements.txt
 (cd apps/web && npm ci && VITE_LIGANDRY_HOSTED=1 LIGANDRY_WEB_OUT="$pilot_source/apps/pilot/workbench" npm run build)
+"$pilot_software/bench-venv/bin/python" -IB apps/pilot/deploy/stamp_release.py "$pilot_revision"
 ```
+
+The last command checks the release directory, tracked files and package contents against the requested commit. It writes `ligandry/_build_info.json` inside the read-only release. A station verifies the package SHA-256 before using the full revision in new screen records. It has no access to Git metadata. A missing or mismatched stamp cannot establish the revision. Existing records keep their original provenance.
 
 Create the private environment file once. The exclusive creation mode protects an existing deployment's signing key.
 
