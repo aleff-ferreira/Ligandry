@@ -235,7 +235,7 @@ class Engine(ABC):
         return None
 
     def timing(self, selftest: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """Seconds per molecule with evidence (`EngineDoc.timing`); an engine never run on a Ligandry host shows no
+        """Seconds per molecule with evidence (`EngineDoc.timing`); an engine without a benchmark shows no
         estimate at all (L8): `per_ligand_s` null, evidence `unverified`."""
         return {"per_ligand_s": None, "evidence": UNVERIFIED, "basis": _catalogue().text("engines.card.no_estimate"),
                 "measured_at": None}

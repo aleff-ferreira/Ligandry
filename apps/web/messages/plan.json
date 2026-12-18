@@ -489,9 +489,9 @@
       "to": "pocket"
     }
   ],
-  "plan.X-NOT-VERIFIED.title": "{engine} was never run on this computer",
-  "plan.X-NOT-VERIFIED.cause": "No time estimate exists for it; every claim about it is inferred.",
-  "plan.X-NOT-VERIFIED.effect": "The card shows Not verified and no time.",
+  "plan.X-NOT-VERIFIED.title": "{engine} presets have no reference benchmark",
+  "plan.X-NOT-VERIFIED.cause": "A successful run checks that the engine works. It does not establish typical speed or accuracy.",
+  "plan.X-NOT-VERIFIED.effect": "The card shows Not verified and omits the time estimate.",
   "plan.NAME_COLLISION.title": "Two molecules get the same file-safe name",
   "plan.NAME_COLLISION.cause": "After file-safe renaming this name becomes '{safe}', the same as {others}.",
   "plan.NAME_COLLISION.effect": "Their files would overwrite each other.",

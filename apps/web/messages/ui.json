@@ -328,7 +328,7 @@
   "ui.status.note": "Note",
   "ui.status.fix": "Fix",
   "ui.engine.not_verified": "Not verified",
-  "ui.engine.not_verified_detail": "This engine has not been run on this computer. Every claim about it is inferred.",
+  "ui.engine.not_verified_detail": "Ligandry has no benchmark for these presets. Check the results before drawing conclusions.",
   "ui.engine.chip_label": "Engine {name}",
   "ui.progress.label": "Progress",
   "ui.progress.elapsed": "{elapsed} so far",

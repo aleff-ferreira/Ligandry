@@ -120,7 +120,7 @@ export async function installDouble(page: Page, options: DoubleOptions = {}): Pr
       const params = (e.params ?? {}) as Plain;
       const diff = Object.entries(params).filter(([k, v]) => JSON.stringify(preset?.values?.[k]) !== JSON.stringify(v)).map(([key, value]) => ({ key, preset: preset?.values?.[key], value }));
       const base = f.planEngine(e.id as f.EngineKey, {
-        status: doc.state === 'ready' ? 'ready' : 'not_installed',
+        status: doc.usable && doc.installed ? 'ready' : 'not_installed',
         preset: { id: diff.length > 0 || e.preset === 'custom' ? 'custom' : (e.preset as 'balanced'), diff },
         seeds: e.seeds?.length ? e.seeds : [8415],
         replicates: e.replicates ?? 1,

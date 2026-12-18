@@ -20,7 +20,7 @@ const STATUS_WORD: Record<Status, () => string> = {
 const UNDERLINE: Record<Status, string> = {
   default: 'underline decoration-dotted',
   chosen: 'underline decoration-solid',
-  decision: 'underline decoration-wavy',
+  decision: 'underline decoration-wavy underline-offset-[0.1em]',
 };
 
 export interface SentenceProps {
@@ -30,7 +30,7 @@ export interface SentenceProps {
   /** Called when a slot is activated. Without it the slot is an ordinary link to its step. */
   onSlot?: (ref: SlotRef) => void;
   className?: string;
-  /** Limit the height to this many lines (the sticky bar); the full text stays in the accessible name. */
+  /** Maximum visible lines in the sticky bar. Long sentences scroll so every link remains reachable. */
   lines?: number;
 }
 
@@ -44,7 +44,7 @@ function Triangle() {
 
 export function Sentence({ tokens, updating = [], onSlot, className, lines }: SentenceProps) {
   const prefix = useId();
-  const style = lines ? { display: '-webkit-box', WebkitLineClamp: lines, WebkitBoxOrient: 'vertical' as const, overflow: 'hidden' } : undefined;
+  const style = lines ? { maxBlockSize: `min(${lines}lh, var(--sentence-limit, ${lines}lh))` } : undefined;
   return (
     <p className={cn('max-w-none text-base text-ink', className)} data-sentence="" style={style}>
       {tokens.map((token, index) => {
@@ -68,7 +68,7 @@ export function Sentence({ tokens, updating = [], onSlot, className, lines }: Se
             data-slot-status={status}
             data-slot-step={ref.step}
             data-slot-field={ref.field}
-            className={cn('rounded-1 font-[500] text-ink decoration-[1.5px] underline-offset-[0.3em] hover:bg-hover', UNDERLINE[status], busy && 'skeleton inline-block align-baseline no-underline')}
+            className={cn('rounded-1 font-[500] text-ink decoration-1 underline-offset-[0.15em] hover:bg-hover', UNDERLINE[status], busy && 'skeleton inline-block align-baseline no-underline')}
           >
             <span aria-hidden={busy || undefined}>{token.text}</span>
             {status === 'decision' ? <Triangle /> : null}

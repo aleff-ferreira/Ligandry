@@ -756,7 +756,7 @@ interface ProfileDoc {
     added_because: { id: string; because: string }[]    // 'cuda-dnn added because GNINA cannot start without it'
     download_bytes: number; disk_bytes: number; peak_bytes: number
     seconds: Range | null; evidence: Evidence     // null until a speed probe ran and every size is known
-    verified: boolean                             // false for cards that include an engine never run here
+    verified: boolean                             // false for cards that include an engine without a reference benchmark
     engine: EngineId | null                       // the engine the card adds
   }[]
   cheapest_engine: { id: 'autodock-gpu' | null; variant: 'prebuilt_cuda' | 'source_build' | 'opencl' | 'none'; reason: string }   // the Starter's docking engine
@@ -1080,7 +1080,7 @@ interface EngineDoc {
   selftest: SmokeTest | null; selftest_stale: boolean       // older than 7 days or environment changed
   usable: boolean                                            // the engine can be selected, subject to the Plan
   has_selftest: boolean                                      // false if no self-test exists, even with good health
-  verified: boolean                                          // false for vina-gpu, boltz2, dynamicbind, cellgemma until measured here (every claim carries 'Not verified')
+  verified: boolean                                          // whether the catalogue has a reference benchmark, independent of host health and history
   blocked: { code: string; reason: string } | null           // DB-BLACKWELL (OD5), VG-NO-OPENCL
   runtime_model: 'per_ligand' | 'batch'
   ligand_formats: string[]; receptor_format: string | null   // from the class [code]
@@ -2015,7 +2015,7 @@ fix, the Plan keeps the rule and drops the duplicate (`Engine.rule_covers`): Cel
 respond to N molecules with CellGemma (Balanced). The protein is not used.', `X-REC-RIGID` is not raised, `BOX-MISSING` cannot be (no such engine needs a box), `target.sentence` and the readiness of the target say that the
 protein is not used, and `methods` says that each molecule was given to the model as its SMILES string and name, that no structure was built, and then, for each such engine, that it 'predicted how a cell's gene
 expression responds to each molecule' with its settings and that 'the protein and the box were not used'. A Plan that mixes docking and CellGemma keeps each engine's own words; the protein is 'not used' only when
-every engine ignores it. Every engine that was never run here, CellGemma included, raises the info notice `X-NOT-VERIFIED`.
+every engine ignores it. Every engine without a reference benchmark, CellGemma included, raises the info notice `X-NOT-VERIFIED`.
 
 **What the Plan says about its inputs.** `X-LIB-NOT-CHECKED` (heads-up; subject the molecule set; fix: the Molecules step) when the check of the set (syntax, properties, flags) is `pending`, `failed`, `cancelled`,
 `interrupted` or still `running`: the Plan calls none of its molecules valid and blocks nothing, and the cause names the state in words. `X-CONTROL-NO-ROLE` (heads-up; subject the set; `count`, the first 50 `ligands`; fix:
@@ -3407,12 +3407,11 @@ Open items the implementation must settle (each is a line in `docs/CONTRACTS_CHA
    pose or a molecule's audit is asked for, not for every molecule of a screen, so the Record's `frozen_bonds_held` receipt is still
    `not_verifiable` (with that reason) and `FROZEN_MOVED` is not raised in the results table; and it was demonstrated on real
    AutoDock-GPU, AutoDock Vina 1.2.7 (CPU), Vina-GPU 2.1 and GNINA output.
-4. **Boltz-2, DynamicBind and CellGemma** have never run on this host, and **Vina-GPU ran once** (2026-11-21, one small molecule on this host's RTX 5070 Laptop GPU
-   through PoCL's CUDA backend: `tests/data/vina_gpu_benznidazole_out.README.md`). CellGemma's worker was written against stand-ins for torch and transformers and has
-   never loaded the weights; it reads `Not installed` until its component (about 20 GB) is installed, and `docs/design/notes/cellgemma.md` lists what to check on the first
-   real run. Their `EngineDoc.verified` is false, their timing fields are `null`
-   with `evidence: 'unverified'`, and their limits have `source: 'unknown'` until a probe exists. Vina-GPU's output keeps the Meeko `REMARK` lines and the
-   order of the atoms, as plain AutoDock Vina 1.2.7's does (run on the CPU the same day, `tests/data/vina_benznidazole_out.README.md`).
+4. **Vina-GPU, Boltz-2, DynamicBind and CellGemma** lack the reference benchmarks used by the catalogue.
+   A machine may run these engines successfully while their `EngineDoc.verified` stays false and their timing fields
+   remain `null` with `evidence: 'unverified'`. Refer to `health`, `selftest` and the individual run record for measurements on a
+   particular installation. A completed example or a kernel check cannot establish typical speed or scientific accuracy.
+   Vina-GPU's file-format checks are documented in `tests/data/vina_gpu_benznidazole_out.README.md`.
 5. **The receptor worker's hetero-group lookup** (role labels, the additive list of OD14) is a bundled table the owner
    reviews; entries not in it are `role_source: 'guess'`.
 6. **The PDB fetch URL** and the exact set of CSV column names inferred at intake are marked **[I]** above.

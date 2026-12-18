@@ -341,7 +341,7 @@ function SentenceBar({ step, go, primary, openInbox }: { step: WizardStepId; go:
   return (
     <section ref={barRef} aria-label={copy('plan.frame.sentence_label')} className="sticky bottom-0 z-[var(--z-sticky)] border-t border-line-2 bg-surface-1" data-sentence-bar="">
       <div className="content-gutter mx-auto flex w-full max-w-[var(--layout-wizard-column)] flex-wrap items-center gap-x-4 gap-y-2 py-3">
-        <div className="min-w-0 flex-1 basis-[22rem] space-y-1">
+        <div className="min-w-0 flex-1 basis-[22rem] space-y-1" data-sentence-readout="">
           {body}
           <LivePreview />
           {audit && phase !== 'idle' ? (
@@ -354,13 +354,13 @@ function SentenceBar({ step, go, primary, openInbox }: { step: WizardStepId; go:
             </p>
           ) : null}
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2" data-sentence-actions="">
           <ChangesTray step={step} />
           <Button onClick={openInbox} aria-haspopup="dialog" data-needs-you={count} icon={<StateGlyph kind="decision" />}>
             {/* On a phone the words give way to the icon and the count: the bar keeps to two rows. The words stay in the accessible name. */}
-            <span className="max-sm:sr-only">{count > 0 ? copy('ui.topbar.needs_you', { count }) : copy('ui.topbar.needs_you_none')}</span>
+            <span className="max-[56rem]:sr-only">{count > 0 ? copy('ui.topbar.needs_you', { count }) : copy('ui.topbar.needs_you_none')}</span>
             {count > 0 ? (
-              <span className="num sm:hidden" aria-hidden="true">
+              <span className="num min-[56rem]:hidden" aria-hidden="true">
                 {count}
               </span>
             ) : null}

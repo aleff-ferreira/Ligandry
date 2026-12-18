@@ -18,6 +18,45 @@ const lastPatch = (double: Double) => double.find('PATCH', '/api/drafts/').pop()
 const patchedEngines = (double: Double) => (lastPatch(double)?.body as { engines?: { id: string; use?: boolean; preset?: string; params?: Record<string, unknown>; seeds?: number[]; device?: string | null; replicates?: number }[] } | undefined)?.engines ?? [];
 
 test.describe('NEW.ENGINES', () => {
+  test('an engine without a diagnostic is available by explicit choice, with the evidence label intact', async ({ page }) => {
+    const double = await open(page, {
+      engines: {
+        'vina-gpu': { installed: true, state: 'check_again', usable: true, has_selftest: false, health: { ok: true, missing_libs: [], message: '', version: '2.1' } },
+      },
+    });
+    const card = page.locator('[data-engine-card="vina-gpu"]');
+    const box = card.getByRole('checkbox', { name: 'Use this engine' });
+    await expect(card).toContainText('No self-test');
+    await expect(box).not.toBeChecked();
+    await box.check();
+    await expect.poll(() => patchedEngines(double).find((entry) => entry.id === 'vina-gpu')?.use).toBe(true);
+    await expect(card.locator('[data-not-verified]')).toContainText('no benchmark');
+    await expect(card.locator('[data-engine-unavailable]')).toHaveCount(0);
+  });
+
+  test('the narrow plan bar preserves every link and leaves room for the active form', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(page);
+    const bar = page.locator('[data-sentence-bar]');
+    const reading = bar.locator('[data-sentence]');
+    const last = reading.locator('a').last();
+    await expect(last).toBeAttached();
+    await page.evaluate(() => document.fonts.ready);
+    for (const [width, height] of [[390, 844], [320, 568], [740, 360]] as const) {
+      await page.setViewportSize({ width, height });
+      await expect(bar).toBeInViewport();
+      const controls = bar.locator('[data-sentence-actions] button[data-variant]');
+      await expect(controls).toHaveCount(4);
+      const boxes = await controls.evaluateAll((buttons) => buttons.map((b) => b.getBoundingClientRect().toJSON()));
+      expect(boxes.every((rect) => rect.width >= 44 && rect.height >= 44 && rect.left >= 0 && rect.right <= width)).toBe(true);
+      expect(Math.max(...boxes.map((rect) => rect.top)) - Math.min(...boxes.map((rect) => rect.top))).toBeLessThan(4);
+      await reading.locator('a').first().focus();
+      await last.focus();
+      await expect(last).toBeInViewport();
+      expect(await reading.evaluate((el) => el.scrollWidth <= el.clientWidth && getComputedStyle(el).overflowY === 'auto')).toBe(true);
+    }
+  });
+
   test('draws one card per engine in the fixed order, each with its accent mark and its state', async ({ page }) => {
     await open(page);
     const cards = page.locator('[data-engine-card]');
