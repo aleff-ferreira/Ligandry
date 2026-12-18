@@ -1,7 +1,9 @@
 """The sealed Record and the Receipts (API_CONTRACT 7.11 to 7.13; UX_SPEC 6.8)."""
 
+import hashlib
 import json
 import time
+from pathlib import Path
 
 import pytest
 
@@ -58,8 +60,16 @@ def test_the_record_names_the_ligandry_build_that_sealed_it(tmp_path):
 
     record = R.seal(PLAN, "run1", {}, run_folder=tmp_path / "run1")
     first = record["environment"]["components"][0]
-    assert first["id"] == "ligandry" and first["version"] == ligandry.__version__ and first["sha256"] is None
+    assert first["id"] == "ligandry" and first["version"] == ligandry.__version__
     assert first["source"]
+    pkg = Path(ligandry.__file__).resolve().parent
+    if (pkg.parent / ".git").exists() and not (pkg / "_build_info.json").exists():
+        assert first["sha256"] is None
+    elif (pkg.parent / "pyproject.toml").is_file() and not (pkg / "_build_info.json").exists():
+        assert first["source"] == "source tree"
+        assert first["sha256"] and first["sha256"] == R._package_tree_sha256(pkg)
+    else:
+        assert first == R.ligandry_component()
     assert {c["id"] for c in record["environment"]["components"]} >= {"ligandry", "meeko", "rdkit"}   # the tools it already named stay
 
 
@@ -84,12 +94,31 @@ def test_a_checkout_is_named_by_its_commit_and_says_when_files_were_modified(tmp
 
     clean = R.ligandry_component(root)
     assert clean["source"] == f"git checkout {head[:12]}"
+    assert clean["sha256"] is None
 
     (root / "tracked.txt").write_text("two\n")
     assert R.ligandry_component(root)["source"] == f"git checkout {head[:12]} with uncommitted changes"
     (root / "untracked.txt").write_text("not part of the build\n")
     _git(root, "checkout", "--", "tracked.txt")
     assert R.ligandry_component(root)["source"] == f"git checkout {head[:12]}"      # an untracked file is not a change to the build
+
+
+def test_exported_sources_with_editable_metadata_are_named_and_hashed_by_content(tmp_path):
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "ligandry"\n')
+    pkg = tmp_path / "ligandry"
+    pkg.mkdir()
+    init = pkg / "__init__.py"
+    init.write_bytes(b"# first\n")
+    metadata = tmp_path / "ligandry.egg-info"
+    metadata.mkdir()
+    (metadata / "PKG-INFO").write_text("Name: ligandry\nVersion: 0.0\n")
+    initial = R.ligandry_component(tmp_path)
+    assert initial["source"] == "source tree"
+    assert initial["sha256"] == hashlib.sha256(b"__init__.py\0# first\n\0").hexdigest()
+    (metadata / "PKG-INFO").unlink()
+    assert R.ligandry_component(tmp_path) == initial
+    init.write_bytes(b"# changed\n")
+    assert R.ligandry_component(tmp_path)["sha256"] != initial["sha256"]
 
 
 def test_a_folder_that_is_not_a_checkout_is_an_installed_package(tmp_path):

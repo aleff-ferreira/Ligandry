@@ -240,7 +240,8 @@ def _record_manifest_sha256(dist: importlib.metadata.Distribution) -> Optional[s
 
 def ligandry_component(root: Optional[Path] = None) -> Dict[str, Any]:
     """Ligandry itself, as the first line of the Record's environment: the version that sealed the record and, when it runs from a git
-    checkout, the commit it was built from (and whether tracked files were modified), or for an installed wheel, the build/RECORD sha256."""
+    checkout, the commit it was built from (and whether tracked files were modified). An unpacked source tree identifies
+    its package bytes. An installed wheel uses its build or RECORD sha256."""
     from . import __version__
 
     entry: Dict[str, Any] = {"id": "ligandry", "version": __version__, "sha256": None, "source": "installed package"}
@@ -270,6 +271,16 @@ def ligandry_component(root: Optional[Path] = None) -> Dict[str, Any]:
             return entry
         if re.fullmatch(r"[0-9a-f]{40}", head):
             entry["source"] = f"git checkout {head[:12]}" + (" with uncommitted changes" if changed else "")
+        return entry
+
+    # Editable installs of exported sources can leave .egg-info next to pyproject.toml.
+    # Distribution.discover() finds that metadata even though these files came from no wheel.
+    if build_info is None and (root / "pyproject.toml").is_file() and (root / "ligandry" / "__init__.py").is_file():
+        entry["source"] = "source tree"
+        try:
+            entry["sha256"] = _package_tree_sha256(pkg_dir)
+        except OSError:
+            pass
         return entry
 
     dist: Optional[importlib.metadata.Distribution] = None
