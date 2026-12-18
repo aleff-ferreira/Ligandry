@@ -1,12 +1,10 @@
 """One native Ligandry operator per isolated account, reachable only on its private socket."""
-import errno
 import os
 import resource
-import socket
 import sys
 from pathlib import Path
 
-import pyseccomp as seccomp
+import station_filter
 from landlock import FSAccess as FS, Ruleset, landlock_abi_version
 
 
@@ -38,14 +36,8 @@ def confine(ipc: Path, *, cuda=False):
         # writes can be run (the data folder above is still write-only).
         access.allow(builds, rules=read | FS.EXECUTE)
     access.allow(ipc, rules=read | FS.MAKE_SOCK | FS.REMOVE_FILE)
-    policy = seccomp.SyscallFilter(defaction=seccomp.ALLOW)
-    deny = seccomp.ERRNO(errno.EPERM)
-    policy.add_rule(deny, "socket", seccomp.Arg(0, seccomp.NE, socket.AF_UNIX))
-    for syscall in ("connect", "ptrace", "process_vm_readv", "process_vm_writev", "pidfd_getfd", "io_uring_setup",
-                    "mount", "unshare", "setns", "bpf", "keyctl", "perf_event_open"):
-        policy.add_rule(deny, syscall)
     access.apply()
-    policy.load()
+    station_filter.install()
 
 
 ipc = Path(sys.argv[1])

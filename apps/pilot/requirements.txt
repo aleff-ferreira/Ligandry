@@ -4,4 +4,3 @@ starlette>=0.41,<2
 uvicorn[standard]>=0.29,<1
 whitenoise~=6.12
 landlock==1.0.0.dev5; sys_platform == "linux"
-pyseccomp==0.1.2; sys_platform == "linux"
