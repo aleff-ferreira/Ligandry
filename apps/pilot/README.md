@@ -141,28 +141,50 @@ set +a
 
 ### Installing the full workbench runtime
 
-The short example can retain its own minimal runtime. For all workbench engines, create a second prefix at its final path. The installer uses pinned component manifests. Secure any necessary model licences and local access before installation. The runtime, model files and build cache occupied approximately 56 GiB during qualification on the Linux station.
+The short example can retain its own minimal runtime. For all workbench engines, create a second prefix at its final path. The installer uses pinned component manifests. Secure any necessary model licences and local access before installation. Allow space for the model files, build cache and CPU tools in addition to the six engines. The initial engine installation alone occupied approximately 56 GiB on the Linux station.
 
 ```bash
 export LIGANDRY_HOME="$pilot_software/runtime-spectrum"
 export LIGANDRY_DATA="$pilot_software/qualification-spectrum"
 export PYTHONPATH="$pilot_source"
-"$pilot_software/bench-venv/bin/python" -m ligandry install --prefix "$LIGANDRY_HOME" --profile minimal --with autodock-gpu,rdkit-meeko,gnina,vina-gpu,boltz2,dynamicbind,cellgemma,cabs-flex -y
+"$pilot_software/bench-venv/bin/python" -m ligandry install --prefix "$LIGANDRY_HOME" --profile minimal --with autodock-gpu,rdkit-meeko,gnina,vina-gpu,boltz2,dynamicbind,cellgemma,cabs-flex,pose-validity,ligand-protonation,p2rank -y
 "$pilot_software/bench-venv/bin/python" -m ligandry doctor --prefix "$LIGANDRY_HOME"
 ```
 
 Before promotion, run a staged signed-in upload through each adapter, verify exports and check that another account cannot access the result. Keep the model cache, installer logs, station state and credentials outside the served tree. Copy the qualified per-engine health records from the qualification directory into the pilot state's `engine/engines` directory. Write only the absolute `LIGANDRY_HOME` assignment for the second prefix to `$pilot_config/workbench.env` with permissions 0600. The web unit reads this after `pilot.env`. Both runtimes are mounted read-only. Keep an independent backup of the old web unit, health records and environment file. Check active native processes and the example queue before restarting. The original web unit can be restored independently of the worker and tunnel.
 
-### CABS-flex on the workstation
+### CPU tools and isolation checks
 
-`cabs-flex` is an optional component (Linux x86-64, about 3 GB in three environments: the simulation, the all-atom rebuild, and a compiler). Without it the CABS pages show an install message and everything else works. It runs in the confined per-account processes without a compiler of their own: CABS-flex builds its engine for each system size, and a confined process may not run a program it wrote. The unconfined GPU supervisor therefore builds the engine from the same source, with the same flags, into `$LIGANDRY_PILOT_STATE/cabs-builds` and the confined process may only read and run it there (it asks over a socket; the request carries sizes and a flag from a short list, never a path or a command). The Python interpreters of the component live inside the prefix, because the confined process may run programs only from `/usr`, the prefix and the Ligandry checkout. Cyclic peptides and disulfide bridges need MODELLER, which is licensed separately and not installed.
+The full prefix includes PoseBusters checks, ligand protonation, P2Rank and CABS-flex. These tools run on the coordinator. P2Rank extracts its JVM helper in a private temporary job folder. The hosted CABS-flex probe writes its cache inside each account's own workspace. A station cannot modify the engine installation or run an executable from an upload.
 
-After installing the component, check that it runs inside the confinement of this workstation. The script starts one station as the gateway does, runs a peptide study of about half a minute through its socket and removes what it made (it uses account 0, which no user has):
+CABS-flex is optional on Linux x86-64. It uses three environments for simulation, all-atom reconstruction and compilation. The supervisor accepts only validated dimensions and flags over a local socket, then builds from the installed source in `$LIGANDRY_PILOT_STATE/cabs-builds`. Both layers of filesystem isolation must allow the station to execute these builds. Only the supervisor side can write to that directory. Restart the web service after adding this component so its outer policy includes the build directory. Hosted studies still require operator approval. Cyclic peptides and disulfide bridges require the separately licensed MODELLER component, which this installation omits.
+
+Run the following check with the pinned checkout and a fresh private state directory. The short local check exercises both filesystem policies and verifies the origin of the compiled engine. It does not read live account state or contact the production dispatcher. Use a short path for the Unix sockets.
 
 ```bash
-set -a; . "$pilot_config/pilot.env"; set +a
-"$pilot_software/venv/bin/python" apps/pilot/check_cabs.py
+(
+  set -eu
+  umask 077
+  bench="$pilot_software/bench-venv/bin/python"
+  pilot="$pilot_source/apps/pilot"
+  export PYTHONPATH="$pilot_source:$pilot"
+  export LIGANDRY_HOME="$pilot_software/runtime-spectrum"
+  export LIGANDRY_WEB_DIR="$pilot/workbench"
+  export LIGANDRY_PILOT_THREADS=4 LIGANDRY_PILOT_APPROVAL=1
+  export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+  scratch=$(mktemp -d "$pilot_state/preflight.XXXXXXXX")
+  trap 'rm -rf -- "$scratch"' EXIT
+  export LIGANDRY_PILOT_STATE="$scratch" LIGANDRY_DATA="$scratch/engine"
+  export LIGANDRY_POOL_SOCKET="$scratch/pool/broker.sock"
+  export LIGANDRY_PILOT_KEY
+  LIGANDRY_PILOT_KEY=$("$bench" -c 'import secrets; print(secrets.token_urlsafe(60))')
+  mkdir "$scratch/pool" "$scratch/engine"
+  "$bench" -B "$pilot/manage.py" migrate --noinput
+  "$bench" -IB "$pilot/deploy/isolate.py" web "$bench" -B "$pilot/check_cabs.py"
+)
 ```
+
+Before opening the service, use two staged accounts to verify the CPU actions, exports and separation of saved results. Approve a study through the staging queue and verify that only its owner can read the completed models.
 
 The web and worker service templates in `deploy/` use `@REPO_DIR@` for the pinned release checkout and `@PILOT_DIR@` for its `apps/pilot` directory. Install the rendered units in `~/.config/systemd/user/`. The gateway and per-account processes import Ligandry from the pinned checkout. Management commands use that same checkout even when the environment contains an older wheel. Both services use the checked bench environment because the queue imports the gateway’s HTTP client. The example keeps its separate minimal engine prefix. The worker has a read-only checkout and engine runtime, a writable private state directory, and local Unix sockets for GPU access. The local database and the signing key should be backed up together.
 

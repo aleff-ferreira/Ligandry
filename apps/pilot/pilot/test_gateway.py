@@ -55,6 +55,31 @@ class BridgeTests(SimpleTestCase):
                 self.assertEqual((await client.get("/api/storage/browse")).status_code, 403)
                 acquire.assert_not_called()
 
+    def test_only_known_pocket_actions_are_forwarded(self):
+        from .gateway import WRITE
+
+        root = "/api/receptors/target-id/pockets"
+        for action in ("", "/p2rank", "/save"):
+            self.assertIsNotNone(WRITE["POST"].fullmatch(root + action))
+        for action in ("/p2rank/debug", "/install", "/tools"):
+            self.assertIsNone(WRITE["POST"].fullmatch(root + action))
+
+    async def test_protonation_actions_stay_with_the_signed_in_account(self):
+        from .gateway import WRITE
+
+        root = "/api/protonation/analyses"
+        doc = root + "/" + "a" * 24
+        origin = "https://" + settings.BENCH_HOST
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url=origin) as client:
+            for path in (root, doc + "/sdf", doc + "/libraries"):
+                self.assertIsNotNone(WRITE["POST"].fullmatch(path))
+                self.assertEqual((await client.post(path, headers={"origin": origin}, json={})).status_code, 401)
+            with patch("pilot.gateway.identity", return_value=9), patch("pilot.gateway.workspaces.acquire") as acquire:
+                self.assertEqual((await client.post(root, json={})).status_code, 403)
+                for path in (doc, doc + "/delete", root + "/unknown/sdf", root + "/files", doc + "/libraries/extra"):
+                    self.assertEqual((await client.post(path, headers={"origin": origin}, json={})).status_code, 403)
+                acquire.assert_not_called()
+
     async def test_body_limit_includes_chunked_requests_and_forbids_legacy_launch(self):
         async def check(path, data, status, content_type="application/json"):
             async def receive():

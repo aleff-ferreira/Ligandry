@@ -217,7 +217,7 @@ def _start_job(study: Dict[str, Any]) -> jobs.Job:
 @router.get("/capabilities", response_model=CabsCapabilities)
 def get_capabilities() -> Dict[str, Any]:
     """Whether CABS-flex is installed and working, what it offers (cyclic peptides need MODELLER) and how its engine is built."""
-    return cabs_layer.capabilities(prefix_dir())
+    return redact(cabs_layer.capabilities(prefix_dir()))
 
 
 @router.post("/estimate", response_model=jobs.JobEstimate, responses={422: {"description": "The request cannot run; `error.fields` says which field."}})

@@ -2,8 +2,33 @@
 cannot implement its ProtectHome mount. Rules survive exec and every fork.
 """
 import os
+import stat
 import sys
 from pathlib import Path
+
+
+def cabs_environment(prefix: Path, state: Path) -> dict:
+    """Share the trusted build location between the gateway and the station."""
+    compiler = prefix / "envs" / "cabs-flex-build" / "bin" / "gfortran"
+    source = prefix / "components" / "cabs-flex" / "CABSflex_standalone" / "CABS" / "data" / "data0.dat"
+    if not (compiler.is_file() and source.is_file()):
+        return {}
+    builds = state / "cabs-builds"
+    builds.mkdir(exist_ok=True, mode=0o700)
+    meta = builds.lstat()
+    if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != os.geteuid() or meta.st_mode & 0o022:
+        raise ValueError("Invalid CABS-flex build directory")
+    return {"LIGANDRY_CABS_BUILDS": str(builds), "LIGANDRY_CABS_FORTRAN": str(compiler), "LIGANDRY_CABS_SOURCE": str(source)}
+
+
+def allow_builds(policy, prefix: Path, state: Path):
+    # The station inherits the outer domain. Permit only the supervisor's
+    # build tree, never the rest of state (in particular user workspaces).
+    from landlock import FSAccess as FS
+
+    config = cabs_environment(prefix, state)
+    if config:
+        policy.allow(config["LIGANDRY_CABS_BUILDS"], rules=FS.EXECUTE)
 
 
 def must_be_hidden(path):
@@ -70,6 +95,7 @@ def launch(role, command):
         policy.allow("/dev/nvidiactl", "/dev/nvidia0", "/dev/nvidia-uvm", "/dev/nvidia-uvm-tools", rules=device)
         if role == "web":
             policy.allow(env["LIGANDRY_WEB_DIR"], rules=read)
+            allow_builds(policy, Path(env["LIGANDRY_HOME"]), state)
             if Path("/etc/mime.types").is_file():
                 policy.allow("/etc/mime.types", rules=FS.READ_FILE)
         forbidden = keys / "nodes.json"

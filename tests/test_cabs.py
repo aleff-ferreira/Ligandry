@@ -293,6 +293,38 @@ def standin(tmp_path, monkeypatch, toolchain):
     return mode
 
 
+def test_hosted_probe_uses_the_account_cache_and_local_probe_keeps_its_directory(standin, tmp_path, monkeypatch):
+    private = tmp_path / "account"
+    shared = tmp_path / "prefix"
+    monkeypatch.setenv("LIGANDRY_HOME", str(shared))
+    monkeypatch.setenv("LIGANDRY_DATA", str(private))
+    monkeypatch.setenv("LIGANDRY_HOSTED", "1")
+    assert cabs.probe(refresh=True)["ok"]
+    assert (private / "cache/cabs-probe").is_dir()
+    assert not (shared / "cache/cabs-probe").exists()
+    monkeypatch.delenv("LIGANDRY_HOSTED")
+    assert cabs.probe(refresh=True)["ok"]
+    assert (shared / "cache/cabs-probe").is_dir()
+
+
+def test_capability_failure_omits_the_private_runtime_path(monkeypatch, tmp_path):
+    prefix = tmp_path / "private-runtime"
+    monkeypatch.setenv("LIGANDRY_HOME", str(prefix))
+    monkeypatch.setenv(cabs.ENV_PYTHON, str(prefix / "missing"))
+    real = cabs.capabilities
+
+    def unavailable(folder):
+        doc = real(folder)
+        doc["reason"]["cause"] = f"Cannot start {prefix}/envs/cabs-flex-main/bin/python"
+        return doc
+
+    monkeypatch.setattr(cabs, "capabilities", unavailable)
+    result = make_client(app).get("/api/cabs/capabilities")
+    assert result.status_code == 200
+    assert "Cannot start" in result.json()["reason"]["cause"]
+    assert str(prefix) not in result.text
+
+
 def test_a_request_is_checked_and_every_default_is_written_in(target, standin):
     plan = cabs.normalise({"kind": "flex", "target_id": target["id"], "preset": "quick", "seed": 5})
     assert plan["sampling"] == {"annealing": 10, "cycles": 25, "steps": 50, "replicas": 1}

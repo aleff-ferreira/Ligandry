@@ -92,6 +92,15 @@ def parse_predictions(path: Path, atoms: dict, key: str, id_map=None) -> list:
     return found
 
 
+def _environment(java: Path) -> dict:
+    env = {**os.environ, "JAVA_HOME": str(java)}
+    if env.get("LIGANDRY_HOSTED") == "1":
+        # The JVM ignores TMPDIR and the Zstd reader extracts its library at
+        # startup. The process already runs in a private, short-lived folder.
+        env["JAVA_OPTS"] = "-Djava.io.tmpdir=. -XX:ActiveProcessorCount=2"
+    return env
+
+
 def predict(doc: dict) -> list:
     with _SCAN_SLOT:
         prior = cached(doc)
@@ -111,7 +120,7 @@ def predict(doc: dict) -> list:
             try:
                 result = subprocess.run([str(launcher), "predict", "-f", str(source), "-o", str(work / "out"),
                                          "-threads", "2", "-visualizations", "0"], cwd=work, capture_output=True,
-                                        text=True, timeout=300, env={**os.environ, "JAVA_HOME": str(java)})
+                                        text=True, timeout=300, env=_environment(java))
             except subprocess.TimeoutExpired as exc:
                 raise PredictionError("The prediction exceeded five minutes. Select fewer chains and try again.") from exc
             predictions = work / "out/protein.pdb_predictions.csv"
