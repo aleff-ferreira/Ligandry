@@ -15,8 +15,9 @@ TOOLS: Dict[str, Tuple[str, str, str]] = {
     "pdb2pqr": ("rdkit-meeko", "rdkit-meeko", "pdb2pqr"),
     "obabel": ("openbabel", "openbabel", "obabel"),
     "validity-python": ("pose-validity", "pose-validity", "python"),      # optional: RDKit + PoseBusters (pose-validity report)
+    "cabs-python": ("cabs-flex", "cabs-flex-main", "python"),             # optional: CABS-flex 3 (protein flexibility, peptide models, peptide docking)
 }
-NO_SYSTEM_FALLBACK = ("meeko-python", "validity-python")                   # a system `python` says nothing about RDKit
+NO_SYSTEM_FALLBACK = ("meeko-python", "validity-python", "cabs-python")                   # a system `python` says nothing about RDKit
 
 
 class PrepError(RuntimeError):

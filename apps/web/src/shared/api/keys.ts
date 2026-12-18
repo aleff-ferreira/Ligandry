@@ -67,4 +67,21 @@ export const keys = {
   rescores: (id: string, ligand?: string) => [...keys.all, 'runs', id, 'rescores', ligand ?? ''] as const,
   exportJob: (id: string) => [...keys.all, 'exports', id] as const,
   job: (id: string) => [...keys.all, 'jobs', id] as const,
+  /** Everything of CABS-flex: invalidating this asks for every study again. */
+  cabs: () => [...keys.all, 'cabs'] as const,
+  cabsCapabilities: () => [...keys.all, 'cabs', 'capabilities'] as const,
+  cabsStudies: (filter?: Record<string, unknown>) => [...keys.all, 'cabs', 'studies', 'list', filter ?? {}] as const,
+  cabsStudy: (id: string) => [...keys.all, 'cabs', 'studies', id] as const,
+  cabsResult: (id: string) => [...keys.all, 'cabs', 'studies', id, 'result'] as const,
+  cabsFile: (id: string, name: string) => [...keys.all, 'cabs', 'studies', id, 'file', name] as const,
+  /** What a study would take, by the request that was priced (the request as a string). */
+  cabsEstimate: (request: string) => [...keys.all, 'cabs', 'estimate', request] as const,
+  /** What a screen would take before it starts (`POST /api/runs/estimate`), by the plan it was asked for. */
+  runEstimate: (planId: string) => [...keys.all, 'runs', 'estimate', planId] as const,
+  /** The hosted workstation's own endpoints (the gateway's, not the native API's): the account, its submissions and the operator's console. */
+  hostedSession: () => [...keys.all, 'hosted', 'session'] as const,
+  submissions: (state?: string) => [...keys.all, 'hosted', 'submissions', state ?? 'all'] as const,
+  submission: (id: string) => [...keys.all, 'hosted', 'submissions', 'one', id] as const,
+  operatorOverview: () => [...keys.all, 'hosted', 'operator', 'overview'] as const,
+  operatorSubmissions: (state?: string) => [...keys.all, 'hosted', 'operator', 'submissions', state ?? 'all'] as const,
 };

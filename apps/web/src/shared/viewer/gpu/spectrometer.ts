@@ -1,5 +1,6 @@
 import type { DrawTarget, Frame } from '../gl/renderer';
 import { sweep } from '../gl/sweep';
+import { SLOT_COUNT } from '../palette';
 import type { PartData } from '../scene';
 import bench from './bench.wgsl?raw';
 import resolve from './resolve.wgsl?raw';
@@ -13,7 +14,8 @@ const shapes = {
 } as const;
 type Shape = keyof typeof shapes;
 type Batch = { shape: Shape; buffer: GPUBuffer; count: number };
-const uniformBytes = 59 * 16;
+// 17 vec4s of frame numbers, then one vec4 for each palette slot (the layout of `Frame` in bench.wgsl; a test keeps its array as long as the palette).
+const uniformBytes = (17 + SLOT_COUNT) * 16;
 const litFormat = 'rgba16float';
 const geometryFormat = 'rgba32float';
 

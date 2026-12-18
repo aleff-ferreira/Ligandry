@@ -17,6 +17,8 @@ export class AppError extends Error {
   readonly id: string;
   /** The server's `current` document on 409 and 412 (the fresh plan, the other tab's draft, the referencing screens). */
   readonly current: unknown;
+  /** Which fields of the request the server refused and why (`error.fields` of a validation error): `peptide.sequence`, `chains`. Empty when it named none. */
+  readonly fields: { path: string; message: string }[];
 
   constructor(init: {
     code: string;
@@ -31,6 +33,7 @@ export class AppError extends Error {
     subject?: { kind: SubjectKind; id: string };
     id?: string;
     current?: unknown;
+    fields?: { path: string; message: string }[];
   }) {
     super(init.title);
     this.name = 'AppError';
@@ -46,6 +49,7 @@ export class AppError extends Error {
     this.subject = init.subject;
     this.id = init.id ?? AppError.newId();
     this.current = init.current;
+    this.fields = init.fields ?? [];
   }
 
   static newId(): string {
@@ -77,6 +81,18 @@ export class AppError extends Error {
 }
 
 type ValidationItem = { loc?: (string | number)[]; msg?: string; type?: string };
+
+/** `error.fields` of a validation error, as `{path, message}`: the path is the request's own (`peptide.sequence`), without the `body` the server puts in front. */
+function fieldsOf(o: unknown): { path: string; message: string }[] {
+  const raw = typeof o === 'object' && o !== null ? (o as { fields?: unknown }).fields : undefined;
+  if (!Array.isArray(raw)) return [];
+  const out: { path: string; message: string }[] = [];
+  for (const item of raw as ValidationItem[]) {
+    const path = (item.loc ?? []).filter((p) => p !== 'body').join('.');
+    if (path) out.push({ path, message: item.msg ?? item.type ?? '' });
+  }
+  return out;
+}
 
 function isErrorObject(v: unknown): v is ErrorObject {
   return typeof v === 'object' && v !== null && 'code' in v && 'title' in v;
@@ -128,6 +144,7 @@ export function toAppError(status: number, body: unknown, origin = ''): AppError
       subject: o.subject ?? undefined,
       id,
       current,
+      fields: fieldsOf(o),
     });
   }
   const detail = (body as { detail?: unknown } | null)?.detail;

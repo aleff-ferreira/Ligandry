@@ -28,6 +28,10 @@ What skips, by reason (the five GPU tests are in the first line):
      8  LIGANDRY_TEST_PROTONATION_PYTHON                                             the protonation component (tests/test_protonation_chemistry.py)
      3  LIGANDRY_BENCH_DATA                                                          the public benchmark (tests/bench)
      1  LIGANDRY_TEST_TORCH_PYTHON                                                   the CellGemma decoder against torch (tests/test_cellgemma_core.py)
+     1  LIGANDRY_TEST_CABS_PYTHON, _CG2ALL, _FORTRAN                                 a real CABS-flex study end to end (tests/test_cabs.py), added on 17 December 2026
+
+The CABS-flex tests otherwise run everywhere: a stand-in plays the simulation, and the one test that needs the real component (three environments, about
+3 GB) is the one skip above. The whole suite then passed 2154 tests and skipped 86.
 
 Re-measure it whenever tests are added or merged: a branch that adds a test needing something CI lacks moves it.
 
@@ -41,7 +45,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import List, Tuple
 
-BUDGET = 85                                 # 85 measured on 6 Dec 2026, the 5 GPU tests CI collects included (see above); keep it equal to what a clean environment skips
+BUDGET = 86                                 # 86 measured on 17 Dec 2026, the 5 GPU tests CI collects included and the real CABS-flex test (see above); keep it equal to what a clean environment skips
 
 
 def skipped_tests(junit: Path) -> Tuple[int, List[Tuple[str, str]]]:

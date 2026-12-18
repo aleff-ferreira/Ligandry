@@ -6,7 +6,7 @@ import { Command } from 'cmdk';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, enginesQuery, installCurrentQuery, runsQuery, receptorsQuery, librariesQuery } from '../../shared/api';
 import { copy, glossary } from '../../shared/messages';
-import { useFeature, useUiStore } from '../../shared/shell';
+import { useFeature, useShellSlots, useUiStore } from '../../shared/shell';
 import { Kbd, copyToClipboard, useReturnFocusOnClose, useToast } from '../../shared/ui';
 import { useAppearanceWriter } from '../providers';
 
@@ -42,6 +42,7 @@ export function CommandPalette({ open, onOpenChange, scope }: { open: boolean; o
   // ... and goes back to where it was when the palette closes (cmdk's dialog has no `onCloseAutoFocus` for it): the keyboard user keeps their place.
   useReturnFocusOnClose(open);
   const ui = useUiStore();
+  const hosted = useShellSlots((s) => s.hosted);
   const writeAppearance = useAppearanceWriter();
   const samples = useFeature('samples');
   const installApi = useFeature('install_api');
@@ -64,6 +65,10 @@ export function CommandPalette({ open, onOpenChange, scope }: { open: boolean; o
       { id: 'add-molecules', group: 'do', label: copy('ui.palette.do.add_molecules'), hint: copy('ui.palette.do.add_molecules_hint'), run: go('/molecules') },
       { id: 'example', group: 'do', label: copy('ui.palette.do.run_example'), hint: samples.enabled ? copy('ui.palette.do.run_example_hint') : copy('ui.state.gated'), run: go('/examples') },
       { id: 'doctor', group: 'do', label: copy('ui.palette.do.check_everything'), hint: copy('ui.palette.do.check_everything_hint'), keys: 'g d', run: go('/doctor') },
+      { id: 'cabs', group: 'do', label: copy('ui.palette.do.cabs'), hint: copy('ui.palette.do.cabs_hint'), run: go('/cabs') },
+      { id: 'cabs-new', group: 'do', label: copy('ui.palette.do.cabs_new'), hint: copy('ui.palette.do.cabs_new_hint'), run: go('/cabs/new') },
+      ...(hosted ? [{ id: 'submissions', group: 'do' as const, label: copy('ui.palette.do.submissions'), hint: copy('ui.palette.do.submissions_hint'), run: go('/submissions') }] : []),
+      ...(hosted?.operator ? [{ id: 'operator', group: 'do' as const, label: copy('ui.palette.do.operator'), hint: copy('ui.palette.do.operator_hint'), run: go('/operator') }] : []),
       { id: 'quit', group: 'do', label: copy('ui.palette.do.quit'), hint: copy('ui.palette.do.quit_hint'), run: go('/settings/advanced') },
       { id: 'provenance', group: 'show', label: ui.showProvenance ? copy('ui.palette.show.provenance_off') : copy('ui.palette.show.provenance'), hint: copy('ui.palette.show.provenance_hint'), run: () => ui.setShowProvenance(!ui.showProvenance) },
       { id: 'expert', group: 'show', label: ui.expertControls ? copy('ui.palette.show.expert_off') : copy('ui.palette.show.expert'), hint: copy('ui.palette.show.expert_hint'), run: () => ui.setExpertControls(!ui.expertControls) },
@@ -107,7 +112,7 @@ export function CommandPalette({ open, onOpenChange, scope }: { open: boolean; o
     for (const t of receptors.data ?? []) list.push({ id: `target-${t.id}`, group: 'find', label: t.name, hint: copy('ui.palette.find.target'), run: () => void navigate({ to: '/targets/$id', params: { id: t.id } }) });
     for (const l of libraries.data ?? []) list.push({ id: `lib-${l.id}`, group: 'find', label: l.name, hint: copy('ui.palette.find.molecule_set'), run: () => void navigate({ to: '/molecules/$id', params: { id: l.id } }) });
     return scope === 'why' ? list.filter((e) => e.group === 'why') : list;
-  }, [engines.data, install.data, runs.data, receptors.data, libraries.data, navigate, samples.enabled, installApi.enabled, ui, writeAppearance, toast, scope]);
+  }, [engines.data, install.data, runs.data, receptors.data, libraries.data, navigate, samples.enabled, installApi.enabled, ui, writeAppearance, toast, scope, hosted]);
 
   const groups: { key: Entry['group']; title: string }[] = [
     { key: 'do', title: copy('ui.palette.group.do') },

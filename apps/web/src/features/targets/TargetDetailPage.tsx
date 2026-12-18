@@ -9,6 +9,7 @@ import { copy } from '../../shared/messages';
 import { useBreadcrumb } from '../../shared/shell';
 import { Button, CopyField, Dialog, ErrorPanel, Skeleton, Tag, useToast } from '../../shared/ui';
 import { ViewerShell } from '../../shared/viewer';
+import { MotionCard } from './MotionCard';
 
 export function TargetDetailPage() {
   const { id = 'tgt-tr' } = useParams({ strict: false }) as { id?: string };
@@ -182,6 +183,8 @@ export function TargetDetailPage() {
           ))}
         </ul>
       </section>
+
+      <MotionCard target={data} structureText={pdbText} box={selectedBox} />
 
       {waterCount > 0 || heteroGroups.length > 0 || preparedActions.length > 0 ? (
         <section className="space-y-2 panel p-5 text-sm">

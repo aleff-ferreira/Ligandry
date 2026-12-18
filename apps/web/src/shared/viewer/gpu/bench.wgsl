@@ -10,7 +10,7 @@ struct Frame {
   box: vec4f,       // centre, face opacity
   extent: vec4f,    // half size, edge radius in pixels
   opacity: array<vec4f, 3>,
-  rgb: array<vec4f, 42>,
+  rgb: array<vec4f, 50>,
 }
 struct Node { distance: f32, next: u32, rg: u32, ba: u32 }
 struct Lists { count: atomic<u32>, heads: array<atomic<u32>> }

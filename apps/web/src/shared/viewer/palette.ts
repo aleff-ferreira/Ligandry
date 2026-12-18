@@ -4,6 +4,9 @@
 // hues of a fixed OKLCH lightness per theme so every one of them clears 3:1 against the stage.
 import { contrast, luminance, mix, oklch, type CssReader, type RGB } from './color';
 import { isMetal } from './elements';
+import { RAMP_FIRST_SLOT, RAMP_STEPS } from './ramp';
+
+export { RAMP_STEPS, rampSlot } from './ramp';
 
 export const SLOT = {
   BG: 0,
@@ -50,9 +53,11 @@ export const SLOT = {
   INDUCED: 39,
   CARBON_POSE_REFERENCE: 40,
   CARBON_PEPTIDE_REFERENCE: 41,
+  // A magnitude drawn on the backbone (the fluctuation of each residue): RAMP_STEPS slots from the quiet end to the loud end.
+  RAMP0: RAMP_FIRST_SLOT,
 } as const;
 
-export const SLOT_COUNT = 42;
+export const SLOT_COUNT = SLOT.RAMP0 + RAMP_STEPS;
 
 
 export const ENGINE_SLOT: Record<string, number> = {
@@ -179,6 +184,22 @@ export function buildPalette(read: CssReader['read'], forced: boolean, readAlpha
   put(SLOT.ROLE_USER, roleInk('--bond-user', ink3));
 
   put(SLOT.INDUCED, forced ? ink2 : oklch(dark ? 0.7 : 0.55, 0.05, 330));
+  // The magnitude ramp is the tokens' sequential blues, ordered so the loud end is always the one that stands out from the stage: the lightest on a dark stage,
+  // the darkest on a light one. Where a step would not clear 3:1 against the stage it is lifted toward ink. Under forced colours it is a ramp of greys.
+  const light = [1, 2, 3, 4, 5, 6, 7].map((n) => read(`--seq-${n}`) ?? mix(ink3, bg, n / 8));
+  const quietToLoud = dark ? [...light].reverse() : light;
+  let quieter = 0;
+  for (let k = 0; k < RAMP_STEPS; k += 1) {
+    const at = (k / (RAMP_STEPS - 1)) * (quietToLoud.length - 1);
+    const lo = Math.floor(at);
+    const hi = Math.min(quietToLoud.length - 1, lo + 1);
+    let colour = forced ? mix(ink3, ink, k / (RAMP_STEPS - 1)) : mix(quietToLoud[lo]!, quietToLoud[hi]!, at - lo);
+    // Lifted in small steps, and never to less than the step before it, so the ramp keeps getting louder from end to end.
+    const floor = Math.max(3.1, quieter);
+    for (let i = 0; i < 40 && !forced && contrast(colour, bg) < floor; i += 1) colour = mix(colour, ink, 0.05);
+    quieter = contrast(colour, bg);
+    put(SLOT.RAMP0 + k, colour);
+  }
   put(SLOT.H, forced ? ink2 : mix(ink2, bg, 0.05));
   for (const [name, hue] of Object.values(HETERO_HUE)) put(SLOT[name], tint(hue));
   put(SLOT.METAL, forced ? ink : oklch(dark ? 0.8 : 0.48, 0.035, 225));

@@ -5,7 +5,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { LAZY_DOMAINS as LOADER_LAZY, CATALOGUE_DOMAINS } from '../src/shared/messages';
-import { LAZY_DOMAINS, SECTION_PREFIX, declaredSectionsOf, domainImports, lazyDomainsUsedBy, messageDomains, sectionImports, sectionModule } from '../vite/message-domains';
+import { LAZY_DOMAINS, SECTION_ONLY, SECTION_PREFIX, declaredSectionsOf, domainImports, lazyDomainsUsedBy, messageDomains, sectionImports, sectionModule, sectionOfId, wholeDomain } from '../vite/message-domains';
 
 const root = resolve(import.meta.dirname, '..');
 
@@ -101,7 +101,32 @@ describe('the sections a small part declares instead of a whole domain', () => {
       .filter((m) => Object.keys(declaredSectionsOf(m.code)).length > 0 && !m.path.startsWith('src/shared/messages/'));
 
     it('checks all section consumers, including plan changes', () => {
-      expect(declaring.map((m) => m.path).sort()).toEqual(['src/shared/chem/FlexHeadline.tsx', 'src/shared/chem/PocketDiagram2D.tsx', 'src/shared/notices/NoticeRow.tsx', 'src/shared/plan/changes.ts']);
+      expect(declaring.map((m) => m.path).sort()).toEqual([
+        'src/features/cabs/CabsNewPage.tsx',
+        'src/features/cabs/CabsStudioPage.tsx',
+        'src/features/cabs/CabsStudyPage.tsx',
+        'src/features/cabs/InputSection.tsx',
+        'src/features/cabs/InstallCard.tsx',
+        'src/features/cabs/ResultTabs.tsx',
+        'src/features/cabs/ReviewPanel.tsx',
+        'src/features/cabs/RunningView.tsx',
+        'src/features/cabs/SamplingSection.tsx',
+        'src/features/cabs/StudiesList.tsx',
+        'src/features/cabs/StudyViewer.tsx',
+        'src/features/cabs/model.ts',
+        'src/features/hosted/OperatorPage.tsx',
+        'src/features/hosted/SubmissionsPage.tsx',
+        'src/features/targets/MotionCard.tsx',
+        'src/shared/approval/SentForApproval.tsx',
+        'src/shared/approval/state.ts',
+        'src/shared/chem/FlexHeadline.tsx',
+        'src/shared/chem/PocketDiagram2D.tsx',
+        'src/shared/estimate/EstimateCard.tsx',
+        'src/shared/estimate/EstimateStrip.tsx',
+        'src/shared/notices/NoticeRow.tsx',
+        'src/shared/plan/changes.ts',
+        'src/shared/study-charts/DockingLandscape.tsx',
+      ]);
     });
 
     for (const { path, code } of declaring) {
@@ -118,6 +143,48 @@ describe('the sections a small part declares instead of a whole domain', () => {
           expect(domainsOf(code), `${path} names ${domain} twice`).not.toContain(domain);
         }
       });
+    }
+  });
+});
+
+/** The sections that only declaring modules carry (SECTION_ONLY): the whole-domain module leaves them out, so every module that reads one has to say so. */
+describe('the sections only declaring modules carry', () => {
+  const catalogue = (domain: string): Record<string, unknown> => JSON.parse(readFileSync(join(root, 'messages', `${domain}.json`), 'utf8')) as Record<string, unknown>;
+  const list = Object.entries(SECTION_ONLY).flatMap(([domain, sections]) => (sections ?? []).map((section) => ({ domain, section })));
+
+  it('names sections that have words, and puts their id in the section it names', () => {
+    expect(sectionOfId('results.cabs.title.x')).toBe('cabs');
+    for (const { domain, section } of list) expect(Object.keys(catalogue(domain)).some((id) => id.startsWith(`${domain}.${section}.`)), `${domain}.${section} has no words`).toBe(true);
+  });
+
+  it('leaves exactly those sections out of the whole domain and keeps every other word', () => {
+    const all = catalogue('results');
+    const whole = wholeDomain(all, 'results');
+    const omitted = new Set(SECTION_ONLY.results);
+    for (const id of Object.keys(all)) expect(id in whole, id).toBe(!omitted.has(sectionOfId(id)));
+    expect(Object.keys(whole).length).toBeGreaterThan(500);
+    expect(wholeDomain({ 'plan.notice.count': 'x' }, 'plan')).toEqual({ 'plan.notice.count': 'x' });
+  });
+
+  it('serves the whole domain without them through `?whole`, and the others as they are', () => {
+    const plugin = messageDomains(root);
+    const load = plugin.load as unknown as (this: { addWatchFile: () => void }, id: string) => { code: string } | null;
+    const built = load.call({ addWatchFile: () => undefined }, `${root}/messages/results.json?whole`)?.code ?? '';
+    expect(built.startsWith('export default {')).toBe(true);
+    expect(built).toContain('"results.chart.');
+    expect(built).not.toContain('"results.cabs.');
+    expect(built).not.toContain('"results.operator.');
+    expect(load.call({ addWatchFile: () => undefined }, `${root}/messages/results.json`)).toBeNull();
+  });
+
+  it('is declared by every module that reads a word of one, so no page meets a missing sentence in production', () => {
+    for (const path of sources(join(root, 'src')).filter((p) => !p.includes(`${join(root, 'src/shared/messages')}`))) {
+      const code = readFileSync(path, 'utf8');
+      const declared = declaredSectionsOf(code);
+      for (const { domain, section } of list) {
+        if (!new RegExp(`['"\`]${domain}\\.${section}\\.`).test(code)) continue;
+        expect(declared[domain as keyof typeof declared] ?? [], `${path.slice(root.length + 1)} reads ${domain}.${section} and does not declare it (// @copy-sections: ${domain}.${section})`).toContain(section);
+      }
     }
   });
 });

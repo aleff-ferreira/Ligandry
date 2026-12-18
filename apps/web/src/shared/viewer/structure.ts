@@ -30,6 +30,8 @@ export interface Structure {
   /** Atomic number per atom; 0 when the element is not one the viewer knows. */
   z: Uint8Array;
   names: string[];
+  /** The B-factor column of each atom (columns 61 to 66 of a PDB record), 0 where it is blank. A CABS-flex model keeps the residue's fluctuation in angstroms there. */
+  bfactor: Float32Array;
   residueOf: Int32Array;
   residues: ResidueInfo[];
   /** Bonds the file states (SDF bond block, PDB CONECT), as atom index pairs; null when it states none. */
@@ -66,6 +68,7 @@ const EMPTY: Structure = {
   xyz: new Float32Array(0),
   z: new Uint8Array(0),
   names: [],
+  bfactor: new Float32Array(0),
   residueOf: new Int32Array(0),
   residues: [],
   statedBonds: null,
@@ -114,6 +117,7 @@ export function parseStructure(raw: string | null | undefined): Structure {
   const xs: number[] = [];
   const zs: number[] = [];
   const names: string[] = [];
+  const bfactors: number[] = [];
   const residueOf: number[] = [];
   const residues: ResidueInfo[] = [];
   const chains: string[] = [];
@@ -182,6 +186,7 @@ export function parseStructure(raw: string | null | undefined): Structure {
     xs.push(x, y, zc);
     zs.push(z);
     names.push(atomName);
+    bfactors.push(Number(line.slice(60, 66)) || 0);
     residueOf.push(residues.length - 1);
     if (isHydrogen(z)) hydrogens += 1;
     if (isHet) {
@@ -220,6 +225,7 @@ export function parseStructure(raw: string | null | undefined): Structure {
         xyz,
         z: Uint8Array.from(zs),
         names,
+        bfactor: Float32Array.from(bfactors),
         residueOf: Int32Array.from(residueOf),
         residues,
         statedBonds: stated.length ? Int32Array.from(stated) : null,
@@ -258,6 +264,8 @@ function withAppendedSdf(pdb: Structure, lines: string[]): Structure {
   const z = new Uint8Array(total);
   z.set(pdb.z);
   z.set(sdf.z, n);
+  const bfactor = new Float32Array(total);
+  bfactor.set(pdb.bfactor);
   const residueOf = new Int32Array(total);
   residueOf.set(pdb.residueOf);
   residueOf.fill(pdb.residues.length, n);
@@ -268,6 +276,7 @@ function withAppendedSdf(pdb: Structure, lines: string[]): Structure {
     xyz,
     z,
     names: [...pdb.names, ...sdf.names],
+    bfactor,
     residueOf,
     residues: [...pdb.residues, { ...sdf.residues[0]!, start: n, end: total }],
     statedBonds: pairs.length ? Int32Array.from(pairs) : null,
@@ -322,6 +331,7 @@ function parseSdf(lines: string[]): Structure {
     xyz,
     z: Uint8Array.from(zs),
     names,
+    bfactor: new Float32Array(atomTotal),
     residueOf: new Int32Array(atomTotal),
     residues: [{ name: 'LIG', seq: 1, icode: '', chain: 'L', start: 0, end: atomTotal, hetero: true }],
     statedBonds: bonds.length ? Int32Array.from(bonds) : null,

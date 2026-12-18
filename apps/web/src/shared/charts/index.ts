@@ -14,3 +14,5 @@ export type { ScatterPoint } from './scatterModel';
 export { EngineAgreement, divergingStep, hasEngineAgreement, type EngineAgreementProps } from './EngineAgreement';
 export { Sparkline, sparkPath, type SparklineProps } from './Sparkline';
 export { Funnel, funnelLayers, type FunnelCounts } from './Funnel';
+export { linearScale, niceCeil, niceStep, niceTicks, stepDecimals } from './scales';
+export { useElementSize } from './useElementSize';

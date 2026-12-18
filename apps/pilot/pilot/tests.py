@@ -7,7 +7,7 @@ from django.test import TestCase
 from django.urls import reverse
 
 from .i18n import COPY, LUSOPHONE_COUNTRIES, resolve_language
-from .models import Screen
+from .models import Screen, Submission
 
 
 class TesterAccessTests(TestCase):
@@ -79,15 +79,23 @@ class TesterAccessTests(TestCase):
         self.assertFalse(Screen.objects.exists())
 
     @patch("pilot.views.worker_online", return_value=True)
-    def test_one_active_job_per_user_and_daily_limit(self, online):
+    def test_a_job_waits_for_approval_and_nothing_limits_how_many_a_tester_may_ask_for(self, online):
         self.client.force_login(self.owner)
-        job_url = self.submit().url
-        self.assertEqual(self.submit(submission=str(uuid.uuid4())).url, job_url)
-        self.assertEqual(Screen.objects.count(), 1)
-        Screen.objects.update(status="done")
-        with patch("pilot.views.DAILY_LIMIT", 1):
-            self.assertEqual(self.submit(submission=str(uuid.uuid4())).status_code, 429)
-        self.assertEqual(Screen.objects.count(), 1)
+        for _ in range(15):                                          # no daily limit, and no single active job
+            self.assertEqual(self.submit(submission=str(uuid.uuid4())).status_code, 302)
+        self.assertEqual(Screen.objects.count(), 15)
+        self.assertEqual(set(Screen.objects.values_list("status", flat=True)), {"awaiting"})
+        held = Submission.objects.filter(kind="example", state="pending")
+        self.assertEqual(held.count(), 15)
+        self.assertGreater(held.first().estimate["seconds"]["typical"], 0)       # the operator sees what it would take
+
+    @patch("pilot.views.worker_online", return_value=True)
+    def test_the_operators_own_jobs_start_at_once(self, online):
+        staff = get_user_model().objects.create_user("operator", is_staff=True)
+        self.client.force_login(staff)
+        self.submit()
+        self.assertEqual(Screen.objects.get(owner=staff).status, "queued")
+        self.assertFalse(Submission.objects.exists())
 
 
 class LocalizationTests(TestCase):

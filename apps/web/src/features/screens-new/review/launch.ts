@@ -2,7 +2,7 @@
 // whether Start is possible (`can_start`) and how many molecules each engine will skip; the page only chooses the words. When the
 // server sends the label itself (`start_label`) it is used as it is (L11); this builds the same label from the catalogue when it does not.
 import type { Plan } from '../../../shared/api';
-import { formatCount } from '../../../shared/lib';
+import { HOSTED, formatCount } from '../../../shared/lib';
 import { copy } from '../../../shared/messages';
 import { durationText, openDecisions, problemsOf } from '../../../shared/plan';
 
@@ -58,14 +58,19 @@ export function blockReasons(plan: Plan): BlockReason[] {
   return out;
 }
 
-/** `Start screening 1,198 molecules · 2 engines · about 3 h 50 min`: the duration only where the Plan gave an evidence chip for it. */
-function readyLabel(plan: Plan): string {
+/** `1,198 molecules · 2 engines · about 3 h 50 min`: the duration only where the Plan gave an evidence chip for it. */
+function readyParts(plan: Plan): string {
   const molecules = plan.molecules?.selected ?? 0;
   const engines = (plan.engines ?? []).filter((e) => e.use !== false).length;
   const parts = [copy('plan.launch.molecules', { count: molecules, n: formatCount(molecules) }), copy('plan.launch.engines', { count: engines, n: formatCount(engines) })];
   const seconds = plan.estimates?.seconds;
   if (seconds && plan.estimates?.evidence) parts.push(copy('plan.launch.about', { duration: durationText(seconds) }));
-  return copy('plan.launch.ready', { parts: parts.join(' · ') });
+  return parts.join(' · ');
+}
+
+/** `Start screening 1,198 molecules · 2 engines · about 3 h 50 min`; on the hosted workstation the button says what it does, `Submit for approval`. */
+function readyLabel(plan: Plan): string {
+  return HOSTED ? copy('plan.launch.submit', { parts: readyParts(plan) }) : copy('plan.launch.ready', { parts: readyParts(plan) });
 }
 
 function skipsLabel(plan: Plan, skips: ReturnType<typeof skipsOf>): string {
@@ -86,6 +91,6 @@ export function buildLaunch({ plan, updating, stale, starting }: LaunchInput): L
     return { state: 'blocked', label: fromServer || copy('plan.launch.blocked', { parts: reasons.map((r) => r.text).join(', ') }), reasons };
   }
   const skips = skipsOf(plan);
-  if (skips.length > 0) return { state: 'ready_skips', label: fromServer || skipsLabel(plan, skips), reasons: [] };
-  return { state: 'ready', label: fromServer || readyLabel(plan), reasons: [] };
+  if (skips.length > 0) return { state: 'ready_skips', label: HOSTED ? readyLabel(plan) : fromServer || skipsLabel(plan, skips), reasons: [] };
+  return { state: 'ready', label: HOSTED ? readyLabel(plan) : fromServer || readyLabel(plan), reasons: [] };
 }

@@ -207,9 +207,9 @@ APPLIED: Dict[str, Tuple[str, str]] = {
     "advanced.port": ("ligandry/cli.py", "_settings.port()"),
     "advanced.log_level": ("ligandry/cli.py", '"log_level"'),          # `ligandry serve` starts the server's log at this detail
     "advanced.allow_server_paths": ("ligandry/api/serverpaths.py", "allow_server_paths()"),
+    "computer.cpu_thread_limit": ("ligandry/cabs.py", "cpu_thread_limit"),    # the threads a CABS-flex study may use for rebuilding its models
 }
 NOT_APPLIED: Dict[str, str] = {
-    "computer.cpu_thread_limit": "the planner and the runner size their own threads; nothing reads the limit",
     "network.mirrors.github": "the installer downloads from the hosts of the component manifests and never consults a mirror",
     "network.mirrors.pypi": "the installer never consults a mirror",
     "network.mirrors.conda": "the installer never consults a mirror",
@@ -538,6 +538,11 @@ def _citations() -> list:
             out.extend({"engine": engine.id, **c} if isinstance(c, dict) else {"engine": engine.id, "text": str(c)} for c in cite)
         elif isinstance(cite, str) and cite:
             out.append({"engine": engine.id, "text": cite})
+    try:                                                # CABS-flex is a component, not an engine: its paper and the two tools its models are rebuilt with
+        from . import cabs
+        out.extend({"engine": "cabs-flex", "text": f"{c['authors']}. {c['title']}. {c['journal']}. doi:{c['doi']}"} for c in [cabs.CITATION, *cabs.ALSO_CITE])
+    except Exception:                                   # noqa: BLE001
+        pass
     return out
 
 

@@ -103,55 +103,102 @@ class BatchLockTests(SimpleTestCase):
                 fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
-class StationLimitTests(SimpleTestCase):
-    def test_plan_limits_are_inclusive_and_preserve_the_reviewed_input(self):
+class StationRestrictionTests(SimpleTestCase):
+    """The workstation no longer limits how big a job is (a person approves each one with its cost in front of them); it still refuses a plan that
+    would read a file of the server, use the network or choose a device it does not have."""
+
+    def test_size_and_effort_are_not_limited_but_the_security_restrictions_hold(self):
         from copy import deepcopy
 
         from ligandry.api.errors import LigandryError
-        from ligandry.api.runs import _hosted_limits
+        from ligandry.api.runs import _hosted_restrictions
 
-        engine = {"engine_id": "autodock-gpu", "workers": 2, "seeds": [9], "params": {"nrun": 50}}
-        plan = {"box": {"size": [45, 20, 20]}, "engines": [engine]}
+        engine = {"engine_id": "autodock-gpu", "workers": 8, "seeds": [9, 10, 11], "params": {"nrun": 5000, "heuristics": False, "nev": 2_000_000_000}}
+        plan = {"box": {"size": [90, 80, 70]}, "engines": [engine]}
         original = deepcopy(plan)
-        with patch("ligandry.api.runs.active", return_value=False):
-            _hosted_limits(plan, 32)
-            for change, count, code in (
-                ({}, 33, "STATION_SIZE"),
-                ({"box": {"size": [20, 20, 45.1]}}, 1, "STATION_SIZE"),
-                ({"engines": []}, 1, "STATION_ENGINE"),
-                ({"engines": [dict(engine, workers=3)]}, 1, "STATION_WORKERS"),
-                ({"engines": [dict(engine, seeds=[9, 10])]}, 1, "STATION_WORKERS"),
-                ({"engines": [dict(engine, params={"nrun": 51})]}, 1, "STATION_LIMIT"),
-            ):
-                with self.subTest(change=change, count=count), self.assertRaises(LigandryError) as ctx:
-                    _hosted_limits({**plan, **change}, count)
-                self.assertEqual(ctx.exception.error.code, code)
-                self.assertEqual(ctx.exception.status, 422)
-        with patch("ligandry.api.runs.active", return_value=True), self.assertRaises(LigandryError) as busy:
-            _hosted_limits(plan, 1)
-        self.assertEqual(busy.exception.error.code, "STATION_BUSY")
-        self.assertEqual(busy.exception.status, 409)
-        self.assertEqual(plan, original)
+        _hosted_restrictions(plan)                                   # a larger box, more workers and seeds, an enormous search: all allowed
+        self.assertEqual(plan, original)                             # and the reviewed plan is never rewritten
+        for change in ({"engines": []}, {"engines": [{"engine_id": "not-an-engine"}]},
+                       {"engines": [engine, dict(engine)]},
+                       {"engines": [dict(engine, params={"flexres": "/etc/passwd"})]},
+                       {"engines": [{"engine_id": "boltz2", "params": {"msa": "server"}}]},
+                       {"engines": [{"engine_id": "dynamicbind", "params": {"python": "/usr/bin/python3"}}]},
+                       {"engines": [{"engine_id": "gnina", "params": {"device": 3}}]}):
+            with self.subTest(change=change), self.assertRaises(LigandryError) as ctx:
+                _hosted_restrictions({**plan, **change})
+            self.assertEqual(ctx.exception.status, 422)
+        for code, change in (("STATION_ENGINE", {"engines": []}), ("STATION_LIMIT", {"engines": [{"engine_id": "boltz2", "params": {"msa": "server"}}]})):
+            with self.assertRaises(LigandryError) as ctx:
+                _hosted_restrictions({**plan, **change})
+            self.assertEqual(ctx.exception.error.code, code)
 
 
 class HostedEngineTests(SimpleTestCase):
-    def test_balanced_local_engines_and_bounds(self):
-        from ligandry.api.errors import LigandryError
-        from ligandry.api.runs import _hosted_limits
+    def test_every_engine_may_run_with_its_own_settings_and_two_molecule_limits_are_gone(self):
+        from ligandry.api.runs import _hosted_restrictions
         from ligandry.engines.presets import preset
         from compute import MINIMUM
 
-        with patch("ligandry.api.runs.active", return_value=False):
-            all_six = [{"engine_id": key, "params": preset(key, "balanced").values} for key in MINIMUM]
-            _hosted_limits({"engines": all_six}, 2)
-            for key, params in [("boltz2", {"msa": "server"}), ("gnina", {"cpu": 16}),
-                                ("dynamicbind", {"python": "/usr/bin/python3"}),
-                                ("cellgemma", {"n_samples": 20}), ("vina-gpu", {"opencl_binary_path": "tmp"})]:
-                with self.subTest(key=key), self.assertRaises(LigandryError):
-                    _hosted_limits({"engines": [{"engine_id": key, "params": params}]}, 1)
-            for engines, count in [(all_six, 3), (all_six[:1] * 2, 1)]:
-                with self.assertRaises(LigandryError):
-                    _hosted_limits({"engines": engines}, count)
+        everything = [{"engine_id": key, "params": preset(key, "balanced").values} for key in MINIMUM]
+        _hosted_restrictions({"engines": everything})
+        _hosted_restrictions({"engines": everything[:1]})
+
+    def test_the_gpu_wait_and_run_have_no_deadline_unless_the_operator_sets_one(self):
+        from compute import seconds
+
+        with patch.dict("os.environ", {}, clear=False):
+            self.assertIsNone(seconds("LIGANDRY_TEST_NO_SUCH_LIMIT"))
+        with patch.dict("os.environ", {"LIGANDRY_GPU_RUN_SECONDS": "3600"}):
+            self.assertEqual(seconds("LIGANDRY_GPU_RUN_SECONDS"), 3600.0)
+        with patch.dict("os.environ", {"LIGANDRY_GPU_RUN_SECONDS": "banana"}):
+            self.assertIsNone(seconds("LIGANDRY_GPU_RUN_SECONDS"))
+
+    def test_the_supervisor_builds_an_engine_only_where_cabs_flex_is_installed(self):
+        from compute import build_configuration
+
+        with TemporaryDirectory() as temp:
+            compiler, source, builds = Path(temp) / "gfortran", Path(temp) / "data0.dat", Path(temp) / "builds"
+            compiler.write_text("#!/bin/sh\ncat > /dev/null\n")
+            compiler.chmod(0o755)
+            source.write_text("      PARAMETER(NDIM=1)\n")
+            names = {"LIGANDRY_CABS_BUILDS": str(builds), "LIGANDRY_CABS_FORTRAN": str(compiler), "LIGANDRY_CABS_SOURCE": str(source)}
+            with patch.dict("os.environ", names):
+                self.assertEqual(build_configuration(), {"builds": builds, "compiler": compiler, "data0": source})
+            with patch.dict("os.environ", {**names, "LIGANDRY_CABS_FORTRAN": str(Path(temp) / "missing")}):
+                self.assertIsNone(build_configuration())                                    # a compiler that is not there: no service, no socket
+            with patch.dict("os.environ", {**names, "LIGANDRY_CABS_BUILDS": ""}):
+                self.assertIsNone(build_configuration())
+
+    def test_the_confined_process_gets_the_path_of_an_engine_built_for_its_sizes_and_nothing_else(self):
+        import threading
+
+        from compute import serve_builds
+        from ligandry import cabs_build
+
+        with TemporaryDirectory() as temp:
+            compiler, source, builds = Path(temp) / "gfortran", Path(temp) / "data0.dat", Path(temp) / "builds"
+            compiler.write_text("#!/bin/sh\nout=\"\"\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then out=\"$2\"; fi; shift; done\ncat > /dev/null\nprintf '#!/bin/sh\\n' > \"$out\"\nchmod +x \"$out\"\n")
+            compiler.chmod(0o755)
+            source.write_text("      PARAMETER(NDIM=500)\n      PARAMETER(NREPS=10)\n      PARAMETER(NMOLS=10)\n      PARAMETER(MAXRES=500)\n      PARAMETER(ESCAPEDISTANCE=50)\n")
+            supervisor, confined = socket.socketpair(type=socket.SOCK_SEQPACKET)
+            names = {"LIGANDRY_CABS_BUILDS": str(builds), "LIGANDRY_CABS_FORTRAN": str(compiler), "LIGANDRY_CABS_SOURCE": str(source)}
+            with patch.dict("os.environ", names), confined:
+                serve_builds(supervisor)
+                engine = cabs_build.request([60, 1, 1, 12, 50], ["-O2"], descriptor=confined.fileno())
+                self.assertTrue(engine.is_file() and engine.parent.parent == builds)
+                with self.assertRaises(cabs_build.BuildError):
+                    cabs_build.request([60, 1, 1, 12, 50], ["-o", "/etc/passwd"], descriptor=confined.fileno())     # a flag that is not on the list
+                with self.assertRaises(cabs_build.BuildError):
+                    cabs_build.request([60, 1, 1, "x", 50], ["-O2"], descriptor=confined.fileno())                 # a size that is not a number
+            self.assertEqual(len(list(builds.iterdir())), 1)                                                         # only the one engine was built
+
+    def test_without_cabs_flex_the_supervisor_closes_the_build_socket(self):
+        from compute import serve_builds
+
+        supervisor, confined = socket.socketpair(type=socket.SOCK_SEQPACKET)
+        with patch.dict("os.environ", {"LIGANDRY_CABS_BUILDS": "", "LIGANDRY_CABS_FORTRAN": "", "LIGANDRY_CABS_SOURCE": ""}), confined:
+            serve_builds(supervisor)
+            self.assertEqual(confined.recv(16), b"")                                                                # the other end sees it closed
 
     def test_vram_wait_is_cancellable_and_releases_slot(self):
         from compute import reserve

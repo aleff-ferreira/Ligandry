@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { defineConfig, type Plugin } from 'vite';
+import { dirname, resolve } from 'node:path';
+import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { tanstackRouter } from '@tanstack/router-plugin/vite';
@@ -77,10 +77,35 @@ function compactShaders(): Plugin {
   };
 }
 
+/**
+ * A local build has no hosted workstation in it. The routes import `src/features/hosted` only inside the branch of the build flag, but the bundler cuts the chunk of a dynamic
+ * import before it folds that branch, so the pages and the gateway's endpoints would still be emitted (and never fetched). Here the folder is an empty module unless the build
+ * is the hosted one, and the bundler never sees the real files.
+ */
+function hostedFeature(hosted: boolean, root: string): Plugin {
+  const folder = resolve(root, 'src/features/hosted');
+  const stub = '\0ligandry-hosted-feature-stub';
+  return {
+    name: 'ligandry-hosted-feature',
+    enforce: 'pre',
+    resolveId(source, importer) {
+      if (hosted || !importer || !source.startsWith('.')) return null;
+      const target = resolve(dirname(importer.split('?')[0] ?? importer), source);
+      return target === folder || target === `${folder}/index` || target === `${folder}/index.ts` ? stub : null;
+    },
+    load(id) {
+      return id === stub ? 'export const HostedSession = null;\nexport const OperatorPage = null;\nexport const SubmissionsPage = null;\n' : null;
+    },
+  };
+}
+
 export default defineConfig(({ mode, command }) => {
   const apiTarget = process.env.API_TARGET ?? 'http://127.0.0.1:8000';
   const gallery = mode !== 'production';
   const here = import.meta.dirname;
+  // The hosted workstation's build (`VITE_LIGANDRY_HOSTED=1`, in the environment or in an .env file). A constant the bundler writes into every module that asks, so the
+  // branches that name the approvals, the submissions and the operator's console are folded away from a local build instead of being shipped and never reached.
+  const hosted = (process.env.VITE_LIGANDRY_HOSTED ?? loadEnv(mode, here, 'VITE_').VITE_LIGANDRY_HOSTED) === '1';
   const pkg = JSON.parse(readFileSync(resolve(here, 'package.json'), 'utf8')) as { version: string };
   const proxy = {
     '/api': { target: apiTarget, changeOrigin: false },
@@ -88,9 +113,10 @@ export default defineConfig(({ mode, command }) => {
     '/docs': { target: apiTarget, changeOrigin: false },
   };
   return {
-    plugins: [compactShaders(), messageDomains(here), routerPlugin(), react(), tailwindcss(), galleryPlugin(mode), cspPlugin()],
+    plugins: [compactShaders(), hostedFeature(hosted, here), messageDomains(here), routerPlugin(), react(), tailwindcss(), galleryPlugin(mode), cspPlugin()],
     define: {
       __GALLERY__: JSON.stringify(gallery),
+      __HOSTED__: JSON.stringify(hosted),
       __APP_VERSION__: JSON.stringify(pkg.version),
     },
     build: {
