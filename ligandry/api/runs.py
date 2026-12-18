@@ -36,7 +36,7 @@ from ..engines.autodock_gpu import count_branches
 from ..results import score_metadata, sha256_of
 from ..runner import Campaign, EngineRun, host_fingerprint
 from ..runstore import worked_seconds
-from . import capabilities
+from . import answers, capabilities
 from . import jobs as jobs_api
 from .errors import ErrorBody, Fix, LigandryError, Subject
 from .events import LogStore, frame_v1, frame_v2, iso, parse_position
@@ -1325,43 +1325,39 @@ def _public_notice(notice: Dict[str, Any]) -> Dict[str, Any]:
 
 
 # ---- routes: start, list, snapshot, patch, delete ------------------------------------------------
-def _hosted_limits(config: Dict[str, Any], count: int) -> None:
-    """Check the resolved, audited plan under LAUNCH_LOCK. Never rewrite scientific parameters."""
-    if active():
-        raise LigandryError(409, "STATION_BUSY", "Wait for your current screen to finish.")
+def _hosted_restrictions(config: Dict[str, Any]) -> None:
+    """The workstation's rules for a plan that has been reviewed; never a rewrite of the plan. These are not limits on the size of a job (a
+    person approves each job, with what it will cost in front of them): they keep a plan from reading a path of the server, using the network or
+    choosing a device the workstation does not have. Only the six engines this workstation runs, each once; no setting that names a program,
+    a model folder or a file of the server; no alignment server; the one local GPU."""
     engines = config.get("engines") or []
-    caps = {
-        "autodock-gpu": {"nrun": 50, "nev": 25000000, "ngen": 50000, "heurmax": 25000000,
-                         "psize": 256, "lsit": 500, "device": 1},
-        "gnina": {"exhaustiveness": 16, "num_modes": 20, "cpu": 4},
-        "vina-gpu": {"thread": 16000, "num_modes": 20, "search_depth": 100},
-        "boltz2": {"devices": 1, "diffusion_samples": 2, "recycling_steps": 3, "sampling_steps": 200,
-                   "diffusion_samples_affinity": 5, "sampling_steps_affinity": 200},
-        "dynamicbind": {"samples_per_complex": 10, "savings_per_complex": 3, "inference_steps": 20},
-        "cellgemma": {"n_samples": 1, "max_new_tokens": 8192},
-    }
+    allowed = {"autodock-gpu", "gnina", "vina-gpu", "boltz2", "dynamicbind", "cellgemma"}
     ids = [entry.get("engine_id") for entry in engines]
-    if not ids or any(key not in caps for key in ids) or len(set(ids)) != len(ids):
+    if not ids or any(key not in allowed for key in ids) or len(set(ids)) != len(ids):
         raise LigandryError(422, "STATION_ENGINE", "Choose each workstation engine at most once.")
-    neural = bool({"boltz2", "dynamicbind", "cellgemma"}.intersection(ids))
-    if count > (2 if neural else 32) or max((config.get("box") or {}).get("size") or [0]) > 45:
-        raise LigandryError(422, "STATION_SIZE", "Use up to two molecules for neural models and 32 otherwise.")
+    forbidden = ("python", "relax_python", "msa_cache", "use_msa_server", "opencl_binary_path", "flexdist_ligand", "autobox_ligand", "flexres",
+                 "all_devices", "model_dir", "baseline_file", "stub", "max_gpu_memory_gb")
     for entry in engines:
         key = entry["engine_id"]
         params = entry.get("params") or {}
-        if (entry.get("workers") or 1) > 2 or len(entry.get("seeds") or []) > 1:
-            raise LigandryError(422, "STATION_WORKERS", "Choose a single replicate and at most two workers.")
-        forbidden = ("python", "relax_python", "msa_cache", "use_msa_server", "opencl_binary_path",
-                     "flexdist_ligand", "autobox_ligand", "flexres", "all_devices", "model_dir", "baseline_file", "stub", "max_gpu_memory_gb")
-        try:
-            exceeds = any(params.get(name) is not None and not 0 < float(params[name]) <= limit
-                          for name, limit in caps[key].items())
-        except (ValueError, TypeError, OverflowError):
-            exceeds = True
-        if (exceeds or any(params.get(name) for name in forbidden) or not params.get("heuristics", True)
-                or params.get("msa") not in (None, "empty") or params.get("accelerator", "gpu") != "gpu"
+        if (any(params.get(name) for name in forbidden) or params.get("msa") not in (None, "empty")
                 or (key != "autodock-gpu" and params.get("device") not in (None, 0, "0", "cuda", "cuda:0"))):
-            raise LigandryError(422, "STATION_LIMIT", "Select local inputs and the balanced workstation settings.")
+            raise LigandryError(422, "STATION_LIMIT", "Select local inputs and the workstation's own GPU.")
+
+
+@router.post("/runs/estimate", response_model=jobs_api.JobEstimate, responses=answers.errors(404, 409, 422))
+def estimate_run(body: RunIn) -> Dict[str, Any]:
+    """What starting this screen would take (time as a range with its evidence, the GPU and its memory, the processor, host memory, disk), without
+    starting it. The body is the one `POST /api/runs` takes and it goes through the same gate: a plan that is stale, a Decision that is open or an
+    engine that is not installed is refused here with the same answer, so a person finds out before submitting rather than after. On the hosted
+    workstation the same estimate is shown to whoever approves the screen."""
+    from .. import estimate_run as estimates
+    passed = _through_gate(body)
+    config, plan = passed["config"], passed["plan"]
+    ligands = _launch_ligands(config)
+    if os.environ.get("LIGANDRY_HOSTED") == "1":
+        _hosted_restrictions(config)
+    return estimates.screen(config, plan, len(ligands), body.name or config.get("name") or (plan or {}).get("name"))
 
 
 @router.post("/runs", status_code=201, response_model=RunCreated)
@@ -1378,7 +1374,7 @@ def start_run(body: RunIn) -> RunCreated:
     ligands = _launch_ligands(config)
     with LAUNCH_LOCK:
         if os.environ.get("LIGANDRY_HOSTED") == "1":
-            _hosted_limits(config, len(ligands))
+            _hosted_restrictions(config)
         _refuse_a_plan_that_is_running(config.get("plan_id"))
         run_id = store().create_run(name, config, plan_id=config.get("plan_id"),
                                     plan_hash=(plan or {}).get("plan_hash") or config.get("plan_hash"), tags=body.tags,

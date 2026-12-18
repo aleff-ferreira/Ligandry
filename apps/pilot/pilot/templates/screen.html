@@ -10,7 +10,7 @@
     <h1>{{ i18n.screen_h1 }}</h1>
     <span class="signal">{{ job_status_label }}</span>
   </div>
-  {% if pending %}<section class="panel"><h2>{% if offline %}{{ i18n.screen_offline_h2 }}{% elif job.status == "queued" %}{{ i18n.screen_queued_h2 }}{% else %}{{ i18n.screen_running_h2 }}{% endif %}</h2>{% if offline %}<p>{{ i18n.screen_offline_p }}</p>{% endif %}<p>{{ i18n.screen_pending_p }}</p></section>
+  {% if pending %}<section class="panel"><h2>{% if offline %}{{ i18n.screen_offline_h2 }}{% elif job.status == "awaiting" %}{{ i18n.screen_awaiting_h2 }}{% elif job.status == "queued" %}{{ i18n.screen_queued_h2 }}{% else %}{{ i18n.screen_running_h2 }}{% endif %}</h2>{% if offline %}<p>{{ i18n.screen_offline_p }}</p>{% endif %}{% if job.status == "awaiting" %}<p>{{ i18n.screen_awaiting_p }}</p>{% else %}<p>{{ i18n.screen_pending_p }}</p>{% endif %}</section>
 {% elif job.error %}<section class="panel"><h2>{{ i18n.screen_failed_h2 }}</h2><p>{{ job_error_text }}</p><a href="{% url 'home' %}">{{ i18n.screen_back_bench }}</a></section>
 {% else %}
   <div class="bench-grid">

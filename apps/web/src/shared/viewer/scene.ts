@@ -5,20 +5,22 @@ import { perceiveBonds } from './bonds';
 import { bondSticks, inPlanePerpendicular } from './bondshape';
 import { isHydrogen, isMetal, symbolOf, vdwRadius } from './elements';
 import { insideBox } from './box';
-import { POCKET_CUTOFF, STICK_RESIDUES } from './limits';
+import { POCKET_CUTOFF, POSE_LAYERS, STICK_RESIDUES } from './limits';
+
+export { POSE_LAYERS };
 import { elementSlot, SLOT } from './palette';
+import { rampSlot } from './ramp';
 import { isPolymerResidue, isWaterResidue, type Structure } from './structure';
 import { sampleTubes } from './tube';
 import { vadd, vscale } from './math';
 import { countRoles, type RoleCounts } from './roles';
 import { roleShapes } from './roleshapes';
-import type { PickInfo, PoseRolesInput, Vec3, ViewerBox } from './types';
+import type { PickInfo, PoseRolesInput, Vec3, ViewerBox, ViewerColorBy } from './types';
 
 /** Draw layers: a layer has one opacity, so a pose can fade in while another fades out. */
 export const LAYER = { RECEPTOR: 0, BOX: 1, POSE: 2, SELECTION: 9 } as const;
 export const LAYER_COUNT = 10;
 /** How many poses can be drawn at once (layers 2 to 8). */
-export const POSE_LAYERS = 7;
 
 
 const STICK_RADIUS = 0.15;
@@ -206,8 +208,11 @@ export interface ReceptorBuild {
   cofactors: string[];
 }
 
-/** The receptor as the viewer draws it by default: a thin backbone tube per chain, and the hetero groups as sticks. */
-export function buildReceptor(s: Structure): ReceptorBuild {
+/**
+ * The receptor as the viewer draws it by default: a thin backbone tube per chain, and the hetero groups as sticks. With `colorBy` the backbone takes, at each
+ * sample, the ramp colour of the number its nearest residue carries in the B-factor column (the fluctuation of that residue in a CABS-flex model).
+ */
+export function buildReceptor(s: Structure, colorBy: Pick<ViewerColorBy, 'min' | 'max'> | null = null): ReceptorBuild {
   const b = new Builder();
   // Pickable spheres: one per C-alpha (kind residue), then one per hetero atom (kind atom). `refs` index `picked`.
   const picked: { kind: 'residue' | 'atom'; atom: number }[] = [];
@@ -219,16 +224,19 @@ export function buildReceptor(s: Structure): ReceptorBuild {
   const stretches: number[] = [];
   let chainNumber = 0;
   for (const [, trace] of traces) {
-    const slot = SLOT.CHAIN0 + (chainNumber % 4);
+    const chainSlot = SLOT.CHAIN0 + (chainNumber % 4);
     chainNumber += 1;
     const xyz = new Float32Array(trace.idx.length * 3);
     trace.idx.forEach((a, i) => {
       xyz.set([s.xyz[3 * a]!, s.xyz[3 * a + 1]!, s.xyz[3 * a + 2]!], 3 * i);
     });
-    for (const { samples } of sampleTubes(xyz, trace.idx.length, trace.nucleic ? NUCLEIC_BREAK : PROTEIN_BREAK, sub)) {
+    // The slot of a tube sample: the chain's tint, or the ramp colour of the value of the C-alpha (or C4') it is nearest to.
+    const slotAt = (stretchFirst: number, nearest: number): number => (colorBy ? rampSlot(s.bfactor[trace.idx[stretchFirst + nearest]!] ?? 0, colorBy.min, colorBy.max) : chainSlot);
+    for (const { samples, first } of sampleTubes(xyz, trace.idx.length, trace.nucleic ? NUCLEIC_BREAK : PROTEIN_BREAK, sub)) {
       stretches.push(samples.count);
       const d = samples.data;
       for (let i = 0; i < samples.count; i += 1) {
+        const slot = slotAt(first, samples.nearest[i]!);
         b.sphere(d[4 * i]!, d[4 * i + 1]!, d[4 * i + 2]!, d[4 * i + 3]!, slot, LAYER.RECEPTOR);
         if (i > 0) {
           b.tubeSegment([d[4 * i - 4]!, d[4 * i - 3]!, d[4 * i - 2]!], [d[4 * i]!, d[4 * i + 1]!, d[4 * i + 2]!], (d[4 * i - 1]! + d[4 * i + 3]!) / 2, slot, LAYER.RECEPTOR);
@@ -271,7 +279,7 @@ export function buildReceptor(s: Structure): ReceptorBuild {
     const p = picked[ref]!;
     if (p.kind === 'atom') return describeAtom(s, p.atom, null);
     const info = describeAtom(s, p.atom, null);
-    return { ...info, kind: 'residue' };
+    return { ...info, kind: 'residue', value: colorBy ? (s.bfactor[p.atom] ?? null) : null };
   });
   if (stretches.length) part.stretches = stretches;
   return { part, chains: s.stats.chains.length, cofactors };

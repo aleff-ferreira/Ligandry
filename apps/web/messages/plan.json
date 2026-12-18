@@ -1,4 +1,9 @@
 {
+  "plan.launch.submit": "Submit for approval · {parts}",
+  "plan.review.back_to_review": "Back to the review",
+  "plan.review.estimate_heading": "What this screen would take",
+  "plan.review.estimating": "Working out what the screen would take",
+  "plan.review.hosted_note": "The operator reviews every screen before it runs on this workstation. Nothing starts until it is approved.",
   "plan.pocket.p2rank_title": "P2Rank binding pockets",
   "plan.pocket.p2rank_help": "P2Rank ranks sites using the selected protein chains. Each probability refers to the site’s ability to bind a small molecule.",
   "plan.pocket.p2rank_install": "Install P2Rank in Engines and tools",

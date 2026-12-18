@@ -43,10 +43,12 @@ def test_cached_embeddings_never_cross_the_account_boundary(tmp_path, monkeypatc
     assert embedding_directory(weights, input_file) != caches[1]
 
 
-def test_hosted_cellgemma_gets_a_deadline_per_molecule(monkeypatch):
+def test_hosted_cellgemma_is_batched_like_the_local_one(monkeypatch):
+    """The hosted service once ran CellGemma one molecule at a time so that a fixed 15-minute deadline could apply to each. That deadline is
+    gone (a job's time is the operator's to approve, not a cap), so the batch is the one the plan asked for, hosted or local."""
     run = EngineRun("cellgemma", batch_size=2)
     monkeypatch.setenv("LIGANDRY_HOSTED", "1")
-    assert BatchPlanner.for_engine(run).size(0, 2) == 1
+    assert BatchPlanner.for_engine(run).size(0, 2) == 2
     assert BatchPlanner.for_engine(EngineRun("autodock-gpu", batch_size=2)).size(0, 2) == 2
     monkeypatch.delenv("LIGANDRY_HOSTED")
     assert BatchPlanner.for_engine(run).size(0, 2) == 2

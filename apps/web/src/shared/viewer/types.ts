@@ -33,6 +33,17 @@ export interface PoseRolesInput {
   bonds: RoleBond[];
 }
 
+/**
+ * Colour the backbone by a number each residue carries in the B-factor column of the file (a CABS-flex model keeps the residue's fluctuation there): the quiet end
+ * of the ramp for `min` and below, the loud end for `max` and above. The words (`label`, `unit`) are for the legend and the tooltip; the stage draws only the numbers.
+ */
+export interface ViewerColorBy {
+  min: number;
+  max: number;
+  label: string;
+  unit: string;
+}
+
 export interface ViewerPoseOverlay {
   /** An opaque key: what the viewer tells poses apart by, never what it says. */
   id: string;
@@ -62,6 +73,8 @@ export interface StageInput {
   measure: MeasureMode;
   /** Draw the poses' bond roles (the audit's plan) on them. */
   showRoles: boolean;
+  /** Colour the receptor's backbone by the file's B-factor column; null draws it in the chain tints. */
+  colorBy?: ViewerColorBy | null;
 }
 
 export type StageLifecycle = 'loading' | 'ready' | 'lost' | 'failed';
@@ -108,6 +121,8 @@ export interface PickInfo {
   chain: string;
   seq: number;
   xyz: Vec3;
+  /** The number the backbone is coloured by at this residue (a residue pick on a coloured receptor), else null. */
+  value?: number | null;
   /**
    * The id of the pose the atom belongs to, when it is a ligand atom. An opaque key (the server's hash and the pose number), not a
    * name: a sentence says the pose by its label (`poseNames`), which the controller looks up when it writes the sentence.

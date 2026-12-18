@@ -78,7 +78,9 @@ def subprocess_env(prefix: Prefix, extra: Optional[Dict[str, str]] = None) -> Di
     """A child environment without the caller's Python or conda leaking in, with every cache inside the prefix, and the proxy, the no-proxy list
     and the certificate file of Settings, Network as the standard variables uv, micromamba, git and curl read (only the ones that are set)."""
     env = {k: v for k, v in os.environ.items() if k not in LEAKY_VARS}
-    env.update({"TMPDIR": str(prefix.tmp_dir), "UV_CACHE_DIR": str(prefix.cache_dir / "uv"),
+    # A Python that uv has to download goes inside the prefix too, not into the person's home: an environment made from it then runs
+    # wherever the prefix is allowed to run (the hosted workstation executes only what lies under its read-only runtime prefix).
+    env.update({"TMPDIR": str(prefix.tmp_dir), "UV_CACHE_DIR": str(prefix.cache_dir / "uv"), "UV_PYTHON_INSTALL_DIR": str(prefix.root / "python"),
                 "MAMBA_ROOT_PREFIX": str(prefix.root / "mamba"), "CONDA_PKGS_DIRS": str(prefix.cache_dir / "conda"),
                 "HF_HOME": str(prefix.cache_dir / "hf"), "PYTHONUNBUFFERED": "1", "GIT_TERMINAL_PROMPT": "0"})
     env.update(settings.network_environment())
@@ -276,6 +278,8 @@ def _step_venv(step: dict, ctx: StepContext) -> None:
     venv_cmd = [uv, "venv", "--allow-existing", str(env)]
     if step.get("python"):
         venv_cmd += ["--python", step["python"]]
+    if step.get("managed_python"):                    # an interpreter the prefix owns (see subprocess_env), not one that happens to be on the PATH
+        venv_cmd.append("--managed-python")
     ctx.run(venv_cmd, phase="resolving")
     pip = [uv, "pip", "install", "--python", str(env / "bin" / "python")]
     if step.get("index_url"):

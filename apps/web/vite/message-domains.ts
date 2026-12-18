@@ -36,6 +36,27 @@ const CODE_CALL = new RegExp(`\\bcopyCode\\(\\s*['"\`](${names})['"\`]`, 'g');
 const MARKER = /@copy-domains:[ \t]*([a-z][a-z \t,]*)/g;
 const SECTION_MARKER = /@copy-sections:[ \t]*([a-z][A-Za-z0-9_.\- \t,]*)/g;
 
+/**
+ * The sections of a domain that only the modules that declare them carry. The whole-domain module (`<domain>.json?whole`, which the domain's own module imports)
+ * leaves them out, so a page that reads the domain by its other words does not download them: the CABS-flex, estimate, approval and hosted pages are a quarter of
+ * the `results` domain, and the score pages never show any of it. test/message-domains.test.ts checks that every module that reads one of these declares it.
+ */
+export const SECTION_ONLY: Partial<Record<LazyDomain, readonly string[]>> = {
+  results: ['approval', 'cabs', 'estimate', 'motion', 'operator', 'submissions'],
+};
+
+/** The section an id belongs to: its first two words after the domain, as `@copy-sections` names it (`results.cabs.title` is in `cabs`). */
+export const sectionOfId = (id: string): string => id.split('.')[1] ?? '';
+
+/** The entries of a domain without the sections only declaring modules carry. */
+export function wholeDomain(entries: Record<string, unknown>, domain: string): Record<string, unknown> {
+  const omitted = new Set<string>((SECTION_ONLY as Record<string, readonly string[] | undefined>)[domain] ?? []);
+  return Object.fromEntries(Object.entries(entries).filter(([id]) => !omitted.has(sectionOfId(id))));
+}
+
+/** The id the domain's own module imports to get its whole catalogue: `messages/results.json?whole`. */
+const WHOLE_DOMAIN = /[\\/]messages[\\/]([a-z]+)\.json\?whole$/;
+
 /** The prefix of the virtual modules that register one section of a domain: `virtual:ligandry-messages/plan/notice`. */
 export const SECTION_PREFIX = 'virtual:ligandry-messages/';
 
@@ -112,6 +133,12 @@ export function messageDomains(root: string): Plugin {
       return source.startsWith(SECTION_PREFIX) ? `\0${source}` : null;
     },
     load(id) {
+      const whole = WHOLE_DOMAIN.exec(id);
+      if (whole) {
+        const path = resolve(root, 'messages', `${whole[1]}.json`);
+        this.addWatchFile(path);
+        return { code: `export default ${JSON.stringify(wholeDomain(JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>, whole[1] as string))};\n`, map: null };
+      }
       if (!id.startsWith(virtualPrefix)) return null;
       const [domain = '', section = ''] = id.slice(virtualPrefix.length).split('/');
       const path = resolve(root, 'messages', `${domain}.json`);

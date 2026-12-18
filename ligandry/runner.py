@@ -164,10 +164,7 @@ class BatchPlanner:
 
     @classmethod
     def for_engine(cls, run: EngineRun) -> "BatchPlanner":
-        # A full 8192-token response took eight minutes during station
-        # qualification. Give each response its own supervisor time budget.
-        single = run.engine_id == "cellgemma" and os.environ.get("LIGANDRY_HOSTED") == "1"
-        return cls(run.batch_seconds, run.seconds_per_ligand, 1 if single else run.batch_size)
+        return cls(run.batch_seconds, run.seconds_per_ligand, run.batch_size)
 
     def size(self, bucket: int, remaining: int) -> int:
         if self.fixed:

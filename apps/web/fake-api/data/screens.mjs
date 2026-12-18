@@ -49,6 +49,41 @@ const TARGETS = {
     ],
     used_by: [],
   },
+  'tgt-ubq': {
+    id: 'tgt-ubq',
+    name: 'Ubiquitin',
+    filename: '1UBQ.pdb',
+    format: 'pdb',
+    sha256: '9f3c5a7d1e0b2468ace13579bdf02468ace13579bdf02468ace13579bdf02468',
+    size_bytes: 59_000,
+    atoms: 602,
+    heavy_atoms: 602,
+    hydrogens: 0,
+    hydrogens_state: 'absent',
+    models: 1,
+    model_chosen: 1,
+    chains: [{ id: 'A', residues: 76, atoms: 602, kind: 'protein' }],
+    altlocs: [],
+    waters: 0,
+    hetero: [],
+    nonstandard_residues: [],
+    disulfides: 0,
+    ph: 7.4,
+    ph_used: 7.4,
+    histidines: [],
+    is_example: false,
+    // The hydrophobic patch of ubiquitin (Leu8, Ile44, His68, Val70) as a saved pocket: the CABS-flex pages use it as a binding-site hint and as the pocket of the Motion card.
+    pockets: [
+      {
+        id: 'pk-ubq-patch',
+        pocket_id: 'pk-ubq-patch',
+        name: 'Ile44 hydrophobic patch',
+        created_at: iso(-86400_000),
+        box: { center: [27.81, 32.44, 22.25], size: [18, 18, 18], size_snapped: [18, 18, 18], intervals: [48, 48, 48], points: [49, 49, 49], padding: null, spacing: 0.375, volume_A3: 5832, source: { way: 'residues', detail: 'Leu8, Ile44, His68, Val70' } },
+      },
+    ],
+    used_by: [],
+  },
   'tgt-cofactor': {
     id: 'tgt-cofactor',
     name: 'cofactor_fixture.pdb',
@@ -132,8 +167,14 @@ const TARGETS = {
   },
 };
 
+/** A target made while the server runs (a CABS-flex model used as a target): it is listed and served like the others. */
+export function registerTarget(doc) {
+  TARGETS[doc.id] = doc;
+  return doc;
+}
+
 export function receptorsPage() {
-  const rows = Object.values(TARGETS).map((t) => ({ ...t, created_at: iso(-86400_000), updated_at: iso(-3600_000), etag: `"${t.id}-1"`, source: { kind: 'sample', detail: 'Example data' }, flexibility: null, prepared: t.prepared === undefined ? { ok: true, at: iso(-3600_000), sha256: t.sha256 } : t.prepared, prepare_job: null, bounding_box: null, center_of_mass: null }));
+  const rows = Object.values(TARGETS).map((t) => ({ ...t, residues: (t.chains ?? []).filter((c) => c.kind === 'protein').reduce((n, c) => n + c.residues, 0), created_at: iso(-86400_000), updated_at: iso(-3600_000), etag: `"${t.id}-1"`, source: t.source ?? { kind: 'sample', detail: 'Example data' }, flexibility: null, prepared: t.prepared === undefined ? { ok: true, at: iso(-3600_000), sha256: t.sha256 } : t.prepared, prepare_job: null, bounding_box: null, center_of_mass: null }));
   return { rows, next_cursor: null, total: rows.length, total_is_estimate: false, applied: { sort: '', filter: '', q: '' } };
 }
 export function receptorDoc(scenarioUnused, id) {

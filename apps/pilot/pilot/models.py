@@ -6,6 +6,7 @@ from django.db import models
 
 class Screen(models.Model):
     class Status(models.TextChoices):
+        AWAITING = "awaiting", "Aguardando aprovação"
         QUEUED = "queued", "Na fila"
         RUNNING = "running", "Em execução"
         DONE = "done", "Concluída"
@@ -25,11 +26,6 @@ class Screen(models.Model):
     class Meta:
         constraints = [
             models.UniqueConstraint(fields=["owner", "submission"], name="one_screen_per_submission"),
-            models.UniqueConstraint(
-                fields=["owner"],
-                condition=models.Q(status__in=["queued", "running"]),
-                name="one_active_screen_per_tester",
-            ),
         ]
 
 
@@ -37,3 +33,44 @@ class Attempts(models.Model):
     key = models.CharField(max_length=64, primary_key=True)
     window = models.BigIntegerField(db_index=True)
     count = models.PositiveIntegerField(default=0)
+
+
+class Submission(models.Model):
+    """A job a tester asked for, held until the operator approves it (apps/pilot/pilot/approvals.py).
+
+    It stores the request exactly as the tester's browser sent it (`method`, `path`, `body`) together with the estimate the account's own process
+    made of it, so approving is replaying that request and the operator decided with the cost in front of them. A screen of the short example
+    is held the same way: `reference` is its `Screen`, which the single GPU worker runs only once it is queued."""
+
+    class State(models.TextChoices):
+        PENDING = "pending", "Waiting for approval"
+        APPROVED = "approved", "Approved"
+        STARTING = "starting", "Starting"
+        STARTED = "started", "Started"
+        REJECTED = "rejected", "Rejected"
+        CANCELLED = "cancelled", "Cancelled"
+        FAILED = "failed", "Failed to start"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="submissions")
+    kind = models.CharField(max_length=24, db_index=True)
+    title = models.CharField(max_length=200)
+    summary = models.CharField(max_length=400, blank=True)
+    state = models.CharField(max_length=12, choices=State, default=State.PENDING, db_index=True)
+    created = models.DateTimeField(auto_now_add=True, db_index=True)
+    decided = models.DateTimeField(null=True, blank=True)
+    decided_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    note = models.TextField(blank=True)
+    started = models.DateTimeField(null=True, blank=True)
+    method = models.CharField(max_length=8, default="POST")
+    path = models.CharField(max_length=200)
+    content_type = models.CharField(max_length=120, default="application/json")
+    body = models.TextField(blank=True)
+    body_sha = models.CharField(max_length=64, db_index=True)
+    estimate = models.JSONField(default=dict)
+    result = models.JSONField(default=dict)
+    error = models.JSONField(default=dict)
+    limits = models.JSONField(default=dict)
+    reference = models.UUIDField(null=True, blank=True)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    stopped = models.BooleanField(default=False)

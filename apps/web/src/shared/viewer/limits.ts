@@ -4,3 +4,5 @@
 export const POCKET_CUTOFF = 4.5;
 /** At most this many residues are drawn as sticks; beyond it the nearest are kept and the page says so. */
 export const STICK_RESIDUES = 400;
+/** The most poses (or models of an ensemble) the stage draws together: each takes a layer of its own. */
+export const POSE_LAYERS = 7;

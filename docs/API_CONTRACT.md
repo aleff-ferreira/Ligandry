@@ -93,7 +93,7 @@ A module may export more than one `APIRouter` (for example `install.py` exports 
 
 The application has since spread the handlers over more modules than the six: `session`, `machine`, `preflight`,
 `engines`, `jobs`, `messages` and `settings` beside `install`; `drafts` beside `plan`; `results` and `rescore` beside
-`runs`; and `campaigns`, `protonation`, `defaults` and `validity`, which have a section of their own below. The section
+`runs`; and `campaigns`, `protonation`, `defaults`, `validity` and `cabs`, which have a section of their own below (`cabs`: 10A). The section
 headings keep the specification's grouping; the "Owner module" column of Appendix A names the module that serves each
 operation **[code]**.
 
@@ -584,6 +584,7 @@ interface PreflightCheck {
 | `ligandry/api/runs.py` | `/api/runs` and `/api/runs/{id}/*` except the paths owned by plan.py and poses.py; `/api/exports/{id}*`; `/api/compare`; `/api/consensus/presets`; `/api/export/script` (changed, stays in `exports.py`) | `ligandry/runner.py` (`Campaign`, `EngineRun`; reconcile, persisted log, per-ligand progress, bucketed batches, audit gate), `ligandry/runstore.py` (new tables: `ligands`, `poses`, `events`, `notices`, `runs` columns), `ligandry/api/events.py` (`EventBuffer`, with epoch), `ligandry/consensus.py` (`PRESETS`, `combine`, custom terms), `ligandry/export.py` (per-engine scripts), `ligandry/engines/*` (adapters: error-line capture, progress parsing); new: `ligandry/exports.py` (zip builder), `ligandry/report.py` (HTML report) |
 | `ligandry/api/poses.py` | `/api/runs/{id}/poses/{pose_id}`, `/api/runs/{id}/receptor`, `/api/runs/{id}/results/{ligand}/poses`, `/energy`, `/contacts` | `ligandry/dlg.py` (`parse_dlg`, `extract_pose`, `estimate_ki`), `ligandry/engines/autodock_gpu.py` (`best_pose_pdbqt`), `ligandry/engines/gnina.py` (pose tags), `ligandry/runstore.py` (`poses` table); new: `ligandry/prep/chem_worker.py` (PDBQT to SDF with the template molecule; contacts by distance), `ligandry/poses.py` (pose ids, frames, superposition for Boltz-2) |
 | `ligandry/api/samples.py` | `/api/samples*` | `ligandry/library.py`, `ligandry/api/libraries.py` (`save_library`), `ligandry/targets.py`, `ligandry/plan/store.py` (`DraftStore`); the `sample-data` component (`ligandry/components/sample-data.toml`, no install steps: 10); `ligandry/samples/` for the files (10) |
+| `ligandry/api/cabs.py` | `/api/cabs*` | `ligandry/cabs.py` (plan, estimate, store), `ligandry/cabs_worker.py`, `ligandry/cabs_analysis.py`, `ligandry/cabs_build.py`, `ligandry/estimate.py`; the optional `cabs-flex` component (10A) |
 
 The first column is the specification's grouping. The code has split several of these over further modules (0.4); Appendix A
 names the module that serves each operation, and the `Files:` lines below point at the modules as they were planned.
@@ -2808,6 +2809,32 @@ hydrogen bond), any other atom closer than the sum of its van der Waals radius a
 `ENGINE_NOT_INSTALLED` (GNINA is not installed). A treatment is built from the target's variant (5.12); when the target is gone, a screen that has its own copy of the
 protein (8.1) has the water treatment applied to that copy, and any other screen is refused with the target's own error **[code: `rescore.py`]**.
 
+### 8.18 `POST /api/runs/estimate`: what a screen would take, before it is started
+
+The body is the one `POST /api/runs` takes (8.1): `{ plan_id: Id; name?: string }`, or the legacy fields. The server runs the same checks as Start (the Plan is re-verified, the gate is passed, the molecules are read) and **starts nothing**: the answer is the time and hardware the
+screen would use, in the shared shape below, from the engines' own estimates for this molecule set (the Plan's `engines[].estimate`, 7.1) and the memory each engine holds on the GPU.
+
+```ts
+interface JobEstimate {                                             // one shape for every kind of job: screens (8.18), CABS-flex studies (10A.2), and what an operator sees before approving either
+  kind: string                                                      // 'screen', 'cabs.flex', 'cabs.peptide', 'cabs.dock'
+  title: string; summary: string                                    // 'Protein flexibility', '1,204 molecules with AutoDock-GPU and GNINA'
+  seconds: { low: number; typical: number; high: number }           // wall-clock, one job alone on the machine
+  evidence: 'measured' | 'calibrated' | 'estimated'                 // measured: this very job ran before; calibrated: a fit to runs on a machine of this kind; estimated: a rule of thumb
+  stages: { id: string; label: string; seconds: number; resource: 'cpu' | 'gpu'; threads: number; vram_mib?: number }[]      // a stage on the GPU holds the card for its seconds; any other stage occupies `threads` cores
+  hardware: { gpu: { needed: boolean; device: string | null; vram_mib: number | null; gpu_seconds: number }
+              cpu: { threads: number; core_seconds: number }
+              memory_mib: number | null; disk_mib: number | null }
+  cost: { gpu_hours: number; cpu_core_hours: number; energy_kwh: number; money: { amount: number; currency: string; basis: string } | null }   // money only when the owner priced something (below); otherwise null, never a guess
+  notes: string[]; warnings: string[]
+}
+```
+`seconds.typical` is the sum of the stages when the job runs alone; when another job holds the GPU the job waits first, and the wait is not in the number. `low` is `typical x (1 - spread)` and `high` is `typical x (1 + 1.5 x spread)`: jobs run long more often than short.
+`evidence` is the weakest of what stands behind the stages. A screen lists each engine as stages (`autodock-gpu`, `gnina`, ...), in order. **Cost.** `gpu_hours` and `cpu_core_hours` are the stages' seconds on the GPU and the cores they occupy; `energy_kwh` is those seconds times a nominal draw (9 W per busy core, 300 W for the card; an order of magnitude, not a reading). `money` is `null`
+until the owner says what things cost, and then it adds what was priced: energy at a price per kWh, GPU hours at a rate, core hours at a rate, with `basis` naming what was added (`"0.2 per kWh + 1.5 per GPU hour"`). The rates are the environment variables `LIGANDRY_COST_KWH`, `LIGANDRY_COST_GPU_HOUR`,
+`LIGANDRY_COST_CORE_HOUR`, `LIGANDRY_COST_CURRENCY` (a label up to 8 characters), and, for the nominal draw, `LIGANDRY_COST_CORE_WATTS` and `LIGANDRY_COST_GPU_WATTS`; a value that is not a non-negative number is ignored. They are read on every call. On the hosted service the operator's view
+of a submission (`GET /api/operator/submissions`) prices the stored estimate again at the gateway's current rates, so a change of price applies to what is waiting; the tester's view shows hours and energy, not the operator's prices. Errors: those of `POST /api/runs` (404, 409, 422)
+**[code: `ligandry/api/runs.py`, `ligandry/estimate.py`, `ligandry/estimate_run.py`]**.
+
 ---
 
 ## 9. `ligandry/api/poses.py`: pose and receptor files for the viewer, energy, contacts
@@ -3058,6 +3085,126 @@ Files: `ligandry/api/samples.py`, `ligandry/samples/`, `ligandry/targets.py`, `l
 
 ---
 
+## 10A. `ligandry/api/cabs.py`: CABS-flex studies: how a protein moves, what a peptide looks like, where a peptide binds
+
+CABS-flex 3 (Nithin et al., *Bioinformatics* 42(12), btag876, 2026; CC BY 4.0) simulates a protein, a peptide or a protein with a peptide in a coarse-grained model (C-alpha, C-beta, side-chain centres and peptide-bond centres on a lattice) with replica-exchange
+Monte Carlo, clusters the snapshots, and rebuilds all-atom models with cg2all and OpenMM. Ligandry runs it as an optional component, `cabs-flex` (three environments, about 3 GB, Linux x86-64): the interface and the API are present everywhere, the simulation runs where the
+component is installed, and the same code serves the local program and the hosted service. A study is not a screen and has no ligands: it is stored under `<data>/cabs/<study id>/` and shown on its own pages.
+
+| Kind | Needs | Answers |
+|---|---|---|
+| `flex` | a target (and the chains to use) | which residues move and how much (RMSF), the representative conformations, the contacts that hold or break |
+| `peptide` | a sequence (and, optionally, its secondary structure) | the conformations a free peptide takes; no target |
+| `dock` | a target and a peptide | where a flexible peptide binds a receptor that stays rigid (or flexible): the models, the interface of each, the receptor residues it keeps touching |
+
+**Not offered in this version, and why.** Cyclic peptides and disulfide bridges need MODELLER (a licensed package CABS-flex imports and Ligandry cannot install for you): the request is refused with `E_CABS_NEEDS_MODELLER` and `GET /api/cabs/capabilities` says `cyclic: false`;
+when a MODELLER licence is configured for the CABS-flex environment the same requests run.
+
+### 10A.1 `GET /api/cabs/capabilities`
+
+```ts
+interface CabsCapabilities {
+  installed: boolean; ready: boolean                                // installed: the component is there; ready: a probe imported CABS-flex, found the engine and the reconstruction
+  reason: { code: string; title: string; cause?: string } | null    // why it is not ready
+  fixes: Fix[]                                                      // an `install` fix for component `cabs-flex` when it is not installed
+  engine: 'supervisor' | 'toolchain' | 'none'                       // how the simulation engine is built (see below)
+  hosted: boolean
+  kinds: ('flex' | 'peptide' | 'dock')[]; presets: ('quick' | 'standard' | 'thorough')[]; modes: ('flexible' | 'rigid' | 'plddt' | 'unleashed')[]
+  citation: { authors: string; title: string; journal: string; doi: string }   // what to cite, shown on every study
+  also_cite: { authors: string; title: string; journal: string; doi: string; for: string }[]   // cg2all (the all-atom rebuild) and OpenMM (the relaxation), each with what it was used for
+  versions: { python: string; cabs: string; openmm: string; numpy: string; mdtraj: string } | null; modeller: boolean; cyclic: boolean
+}
+```
+The simulation engine is a Fortran program that CABS-flex compiles for each system size (residues, replicas, snapshots, restraints). `toolchain`: the compiler of the component's `build` environment runs inside the study (the local program). `supervisor`: the hosted service's confined
+processes cannot run a program they wrote, so the unconfined supervisor builds the engine from the same source with the same flags into a folder the confined process may only read and execute, and hands back its path (`ligandry/cabs_build.py`; the request carries sizes and a flag
+from a short list, never a path or a command). `none`: neither is there. The flags `cabs_flex`, `cabs_peptide` and `cabs_dock` (13) follow `ready` on every read, so a component installed while the program runs shows up at once.
+
+### 10A.2 `POST /api/cabs/estimate`
+
+Body `CabsStudyIn` (10A.3) → **200** `JobEstimate` (8.18, `kind` `cabs.flex`, `cabs.peptide` or `cabs.dock`). Nothing is stored or started. The time is a fit to this program's own runs of CABS-flex on an AMD Threadripper 3970X, where the simulation uses one core:
+sampling `5.0e-6 x residues^1.46 x steps x cycles x annealing x replicas` seconds; clustering `3 + 9.4e-8 x snapshots^2 x residues^1.27` seconds (snapshots capped at 1,000); rebuilding `3.8 + 0.021 x residues` seconds per model; 2 s to read the input, 3 s to
+prepare the engine (0.5 s when it is cached) and 1 s to analyse. Measured, default settings (20 annealing cycles, 50 cycles, 50 steps, one replica, 10 models): ubiquitin, 76 residues, 130 s of sampling and 4 min 15 s in all; lysozyme, 129 residues, 5 min 26 s of sampling;
+a 491-residue chain, 33 min 33 s of sampling and 40 min 28 s in all (`tests/data/cabs_timing.json` holds the runs and `tests/test_cabs.py` checks that the fit still reproduces them). `evidence` is `calibrated`; the range is plus or minus 30 % (50 % under 40 residues).
+Memory is about 480 MiB + 0.9 MiB per residue. No GPU is used. The rebuild uses as many threads as `computer.cpu_thread_limit` of Settings allows. A machine slower or faster than the one the fit came from, or busy with other work, changes the numbers, and the notes say which machine the fit came from.
+Errors: 422 `E_VALIDATION` (`error.fields[].loc` names the field), 422 `E_CABS_NEEDS_MODELLER`, 404 `E_NOT_FOUND` (the target).
+
+### 10A.3 `POST /api/cabs/studies`, `GET /api/cabs/studies`, `GET /api/cabs/studies/{id}`
+
+```ts
+interface CabsStudyIn {                                             // unknown keys are refused (422)
+  kind: 'flex' | 'peptide' | 'dock'; name?: string                  // name at most 120 characters
+  target_id?: Id; chains?: string[]                                 // `flex`, `dock`; the protein chains of the target (all of them when absent); a target that is a prepared PDBQT is refused: use the structure it came from
+  peptide?: { sequence: string; secondary_structure?: string; cyclic?: boolean; disulfides?: [number, number][] }   // `peptide`, `dock`; at least 2 of the 20 standard letters; the secondary structure has one of C H E T per residue
+  preset?: 'quick' | 'standard' | 'thorough'                        // default standard; the sampling it stands for is written into the plan
+  mode?: 'flexible' | 'rigid' | 'plddt' | 'unleashed'               // how tightly the receptor is held to its structure; default flexible for `flex`, rigid for `dock`
+  sampling?: { annealing?: number; cycles?: number; steps?: number; replicas?: number; temperature?: [number, number] }   // overrides of the preset; each at least 1
+  seed?: number; models?: number                                    // models at least 1, default 10; CABS-flex makes one for each snapshot it keeps at most, and the estimate warns when more are asked for
+  minimize?: boolean                                                // OpenMM relaxation of the rebuilt models, default true
+  restraints?: { a: string; b: string; distance?: number; weight?: number; kind?: 'ca' | 'sc' }[]   // residue:chain, a peptide is PEP1; distance above 0 in angstroms, weight 0 to 1
+  site?: { residues: string[]; weight?: number }                    // `dock`: receptor residues the peptide should touch
+  keep_raw?: boolean                                                // keep the replica trajectories and cluster files
+}
+interface CabsStudySummary {
+  id: string; kind: 'flex' | 'peptide' | 'dock'; name: string
+  status: 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | 'interrupted'; stage: string | null
+  created_at: Timestamp; started_at: Timestamp | null; finished_at: Timestamp | null; job_id: string | null
+  target: { id: Id; name: string } | null; chains: string[]; peptide: object | null; preset: string | null; sizes: { residues: number; mc_cycles: number; ... }
+  estimate_seconds: number | null; total_seconds: number | null; error: ErrorDoc | null
+  headline: object | null                                           // flex, peptide: { models, rmsf_median_A, rmsf_max_A, ca_rmsd_max_A }; dock: { models, hotspots: string[], interface_residues }
+}
+interface CabsStudyDoc extends CabsStudySummary { plan: object; estimate: JobEstimate | null; notes: string[]; notices: string[]; versions: object | null; timings: object | null; input: object | null }
+```
+`POST` stores the study (`plan` is the request with every default written in, so the study says what it ran), starts it as a job (`jobs.start`, kind `cabs.flex`, `cabs.peptide` or `cabs.dock`, cancellable) and answers **202** `{ job_id, kind, events_url, study_id, study }`; the job's progress is
+0 to 1000 over the stages `setup`, `build` (the engine), `sampling`, `cluster`, `reconstruct` (cg2all and the relaxation, with `done` and `total` models), `analyse`. `GET /api/cabs/studies` takes `kind`, `status`, `target_id` and `limit` (1 to 1000, default 200) → `{ studies: CabsStudySummary[]; total: number }`, newest first.
+A study that says `running` with no job behind it (the program was stopped while it ran) is shown as `interrupted` with `E_CABS_INTERRUPTED`. Errors: 422 `E_VALIDATION` with `error.fields`, 422 `E_CABS_NEEDS_MODELLER`, 422 `E_CABS_INPUT` (the target has no protein chain, or the structure cannot be read), 404 `E_NOT_FOUND`,
+503 `E_CABS_TOOL_MISSING` (with the `install` fix for `cabs-flex`).
+
+### 10A.4 `GET /api/cabs/studies/{id}/result`, `GET /api/cabs/studies/{id}/files/{name}`
+
+```ts
+interface CabsResult {
+  schema: 1; kind: 'flex' | 'peptide' | 'dock'; versions: { cabs: string; cg2all: string | null; modeller: boolean; engine_prebuilt: boolean; ... }
+  input: { sha256: string | null; residues: number | null; chains: string[] | null }; settings: object; command: string[]
+  timings_s: Record<string, number>; total_s: number
+  residues: { chain: string; number: number; icode: string; name: string; label: string; rmsf_A: number | null; ss?: string; peptide?: true }[]    // label is chain + number ('A12'); ss is DSSP of the input (flex)
+  rmsf: { min: number | null; median: number | null; mean: number | null; max: number | null }
+  models: { n: number; file: string; ca_rmsd_to_input_A?: number; ca_rmsd_to_first_A?: number; radius_of_gyration_A: number; cluster_size?: number; cluster_fraction?: number
+            end_to_end_A?: number; interface_residues?: number; contacts?: number; closest_A?: number | null; peptide_rmsd_to_first_A?: number }[]
+  contacts: { cutoff_A: number; models: number; min_separation: number; pairs: [number, number, number, 0 | 1][] } | null      // `flex` and `peptide`: residue indices i < j (positions in `residues`), the fraction of models in which they touch, whether they touch in the input
+  docking: { peptide_chains: string[]; receptor_chains: string[]; per_model: { n: number; receptor_residues: string[]; pairs: [string, string, number][] }[]; hotspots: { label: string; fraction: number }[] } | null
+  landscape?: DockingLandscape | null                               // `dock` only; null, with a notice, when the saved trajectory cannot be read
+  files: { name: string; kind: 'model' | 'ensemble' | 'input' | 'rmsf' | 'table' | 'trajectory'; bytes: number }[]; notices: string[]
+}
+```
+```ts
+interface DockingLandscape {                                        // every snapshot of every replica, not just the models
+  snapshots: number; replicas: number; unit: string                 // unit: 'CABS interaction energy, lower is tighter' (CABS-flex's own units, not kcal/mol)
+  points: [number, number, number][]                                // [peptide C-alpha RMSD to the top model in angstroms, interaction energy, replica]; at most about 2,000, always the lowest energies, the rest evenly spread
+  best: { energy: number; peptide_rmsd_A: number }                  // the lowest-energy snapshot
+  funnel: { lowest: number; within_3A: number; within_5A: number; median_rmsd_A: number }    // of the `lowest` (100) lowest-energy snapshots, the fraction within 3 and 5 angstroms of the top model
+  energy_range: [number, number]
+  models: { n: number; peptide_rmsd_A: number; energy: number }[]   // each model on the same axes: its RMSD to the top model and the energy of the snapshot nearest to it
+}
+```
+Each snapshot is fitted to the top model by its receptor alone (so a flexible receptor is followed) and its peptide is measured in that frame without a fit of its own: how far the pose is, not how well it could be rotated onto the other. It answers "do the low-energy
+snapshots agree with the top model?" (a funnel: most of the lowest `within_3A`) or "does the simulation find several different poses?" (low energies at several RMSDs). It is not a comparison with an experimental complex: none is known here.
+
+Models are in the frame of the input and keep its chain letters and residue numbers; all heavy atoms are present. The B-factor column of a `flex` or `peptide` model holds the residue's RMSF in angstroms (so any viewer can colour by it); a docking model holds the receptor and the peptide
+(chain `P`). `ensemble.pdb` holds the models as `MODEL` records; `input_rmsf.pdb` is the input with the same B-factors; `rmsf.tsv` has `label`, `residue`, `rmsf_A`; `trajectory.cbs` is CABS-flex's own archive of the run. A file is served only under a name the result lists (`Cache-Control: private, max-age=3600`;
+`chemical/x-pdb`, `text/tab-separated-values`, `application/octet-stream`; `?download=1` sends an attachment); any other name is 404. `result` of a study that is not `done` is 409 `E_CABS_NO_RESULT`.
+
+### 10A.5 Control and use: `POST /api/cabs/studies/{id}/cancel`, `DELETE /api/cabs/studies/{id}`, `POST /api/cabs/studies/{id}/models/{n}/target`
+
+`cancel` → **202** `{ state: 'stopping', message }` (409 `E_CONFLICT` when the study is not running); the simulation's process group is stopped and nothing of the unfinished run is kept. `DELETE` → **200** `{ deleted: true, freed_bytes }` (409 while the study runs). `models/{n}/target` (1-based; a `flex` study) → **201** `ReceptorDoc` (5.2): the model becomes a
+target of its own with `source: { kind: 'cabs', study_id, model, parent_id }` and the saved boxes of the target the study ran on, because a model keeps the frame of its input; it holds the protein only (the cofactors, ions and waters of the parent are not in a CABS-flex model). The sources `upload`,
+`pdb_fetch`, `sample` and `picker` are unchanged and do not carry the three extra keys.
+
+Errors, by code: `E_CABS_TOOL_MISSING` (503), `E_CABS_NEEDS_MODELLER` (422), `E_VALIDATION` (422), `E_CABS_INPUT` (422), `E_CABS_NO_RESULT` (409), `E_CABS_FAILED` (the simulation stopped; the job and the study carry CABS-flex's own last lines), `E_CABS_INTERRUPTED`, and the internal `E_CABS_PROBE`, `E_CABS_IMPORT`, `E_CABS_RESULT`, `E_CABS_STATE`. Their words are in the message catalogue.
+Files: `ligandry/api/cabs.py`, `ligandry/cabs.py` (plan, estimate, store, run), `ligandry/cabs_worker.py` (runs in the CABS-flex environment), `ligandry/cabs_analysis.py`, `ligandry/cabs_build.py` (the engine build), `ligandry/cabs_cg2all_shim.py`, `ligandry/estimate.py`, `ligandry/components/cabs-flex.toml`.
+
+
+---
+
 ## 11. Event streams (binding schemas)
 
 All streams use the v2 framing of 1.6 unless stated. Every event carries the envelope; the `type` column lists the
@@ -3222,8 +3369,11 @@ case is the only existing test affected **[code]**; the ranked CSV in that test 
 | `offline_bundle` | `POST /api/components/bundle` | the bundle buttons |
 | `remote_backends` | never in v1 | the 'Use another computer' cards |
 | `plan_api` | 7.1 to 7.3, 8.1 with `plan_id` | `NEW.*`, Review, Start |
+| `cabs_flex` | 10A and the optional `cabs-flex` component ready (evaluated per read) | the Motion card of a target, `CABS.NEW` of kind protein flexibility; false shows an install fix |
+| `cabs_peptide` | the same | `CABS.NEW` of kind peptide model |
+| `cabs_dock` | the same | `CABS.NEW` of kind peptide docking |
 
-In this version `receptor_keep_hetero`, `receptor_flex`, `box_drag`, `offline_bundle` and `remote_backends` are false; `pose_validity` follows the machine (the optional component);
+In this version `receptor_keep_hetero`, `receptor_flex`, `box_drag`, `offline_bundle` and `remote_backends` are false; `pose_validity`, `cabs_flex`, `cabs_peptide` and `cabs_dock` follow the machine (the optional components);
 every other flag is true **[code: `ligandry/api/capabilities.py`, enabled by the module that implements the feature]**.
 
 ---
@@ -3288,7 +3438,7 @@ Open items the implementation must settle (each is a line in `docs/CONTRACTS_CHA
 
 ## Appendix A. Endpoint index (generated from the headings and tables of sections 4 to 10)
 
-174 operations in this contract: 151 new, 23 changed. `GET /api/health` is described in section 12. The last column is the module that serves the operation **[code]**.
+185 operations in this contract: 162 new, 23 changed. `GET /api/health` is described in section 12. The last column is the module that serves the operation **[code]**.
 
 | Method | Path | Status | Section | Owner module |
 |---|---|---|---|---|
@@ -3466,3 +3616,14 @@ Open items the implementation must settle (each is a line in `docs/CONTRACTS_CHA
 | `GET` | `/api/validity/reference` | new | 9.6 | `ligandry/api/validity.py` |
 | `GET` | `/api/samples` | new | 10.1 | `ligandry/api/samples.py` |
 | `POST` | `/api/samples/{id}/open` | new | 10.2 | `ligandry/api/samples.py` |
+| `POST` | `/api/runs/estimate` | new | 8.18 | `ligandry/api/runs.py` |
+| `GET` | `/api/cabs/capabilities` | new | 10A.1 | `ligandry/api/cabs.py` |
+| `POST` | `/api/cabs/estimate` | new | 10A.2 | `ligandry/api/cabs.py` |
+| `GET` | `/api/cabs/studies` | new | 10A.3 | `ligandry/api/cabs.py` |
+| `POST` | `/api/cabs/studies` | new | 10A.3 | `ligandry/api/cabs.py` |
+| `GET` | `/api/cabs/studies/{id}` | new | 10A.3 | `ligandry/api/cabs.py` |
+| `GET` | `/api/cabs/studies/{id}/result` | new | 10A.4 | `ligandry/api/cabs.py` |
+| `GET` | `/api/cabs/studies/{id}/files/{name}` | new | 10A.4 | `ligandry/api/cabs.py` |
+| `POST` | `/api/cabs/studies/{id}/cancel` | new | 10A.5 | `ligandry/api/cabs.py` |
+| `DELETE` | `/api/cabs/studies/{id}` | new | 10A.5 | `ligandry/api/cabs.py` |
+| `POST` | `/api/cabs/studies/{id}/models/{n}/target` | new | 10A.5 | `ligandry/api/cabs.py` |

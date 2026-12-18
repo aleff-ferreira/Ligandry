@@ -30,6 +30,11 @@ def confine(ipc: Path, *, cuda=False):
     access.allow("/dev/null", "/dev/urandom", "/dev/random", "/dev/nvidiactl", "/dev/nvidia0",
                  "/dev/nvidia-uvm", "/dev/nvidia-uvm-tools", rules=FS.READ_FILE | FS.WRITE_FILE | FS.IOCTL_DEV)
     access.allow(os.environ["LIGANDRY_DATA"], rules=write)
+    builds = os.environ.get("LIGANDRY_CABS_BUILDS")
+    if builds and Path(builds).is_dir():
+        # Simulation engines the supervisor built for CABS-flex: this process may read and run them, never write them, so nothing it
+        # writes can be run (the data folder above is still write-only).
+        access.allow(builds, rules=read | FS.EXECUTE)
     access.allow(ipc, rules=read | FS.MAKE_SOCK | FS.REMOVE_FILE)
     policy = seccomp.SyscallFilter(defaction=seccomp.ALLOW)
     deny = seccomp.ERRNO(errno.EPERM)
@@ -44,8 +49,9 @@ def confine(ipc: Path, *, cuda=False):
 ipc = Path(sys.argv[1])
 
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-resource.setrlimit(resource.RLIMIT_FSIZE, (512 << 20, 512 << 20))
-os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[:4])
+# A guard against a runaway write, not a limit on jobs: the largest single file a process may write, 8 GiB unless the operator says otherwise.
+largest = int(float(os.environ.get("LIGANDRY_PILOT_MAX_FILE_GIB") or 8) * (1 << 30))
+resource.setrlimit(resource.RLIMIT_FSIZE, (largest, largest))
 
 import compute
 
@@ -61,7 +67,13 @@ from starlette.responses import JSONResponse
 
 settings.DEFAULTS["network"]["work_offline"] = True
 settings.DEFAULTS["advanced"]["allow_server_paths"] = False
-settings.DEFAULTS["computer"].update(cpu_thread_limit=2, gpus_allowed=[])
+settings.DEFAULTS["computer"].update(gpus_allowed=[])                    # the processor is not limited here: the unit's own quota is the limit
+try:
+    allowed_threads = int(os.environ.get("OMP_NUM_THREADS") or 0)          # what the gateway set from LIGANDRY_PILOT_THREADS (else every processor but one)
+except ValueError:
+    allowed_threads = 0
+if allowed_threads > 0:
+    settings.DEFAULTS["computer"]["cpu_thread_limit"] = allowed_threads     # the threads a CABS-flex study uses to rebuild its models
 settings.DEFAULTS["privacy"].update(model_downloads=False, pdb_fetch=False, compound_lookup=False)
 capabilities.disable("remote_backends", "install_api", "limits_probe", "offline_bundle", "csv_gz_intake")
 sid = session.redeem(session.mint_token(), loopback=True)

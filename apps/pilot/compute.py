@@ -23,6 +23,16 @@ MINIMUM = {"autodock-gpu": 512, "gnina": 640, "vina-gpu": 2560,
 TICKETS = tuple(MINIMUM)
 
 
+def seconds(name):
+    """A time limit the operator set in the environment, in seconds, or None: there is none unless one was set. A GPU batch that never ends is
+    stopped by whoever approved it, from the operator page, not by a clock nobody chose."""
+    try:
+        value = float(os.environ.get(name) or 0)
+    except ValueError:
+        return None
+    return value if value > 0 else None
+
+
 def available_mib():
     """Fixed query in the supervisor. No arguments or environment from the request."""
     try:
@@ -35,14 +45,14 @@ def available_mib():
         return 0
 
 
-def reserve(gpu, reply, minimum=0, log=None):
-    """Never hold the GPU lock while waiting for another application to release VRAM."""
+def reserve(gpu, reply, minimum=0, log=None, wait=None):
+    """Never hold the GPU lock while waiting for another application to release VRAM. Waits without a limit unless `wait` seconds are given."""
     disconnected = select.poll()
     disconnected.register(reply, select.POLLRDHUP | select.POLLHUP | select.POLLERR)
-    deadline = time.monotonic() + 900
+    deadline = time.monotonic() + wait if wait else None
     notice = 0.0
     while not disconnected.poll(0):
-        if time.monotonic() >= deadline:
+        if deadline is not None and time.monotonic() >= deadline:
             if log:
                 log.write(b"GPU queue timed out. No compute started. Try again later.\n")
             return False
@@ -134,6 +144,7 @@ def launch_spec(programs, prefix, root, folder, argv):
 def serve(control, confine, ipc):
     prefix = Path(os.environ["LIGANDRY_HOME"])
     programs = commands(prefix)
+    wait_limit, run_limit = seconds("LIGANDRY_GPU_WAIT_SECONDS"), seconds("LIGANDRY_GPU_RUN_SECONDS")
     while True:
         # Only the native station has the peer. Never bind a listening port or parse
         # command data in the supervisor. One batch at a time on this station.
@@ -152,7 +163,7 @@ def serve(control, confine, ipc):
                 continue
             engine_id = TICKETS[packet[0]]
             try:
-                if not reserve(gpu, reply, MINIMUM[engine_id], log):
+                if not reserve(gpu, reply, MINIMUM[engine_id], log, wait_limit):
                     continue
             except (BrokenPipeError, ConnectionResetError):
                 continue
@@ -176,13 +187,13 @@ def serve(control, confine, ipc):
                 except BaseException:
                     os._exit(126)
             log.close()
-            deadline = time.monotonic() + 900
+            deadline = time.monotonic() + run_limit if run_limit else None
             while True:
                 done, status = os.waitpid(pid, os.WNOHANG)
                 if done:
                     break
                 # A cancelled local command closes its private response socket.
-                if time.monotonic() >= deadline or reply in select.select([reply], [], [], .1)[0] and not reply.recv(1, socket.MSG_PEEK):
+                if (deadline is not None and time.monotonic() >= deadline) or reply in select.select([reply], [], [], .1)[0] and not reply.recv(1, socket.MSG_PEEK):
                     try:
                         os.killpg(pid, signal.SIGKILL)  # include model subprocesses
                     except ProcessLookupError:
@@ -196,16 +207,46 @@ def serve(control, confine, ipc):
                 pass
 
 
+def build_configuration():
+    """Where CABS-flex's simulation engine is built for a confined process: the compiler, the Fortran source and the folder of finished engines, all
+    from the environment the gateway started this station with. None when CABS-flex is not installed here."""
+    builds, compiler, source = (os.environ.get(name) for name in ("LIGANDRY_CABS_BUILDS", "LIGANDRY_CABS_FORTRAN", "LIGANDRY_CABS_SOURCE"))
+    if builds and compiler and source and Path(compiler).is_file() and Path(source).is_file():
+        return {"builds": Path(builds), "compiler": Path(compiler), "data0": Path(source)}
+    return None
+
+
+def serve_builds(control):
+    """Build engines for the confined process on request, in a thread of the supervisor. The supervisor is not confined; the process that asks is.
+    It can ask for nothing but a size (cabs_build.serve takes the compiler, the source and the folder from here, never from a request)."""
+    settings = build_configuration()
+    if settings is None:
+        control.close()
+        return
+    from ligandry import cabs_build
+    import threading
+    threading.Thread(target=cabs_build.serve, kwargs=dict(control=control, workers=2, **settings), daemon=True, name="cabs-build").start()
+
+
 def start(confine, ipc):
     supervisor, client = socket.socketpair(type=socket.SOCK_SEQPACKET)
+    wanted = build_configuration() is not None
+    builder, requester = socket.socketpair(type=socket.SOCK_SEQPACKET) if wanted else (None, None)
     pid = os.fork()
     if pid == 0:
         client.close()
+        if wanted:
+            requester.close()
         try:
+            if wanted:
+                serve_builds(builder)
             serve(supervisor, confine, ipc)
         finally:
             os._exit(0)
     supervisor.close()
+    if wanted:
+        builder.close()
+        os.environ["LIGANDRY_CABS_BUILD_FD"] = str(requester.detach())
     os.environ["LIGANDRY_GPU_FD"] = str(client.detach())
     os.environ["LIGANDRY_GPU_CLIENT"] = str(Path(__file__).resolve())
 

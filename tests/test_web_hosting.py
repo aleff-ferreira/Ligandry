@@ -168,7 +168,8 @@ def test_every_router_module_under_the_api_package_is_included():
     paths = {s.path for s in api_routes(app)}
     assert {"/api/health", "/api/system", "/api/status", "/api/settings", "/api/jobs", "/api/components", "/api/engines",
             "/api/runs/{run_id}/results"} <= paths                      # the nested results router is served too
-    assert set(app.openapi()["paths"]) >= {p for p in paths if p.startswith("/api/")}   # and FastAPI agrees on every path
+    template = lambda path: re.sub(r"\{(\w+):\w+\}", r"{\1}", path)                  # OpenAPI writes a converter `{name:path}` as `{name}`
+    assert set(app.openapi()["paths"]) >= {template(p) for p in paths if p.startswith("/api/")}   # and FastAPI agrees on every path
     assert app.routes[-1].name == "web"                                 # the page is mounted last
 
 

@@ -5,7 +5,8 @@
 import { useNavigate } from '@tanstack/react-router';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Notice } from '../../../shared/api';
-import { formatCount, formatHash, storageGet, storageSet, z } from '../../../shared/lib';
+import { SentForApproval } from '../../../shared/approval';
+import { HOSTED, formatCount, formatHash, storageGet, storageSet, z } from '../../../shared/lib';
 import { copy } from '../../../shared/messages';
 import {
   DecisionInbox,
@@ -27,6 +28,7 @@ import { useFixRunner, usePrimaryAction, type MarginNotes } from '../../../share
 import { Banner, Button, ErrorPanel, Skeleton, SplitButton, StatusPill, useToast } from '../../../shared/ui';
 import { TRIAL_MOLECULES, useExportScript, useStartRun, useTrial } from './actions';
 import { LaunchButton, REASONS_ID } from './LaunchBar';
+import { ReviewEstimate } from './ReviewEstimate';
 import { buildLaunch, remainderOpen } from './launch';
 import { CostTable, EffectiveParameters, ExactCommands, GoodToKnow, HeadsUps, MethodsParagraph, Problems, ReadinessList, RemainderRadio, Reproducibility, TrustChecks, WhatStaysFixed, WhatWillHappen } from './sections';
 
@@ -145,6 +147,16 @@ export function NewReviewPage() {
   );
 
   const bar = launch ? <LaunchButton launch={launch} onStart={start} onBlocked={onBlocked} /> : undefined;
+
+  // A screen that waits for the operator's approval is not a screen that started: the page says so, with what it would take and where to look for the answer.
+  const held = HOSTED ? (startRun.held ?? trial.held) : null;
+  if (held) {
+    return (
+      <StepFrame step="review" title={copy('plan.review.title')} notes={notes}>
+        <SentForApproval submission={held} onBack={() => (startRun.held ? startRun.clearHeld() : trial.clearHeld())} backLabel={copy('plan.review.back_to_review')} />
+      </StepFrame>
+    );
+  }
 
   return (
     <StepFrame step="review" title={copy('plan.review.title')} notes={notes} primary={bar}>
@@ -283,6 +295,7 @@ export function NewReviewPage() {
             {trial.blocked ? <Banner kind="decision" title={copy('plan.review.trial_blocked')}>{copy('plan.review.trial_blocked_body')}</Banner> : null}
 
             <section aria-label={copy('plan.review.launch')} className="space-y-3" data-launch-panel="">
+              <ReviewEstimate planId={plan.plan_id} enabled={canStart} />
               {launch?.state === 'blocked' ? (
                 <ul id={REASONS_ID} className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm" data-block-reasons="">
                   {launch.reasons.map((r) => (
@@ -328,7 +341,7 @@ export function NewReviewPage() {
               ) : null}
               {launch ? (
                 <p className="text-xs text-ink-3" data-launch-note="">
-                  {launch.state === 'blocked' ? copy('plan.review.launch_blocked_note') : copy('plan.review.launch_note')}
+                  {launch.state === 'blocked' ? copy('plan.review.launch_blocked_note') : HOSTED ? copy('plan.review.hosted_note') : copy('plan.review.launch_note')}
                 </p>
               ) : null}
             </section>

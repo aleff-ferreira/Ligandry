@@ -11,10 +11,10 @@ from pathlib import Path
 import httpx
 from django.conf import settings
 
-MAX_STATIONS = 5
-IDLE = 15 * 60
+MAX_STATIONS = int(os.environ.get("LIGANDRY_PILOT_MAX_STATIONS") or 5)         # accounts with a process at once: memory, not a limit on jobs
+IDLE = 15 * 60                                                                 # a process with work in it is never idle (/_busy)
 RETENTION = 30 * 86400
-MAX_BYTES = 2 << 30
+MAX_BYTES = int(float(os.environ.get("LIGANDRY_PILOT_WORKSPACE_GIB") or 50) * (1 << 30))     # what one account's folder may hold before new writes wait
 
 
 class Unavailable(Exception):
@@ -53,7 +53,29 @@ def full(home: Path):
             continue
         if used >= MAX_BYTES:
             return True
-    return shutil.disk_usage(home).free < (5 << 30)
+    return shutil.disk_usage(home).free < (20 << 30)
+
+
+def threads() -> int:
+    """Threads for the programs an account runs: what the operator set (`LIGANDRY_PILOT_THREADS`), else every processor but one."""
+    try:
+        wanted = int(os.environ.get("LIGANDRY_PILOT_THREADS") or 0)
+    except ValueError:
+        wanted = 0
+    return wanted if wanted > 0 else max(1, len(os.sched_getaffinity(0)) - 1)
+
+
+def cabs_environment() -> dict:
+    """Where a confined process finds CABS-flex's engine builds, when CABS-flex is installed in the runtime. The supervisor builds engines there on
+    request; the confined process may run them but not write them (station.py)."""
+    prefix = Path(settings.PREFIX)
+    compiler = prefix / "envs" / "cabs-flex-build" / "bin" / "gfortran"
+    source = prefix / "components" / "cabs-flex" / "CABSflex_standalone" / "CABS" / "data" / "data0.dat"
+    if not (compiler.is_file() and source.is_file()):
+        return {}
+    builds = settings.STATE / "cabs-builds"
+    builds.mkdir(parents=True, exist_ok=True, mode=0o755)
+    return {"LIGANDRY_CABS_BUILDS": str(builds), "LIGANDRY_CABS_FORTRAN": str(compiler), "LIGANDRY_CABS_SOURCE": str(source)}
 
 
 def command(ipc: Path):
@@ -81,8 +103,12 @@ class Station:
         env = dict(PATH="/usr/bin:/bin", PYTHONNOUSERSITE="1", HOME=str(tmp), TMPDIR=str(tmp), LANG="C.UTF-8",
                    PYTHONPATH=str(settings.BASE.parents[2]), LIGANDRY_HOME=str(settings.PREFIX),
                    LIGANDRY_GPU_LOCK=str(settings.STATE / "gpu.lock"),
-                   LIGANDRY_DATA=str(home), LIGANDRY_HOSTED="1", OMP_NUM_THREADS="2", OPENBLAS_NUM_THREADS="1",
+                   LIGANDRY_DATA=str(home), LIGANDRY_HOSTED="1", OMP_NUM_THREADS=str(threads()), OPENBLAS_NUM_THREADS=str(threads()),
                    CUDA_VISIBLE_DEVICES="0", XDG_CACHE_HOME=str(tmp / "cache"))
+        env.update(cabs_environment())
+        for name in ("LIGANDRY_GPU_WAIT_SECONDS", "LIGANDRY_GPU_RUN_SECONDS", "LIGANDRY_PILOT_MAX_FILE_GIB"):          # limits the operator chose; none by default
+            if os.environ.get(name):
+                env[name] = os.environ[name]
         proc = await asyncio.create_subprocess_exec(*command(ipc), env=env, cwd=home, stdin=asyncio.subprocess.DEVNULL)
         socket = ipc / "api.sock"
         client = httpx.AsyncClient(base_url="http://127.0.0.1:8000", timeout=100, trust_env=False,

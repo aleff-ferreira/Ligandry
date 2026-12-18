@@ -20613,6 +20613,543 @@
           }
         }
       }
+    },
+    "/api/cabs/capabilities": {
+      "get": {
+        "tags": [
+          "cabs"
+        ],
+        "summary": "Get Capabilities",
+        "description": "Whether CABS-flex is installed and working, what it offers (cyclic peptides need MODELLER) and how its engine is built.",
+        "operationId": "get_capabilities_api_cabs_capabilities_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CabsCapabilities"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cabs/estimate": {
+      "post": {
+        "tags": [
+          "cabs"
+        ],
+        "summary": "Estimate Study",
+        "description": "The time and hardware a study would take, from the fit of this program's own runs, before anything is started. The same numbers are\nstored with the study and shown to whoever approves it.",
+        "operationId": "estimate_study_api_cabs_estimate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CabsStudyIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobEstimate"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request cannot run; `error.fields` says which field."
+          }
+        }
+      }
+    },
+    "/api/cabs/studies": {
+      "get": {
+        "tags": [
+          "cabs"
+        ],
+        "summary": "List Studies",
+        "operationId": "list_studies_api_cabs_studies_get",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "flex",
+                    "peptide",
+                    "dock"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "target_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "only studies of this target",
+              "title": "Target Id"
+            },
+            "description": "only studies of this target"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000,
+              "minimum": 1,
+              "default": 200,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CabsStudyList"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "cabs"
+        ],
+        "summary": "Start Study",
+        "description": "Check the request, store the study and start it as a job. 202 with the job (`events_url` streams its progress) and the study.",
+        "operationId": "start_study_api_cabs_studies_post",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CabsStudyIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CabsStarted"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request cannot run; `error.fields` says which field."
+          },
+          "503": {
+            "description": "`E_CABS_TOOL_MISSING`: the optional cabs-flex component is not installed; `error.fixes` installs it."
+          }
+        }
+      }
+    },
+    "/api/cabs/studies/{study_id}": {
+      "get": {
+        "tags": [
+          "cabs"
+        ],
+        "summary": "Get Study",
+        "operationId": "get_study_api_cabs_studies__study_id__get",
+        "parameters": [
+          {
+            "name": "study_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Study Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CabsStudyDoc"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "cabs"
+        ],
+        "summary": "Delete Study",
+        "operationId": "delete_study_api_cabs_studies__study_id__delete",
+        "parameters": [
+          {
+            "name": "study_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Study Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CabsDeleted"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cabs/studies/{study_id}/result": {
+      "get": {
+        "tags": [
+          "cabs"
+        ],
+        "summary": "Get Result",
+        "description": "The worker's answer: every residue with its fluctuation, the models with their numbers, the contacts, and for a docking the interface.",
+        "operationId": "get_result_api_cabs_studies__study_id__result_get",
+        "parameters": [
+          {
+            "name": "study_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Study Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CabsResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cabs/studies/{study_id}/files/{name}": {
+      "get": {
+        "tags": [
+          "cabs"
+        ],
+        "summary": "Get File",
+        "operationId": "get_file_api_cabs_studies__study_id__files__name__get",
+        "parameters": [
+          {
+            "name": "study_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Study Id"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          },
+          {
+            "name": "download",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1,
+              "minimum": 0,
+              "description": "1: send as an attachment",
+              "default": 0,
+              "title": "Download"
+            },
+            "description": "1: send as an attachment"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A model, the ensemble, a table or the saved trajectory.",
+            "content": {
+              "chemical/x-pdb": {},
+              "text/tab-separated-values": {},
+              "application/octet-stream": {}
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cabs/studies/{study_id}/cancel": {
+      "post": {
+        "tags": [
+          "cabs"
+        ],
+        "summary": "Cancel Study",
+        "operationId": "cancel_study_api_cabs_studies__study_id__cancel_post",
+        "parameters": [
+          {
+            "name": "study_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Study Id"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CabsControl"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cabs/studies/{study_id}/models/{n}/target": {
+      "post": {
+        "tags": [
+          "cabs"
+        ],
+        "summary": "Model As Target",
+        "description": "Make model `n` (1-based) of a flexibility study a target: the model's file with the saved boxes of the parent, which a model keeps the frame\nof. The protein only; cofactors, ions and waters of the parent are not in a CABS-flex model.",
+        "operationId": "model_as_target_api_cabs_studies__study_id__models__n__target_post",
+        "parameters": [
+          {
+            "name": "study_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Study Id"
+            }
+          },
+          {
+            "name": "n",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "N"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReceptorDoc"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runs/estimate": {
+      "post": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "Estimate Run",
+        "description": "What starting this screen would take (time as a range with its evidence, the GPU and its memory, the processor, host memory, disk), without\nstarting it. The body is the one `POST /api/runs` takes and it goes through the same gate: a plan that is stale, a Decision that is open or an\nengine that is not installed is refused here with the same answer, so a person finds out before submitting rather than after. On the hosted\nworkstation the same estimate is shown to whoever approves the screen.",
+        "operationId": "estimate_run_api_runs_estimate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobEstimate"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The state does not allow it; `error.code` says why and `error.fixes` what to do.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation: `error.fields` names the fields.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -29722,40 +30259,7 @@
             "type": "string"
           },
           "source": {
-            "type": "object",
-            "properties": {
-              "kind": {
-                "type": "string",
-                "enum": [
-                  "upload",
-                  "pdb_fetch",
-                  "sample",
-                  "picker"
-                ]
-              },
-              "pdb_id": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "filename": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "sample_id": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "kind",
-              "pdb_id"
-            ]
+            "$ref": "#/components/schemas/SourceDoc"
           },
           "is_example": {
             "type": "boolean"
@@ -29926,40 +30430,7 @@
             "type": "string"
           },
           "source": {
-            "type": "object",
-            "properties": {
-              "kind": {
-                "type": "string",
-                "enum": [
-                  "upload",
-                  "pdb_fetch",
-                  "sample",
-                  "picker"
-                ]
-              },
-              "pdb_id": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "filename": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "sample_id": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "kind",
-              "pdb_id"
-            ]
+            "$ref": "#/components/schemas/SourceDoc"
           },
           "is_example": {
             "type": "boolean"
@@ -47729,6 +48200,2726 @@
         "required": [
           "text"
         ]
+      },
+      "Altlocs": {
+        "properties": {
+          "atoms": {
+            "type": "integer",
+            "title": "Atoms"
+          },
+          "policy": {
+            "type": "string",
+            "title": "Policy"
+          },
+          "near_pocket": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Near Pocket"
+          },
+          "labels": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Labels"
+          }
+        },
+        "type": "object",
+        "required": [
+          "atoms",
+          "policy"
+        ],
+        "title": "Altlocs"
+      },
+      "BoundingBox": {
+        "properties": {
+          "min": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "title": "Min"
+          },
+          "max": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "title": "Max"
+          },
+          "center": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "title": "Center"
+          },
+          "size": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "title": "Size"
+          }
+        },
+        "type": "object",
+        "required": [
+          "min",
+          "max",
+          "center",
+          "size"
+        ],
+        "title": "BoundingBox"
+      },
+      "CabsCapabilities": {
+        "properties": {
+          "installed": {
+            "type": "boolean",
+            "title": "Installed"
+          },
+          "ready": {
+            "type": "boolean",
+            "title": "Ready"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "fixes": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Fixes"
+          },
+          "engine": {
+            "type": "string",
+            "enum": [
+              "supervisor",
+              "toolchain",
+              "none"
+            ],
+            "title": "Engine"
+          },
+          "hosted": {
+            "type": "boolean",
+            "title": "Hosted"
+          },
+          "kinds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Kinds"
+          },
+          "presets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Presets"
+          },
+          "modes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Modes"
+          },
+          "citation": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Citation"
+          },
+          "also_cite": {
+            "items": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Also Cite",
+            "description": "the tools the models are rebuilt and relaxed with, each with the reason it is cited"
+          },
+          "versions": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Versions"
+          },
+          "modeller": {
+            "type": "boolean",
+            "title": "Modeller",
+            "default": false
+          },
+          "cyclic": {
+            "type": "boolean",
+            "title": "Cyclic",
+            "default": false
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "installed",
+          "ready",
+          "engine",
+          "hosted",
+          "kinds",
+          "presets",
+          "modes",
+          "citation"
+        ],
+        "title": "CabsCapabilities"
+      },
+      "CabsControl": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "title": "State"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "state",
+          "message"
+        ],
+        "title": "CabsControl"
+      },
+      "CabsDeleted": {
+        "properties": {
+          "deleted": {
+            "type": "boolean",
+            "title": "Deleted"
+          },
+          "freed_bytes": {
+            "type": "integer",
+            "title": "Freed Bytes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "deleted",
+          "freed_bytes"
+        ],
+        "title": "CabsDeleted"
+      },
+      "CabsPeptideIn": {
+        "properties": {
+          "sequence": {
+            "type": "string",
+            "minLength": 2,
+            "title": "Sequence",
+            "description": "one-letter codes of the 20 standard amino acids"
+          },
+          "secondary_structure": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Secondary Structure",
+            "description": "one letter per residue: C coil, H helix, E strand, T turn"
+          },
+          "cyclic": {
+            "type": "boolean",
+            "title": "Cyclic",
+            "description": "close the backbone from the last residue to the first (needs MODELLER)",
+            "default": false
+          },
+          "disulfides": {
+            "items": {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "type": "array",
+            "title": "Disulfides",
+            "description": "pairs of cysteine numbers (needs MODELLER)"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "sequence"
+        ],
+        "title": "CabsPeptideIn"
+      },
+      "CabsRestraintIn": {
+        "properties": {
+          "a": {
+            "type": "string",
+            "title": "A",
+            "description": "residue:chain, for example 12:A; a peptide is PEP1"
+          },
+          "b": {
+            "type": "string",
+            "title": "B"
+          },
+          "distance": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Distance",
+            "description": "angstroms",
+            "default": 8.0
+          },
+          "weight": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Weight",
+            "default": 1.0
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "ca",
+              "sc"
+            ],
+            "title": "Kind",
+            "description": "C-alpha or side-chain pseudo-atom",
+            "default": "ca"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "a",
+          "b"
+        ],
+        "title": "CabsRestraintIn"
+      },
+      "CabsResult": {
+        "properties": {
+          "schema": {
+            "type": "integer",
+            "title": "Schema"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "versions": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Versions"
+          },
+          "models": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Models"
+          },
+          "residues": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Residues"
+          },
+          "files": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Files"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "schema",
+          "kind",
+          "versions",
+          "models",
+          "residues",
+          "files"
+        ],
+        "title": "CabsResult",
+        "description": "What the worker wrote after the study: per-residue values, the models, contacts and, for a docking, the interface."
+      },
+      "CabsSamplingIn": {
+        "properties": {
+          "annealing": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Annealing",
+            "description": "annealing cycles (CABS-flex -a)"
+          },
+          "cycles": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cycles",
+            "description": "Monte Carlo cycles per annealing cycle (-y); one snapshot each"
+          },
+          "steps": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Steps",
+            "description": "Monte Carlo steps between snapshots (-s)"
+          },
+          "replicas": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replicas",
+            "description": "replicas exchanged between temperatures (-r)"
+          },
+          "temperature": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array",
+                "maxItems": 2,
+                "minItems": 2
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Temperature",
+            "description": "start and end of the reduced temperature (-t)"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "CabsSamplingIn"
+      },
+      "CabsSiteIn": {
+        "properties": {
+          "residues": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Residues",
+            "description": "receptor residues the peptide should touch, written number:chain"
+          },
+          "weight": {
+            "type": "number",
+            "maximum": 1.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Weight",
+            "default": 0.5
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "residues"
+        ],
+        "title": "CabsSiteIn"
+      },
+      "CabsStarted": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id",
+            "description": "12 lowercase hex characters"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind",
+            "description": "library.ingest | receptor.prepare | plan.audit | doctor | export | ... (contract 1.5)"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "finished",
+              "failed",
+              "cancelled"
+            ],
+            "title": "Status"
+          },
+          "events_url": {
+            "type": "string",
+            "title": "Events Url"
+          },
+          "result_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Url",
+            "description": "where the result is read once the job finished"
+          },
+          "study_id": {
+            "type": "string",
+            "title": "Study Id"
+          },
+          "study": {
+            "$ref": "#/components/schemas/CabsStudySummary"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id",
+          "kind",
+          "status",
+          "events_url",
+          "study_id",
+          "study"
+        ],
+        "title": "CabsStarted"
+      },
+      "CabsStudyDoc": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "flex",
+              "peptide",
+              "dock"
+            ],
+            "title": "Kind"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "done",
+              "failed",
+              "cancelled",
+              "interrupted"
+            ],
+            "title": "Status"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Id"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          },
+          "chains": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Chains"
+          },
+          "peptide": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Peptide"
+          },
+          "preset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preset"
+          },
+          "sizes": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Sizes"
+          },
+          "estimate_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimate Seconds"
+          },
+          "total_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Seconds"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "headline": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Headline"
+          },
+          "plan": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Plan"
+          },
+          "estimate": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimate"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notes"
+          },
+          "notices": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notices"
+          },
+          "versions": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Versions"
+          },
+          "timings": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timings"
+          },
+          "input": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "status",
+          "created_at"
+        ],
+        "title": "CabsStudyDoc",
+        "description": "The study as stored: the plan CABS-flex was given, the estimate made before it ran, and the notes and timings after."
+      },
+      "CabsStudyIn": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "flex",
+              "peptide",
+              "dock"
+            ],
+            "title": "Kind"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "target_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Id",
+            "description": "the protein (a target); needed by `flex` and `dock`"
+          },
+          "chains": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chains",
+            "description": "chains of the target to use; all of its protein chains when absent"
+          },
+          "peptide": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CabsPeptideIn"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "needed by `peptide` and `dock`"
+          },
+          "preset": {
+            "type": "string",
+            "enum": [
+              "quick",
+              "standard",
+              "thorough"
+            ],
+            "title": "Preset",
+            "default": "standard"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "flexible",
+                  "rigid",
+                  "plddt",
+                  "unleashed"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mode",
+            "description": "how tightly the receptor is held to its structure"
+          },
+          "sampling": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CabsSamplingIn"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "seed": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seed"
+          },
+          "models": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Models",
+            "description": "representative models to keep (cluster medoids); at most one for each snapshot the simulation keeps",
+            "default": 10
+          },
+          "minimize": {
+            "type": "boolean",
+            "title": "Minimize",
+            "description": "relax the rebuilt models with OpenMM to remove clashes",
+            "default": true
+          },
+          "restraints": {
+            "items": {
+              "$ref": "#/components/schemas/CabsRestraintIn"
+            },
+            "type": "array",
+            "title": "Restraints"
+          },
+          "site": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CabsSiteIn"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`dock`: a hint of where the peptide binds"
+          },
+          "keep_raw": {
+            "type": "boolean",
+            "title": "Keep Raw",
+            "description": "keep CABS-flex's own trajectories and cluster files (tens of megabytes)",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "CabsStudyIn"
+      },
+      "CabsStudyList": {
+        "properties": {
+          "studies": {
+            "items": {
+              "$ref": "#/components/schemas/CabsStudySummary"
+            },
+            "type": "array",
+            "title": "Studies"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "studies",
+          "total"
+        ],
+        "title": "CabsStudyList"
+      },
+      "CabsStudySummary": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "flex",
+              "peptide",
+              "dock"
+            ],
+            "title": "Kind"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "done",
+              "failed",
+              "cancelled",
+              "interrupted"
+            ],
+            "title": "Status"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Id"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          },
+          "chains": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Chains"
+          },
+          "peptide": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Peptide"
+          },
+          "preset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preset"
+          },
+          "sizes": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Sizes"
+          },
+          "estimate_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimate Seconds"
+          },
+          "total_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Seconds"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "headline": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Headline"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "status",
+          "created_at"
+        ],
+        "title": "CabsStudySummary"
+      },
+      "ChainDoc": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "protein",
+              "nucleic",
+              "other"
+            ],
+            "title": "Kind"
+          },
+          "residues": {
+            "type": "integer",
+            "title": "Residues"
+          },
+          "first_resnum": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Resnum"
+          },
+          "last_resnum": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Resnum"
+          },
+          "sequence": {
+            "type": "string",
+            "title": "Sequence"
+          },
+          "gaps": {
+            "items": {
+              "$ref": "#/components/schemas/Gap"
+            },
+            "type": "array",
+            "title": "Gaps"
+          },
+          "keep": {
+            "type": "boolean",
+            "title": "Keep"
+          },
+          "atoms": {
+            "type": "integer",
+            "title": "Atoms"
+          },
+          "heavy_atoms": {
+            "type": "integer",
+            "title": "Heavy Atoms"
+          },
+          "ca_only": {
+            "type": "boolean",
+            "title": "Ca Only"
+          },
+          "peptide": {
+            "type": "boolean",
+            "title": "Peptide",
+            "description": "a protein chain of 30 residues or fewer",
+            "default": false
+          },
+          "seqres_residues": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seqres Residues"
+          },
+          "unmodelled": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unmodelled"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "residues",
+          "first_resnum",
+          "last_resnum",
+          "sequence",
+          "gaps",
+          "keep",
+          "atoms",
+          "heavy_atoms",
+          "ca_only"
+        ],
+        "title": "ChainDoc"
+      },
+      "Disulfide": {
+        "properties": {
+          "a": {
+            "type": "string",
+            "title": "A"
+          },
+          "b": {
+            "type": "string",
+            "title": "B"
+          },
+          "distance_angstrom": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Distance Angstrom"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          }
+        },
+        "type": "object",
+        "required": [
+          "a",
+          "b"
+        ],
+        "title": "Disulfide"
+      },
+      "Flexibility": {
+        "properties": {
+          "treatment": {
+            "type": "string",
+            "const": "rigid",
+            "title": "Treatment",
+            "default": "rigid"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "available": {
+            "type": "boolean",
+            "const": false,
+            "title": "Available",
+            "default": false
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "text",
+          "reason"
+        ],
+        "title": "Flexibility"
+      },
+      "Gap": {
+        "properties": {
+          "after": {
+            "type": "integer",
+            "title": "After"
+          },
+          "before": {
+            "type": "integer",
+            "title": "Before"
+          },
+          "missing": {
+            "type": "integer",
+            "title": "Missing"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "numbering",
+              "chain_break"
+            ],
+            "title": "Source",
+            "default": "numbering"
+          },
+          "ca_distance_angstrom": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ca Distance Angstrom"
+          }
+        },
+        "type": "object",
+        "required": [
+          "after",
+          "before",
+          "missing"
+        ],
+        "title": "Gap"
+      },
+      "HeteroDoc": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "resname": {
+            "type": "string",
+            "title": "Resname"
+          },
+          "chain": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chain"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "atoms": {
+            "type": "integer",
+            "title": "Atoms"
+          },
+          "centroid": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Centroid"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "additive",
+              "cofactor",
+              "ion",
+              "metal",
+              "ligand",
+              "unknown"
+            ],
+            "title": "Category"
+          },
+          "role_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role Label"
+          },
+          "role_source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "lookup",
+                  "guess"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role Source"
+          },
+          "default": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "remove"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default"
+          },
+          "choice": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "keep",
+                  "remove"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Choice"
+          },
+          "decision_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision Id"
+          },
+          "per_engine": {
+            "items": {
+              "$ref": "#/components/schemas/PerEngineTreatment"
+            },
+            "type": "array",
+            "title": "Per Engine"
+          },
+          "instances": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Instances"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "resname",
+          "chain",
+          "count",
+          "atoms",
+          "centroid",
+          "category",
+          "role_label",
+          "role_source",
+          "default",
+          "choice",
+          "decision_id",
+          "per_engine"
+        ],
+        "title": "HeteroDoc"
+      },
+      "HistidineDoc": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "near_pocket": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Near Pocket"
+          },
+          "from_file": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "HID",
+                  "HIE",
+                  "HIP"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From File"
+          },
+          "propka": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "HID",
+                  "HIE",
+                  "HIP"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Propka"
+          },
+          "choice": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "HID",
+                  "HIE",
+                  "HIP"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Choice"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "near_pocket",
+          "from_file",
+          "propka",
+          "choice"
+        ],
+        "title": "HistidineDoc"
+      },
+      "JobEstimate": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "seconds": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Seconds"
+          },
+          "evidence": {
+            "type": "string",
+            "enum": [
+              "measured",
+              "calibrated",
+              "estimated"
+            ],
+            "title": "Evidence"
+          },
+          "stages": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Stages"
+          },
+          "hardware": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Hardware"
+          },
+          "cost": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Cost"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notes"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "kind",
+          "title",
+          "summary",
+          "seconds",
+          "evidence",
+          "stages",
+          "hardware",
+          "cost"
+        ],
+        "title": "JobEstimate",
+        "description": "API_CONTRACT 8.18: what a job will take, and how sure that is."
+      },
+      "NonstandardDoc": {
+        "properties": {
+          "resname": {
+            "type": "string",
+            "title": "Resname"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "mapping": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mapping"
+          },
+          "choice": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "map",
+                  "remove"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Choice"
+          },
+          "decision_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "resname",
+          "count",
+          "mapping",
+          "choice",
+          "decision_id"
+        ],
+        "title": "NonstandardDoc"
+      },
+      "PerEngineTreatment": {
+        "properties": {
+          "engine": {
+            "type": "string",
+            "title": "Engine"
+          },
+          "treatment": {
+            "type": "string",
+            "enum": [
+              "part_of_receptor",
+              "removed_by_engine",
+              "ignored_sequence_only"
+            ],
+            "title": "Treatment"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "engine",
+          "treatment",
+          "text"
+        ],
+        "title": "PerEngineTreatment"
+      },
+      "PreparedFiles": {
+        "properties": {
+          "pdbqt": {
+            "type": "string",
+            "title": "Pdbqt"
+          },
+          "pdb": {
+            "type": "string",
+            "title": "Pdb"
+          },
+          "pdb_h": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pdb H"
+          }
+        },
+        "type": "object",
+        "required": [
+          "pdbqt",
+          "pdb"
+        ],
+        "title": "PreparedFiles"
+      },
+      "SourceDoc": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "upload",
+              "pdb_fetch",
+              "sample",
+              "picker",
+              "cabs"
+            ],
+            "title": "Kind"
+          },
+          "pdb_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pdb Id"
+          },
+          "filename": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filename"
+          },
+          "sample_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample Id"
+          },
+          "study_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Study Id",
+            "description": "kind 'cabs': the CABS-flex study this model came from"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model",
+            "description": "kind 'cabs': which of the study's models (1-based)"
+          },
+          "parent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Id",
+            "description": "kind 'cabs': the target the study was run on"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "SourceDoc"
+      },
+      "ToolVersions": {
+        "properties": {
+          "pdb2pqr": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pdb2Pqr"
+          },
+          "propka": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Propka"
+          },
+          "meeko": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Meeko"
+          }
+        },
+        "type": "object",
+        "title": "ToolVersions"
+      },
+      "Waters": {
+        "properties": {
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "choice": {
+            "type": "string",
+            "enum": [
+              "remove",
+              "keep",
+              "selected"
+            ],
+            "title": "Choice"
+          }
+        },
+        "type": "object",
+        "required": [
+          "count",
+          "choice"
+        ],
+        "title": "Waters"
+      },
+      "ligandry__api__errors__Fix": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "apply",
+              "navigate",
+              "command",
+              "link",
+              "recheck",
+              "install",
+              "retry"
+            ],
+            "title": "Kind"
+          },
+          "patch": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Patch",
+            "description": "kind 'apply': an RFC 6902 patch for the draft or the settings"
+          },
+          "to": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "To",
+            "description": "kind 'navigate' or 'link': where to go. A route of the interface (`/engines`) or a bare name it knows (a wizard step such as `molecules`, or `doctor`); a `link` may also be an absolute http(s) address (opens in a new tab) or a path under `/api/` (a download)"
+          },
+          "command": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Command"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "kind 'command': what to run"
+          },
+          "check_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Check Ids",
+            "description": "kind 'recheck': preflight checks to run again"
+          },
+          "component": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Component",
+            "description": "kind 'install': the component to install"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "kind"
+        ],
+        "title": "Fix",
+        "description": "One thing the user can do next (11.4 ``Fix``, contract 1.2)."
+      },
+      "ligandry__api__errors__Subject": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "title": "Kind",
+            "description": "engine | ligand | target | box | plan | component | run | library | draft | install | job | session | request"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "id"
+        ],
+        "title": "Subject"
+      },
+      "ligandry__api__problem__Affects": {
+        "properties": {
+          "ligands": {
+            "type": "integer",
+            "title": "Ligands",
+            "default": 0
+          },
+          "engines": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Engines"
+          }
+        },
+        "type": "object",
+        "title": "Affects"
+      },
+      "ligandry__api__problem__AnsweredBy": {
+        "properties": {
+          "option": {
+            "type": "string",
+            "title": "Option"
+          },
+          "at": {
+            "type": "string",
+            "title": "At"
+          },
+          "policy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "option",
+          "at"
+        ],
+        "title": "AnsweredBy"
+      },
+      "ligandry__api__problem__Decision": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "over_limit",
+              "rigid_ack",
+              "rigid_body_found",
+              "supplied_pdbqt",
+              "engine_cannot_honour",
+              "hetero_group",
+              "nonstandard_residue",
+              "msa_server",
+              "box_conflict",
+              "salts",
+              "name_collision"
+            ],
+            "title": "Kind"
+          },
+          "question": {
+            "type": "string",
+            "title": "Question"
+          },
+          "required": {
+            "type": "boolean",
+            "title": "Required",
+            "default": true
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/ligandry__api__problem__DecisionOption"
+            },
+            "type": "array",
+            "title": "Options"
+          },
+          "affects": {
+            "$ref": "#/components/schemas/ligandry__api__problem__Affects"
+          },
+          "answered_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ligandry__api__problem__AnsweredBy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "question",
+          "options"
+        ],
+        "title": "Decision"
+      },
+      "ligandry__api__problem__DecisionOption": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "consequence": {
+            "type": "string",
+            "title": "Consequence"
+          },
+          "recommended": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recommended"
+          },
+          "patch": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Patch"
+          },
+          "needs_ack": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Needs Ack"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "consequence"
+        ],
+        "title": "DecisionOption"
+      },
+      "ligandry__api__problem__Notice": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code",
+            "description": "stable id (T-*, BOX-*, LIB-*); equals `id` unless the producer set it"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "info",
+              "heads_up",
+              "decision",
+              "blocker",
+              "failure",
+              "invalid"
+            ],
+            "title": "Severity"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "cause": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cause"
+          },
+          "effect": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effect"
+          },
+          "raw": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw"
+          },
+          "subject": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ligandry__api__errors__Subject"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "fixes": {
+            "items": {
+              "$ref": "#/components/schemas/ligandry__api__errors__Fix"
+            },
+            "type": "array",
+            "title": "Fixes"
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "measured_here",
+                  "your_history",
+                  "engine_docs",
+                  "estimate",
+                  "unverified"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence"
+          },
+          "persistent": {
+            "type": "boolean",
+            "title": "Persistent",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "severity",
+          "title"
+        ],
+        "title": "Notice",
+        "description": "The Notice of API_CONTRACT 2.3: `id` is the instance id, `code` the stable id (a producer that sends only\n`id` gets `code` equal to it, so every notice carries both)."
+      },
+      "ligandry__api__receptors__RunRef": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run_id",
+          "name"
+        ],
+        "title": "RunRef"
+      },
+      "EngineIn": {
+        "properties": {
+          "engine_id": {
+            "type": "string",
+            "title": "Engine Id"
+          },
+          "params": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Params"
+          },
+          "workers": {
+            "type": "integer",
+            "maximum": 64.0,
+            "minimum": 1.0,
+            "title": "Workers",
+            "default": 1
+          },
+          "batch_size": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 100000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Batch Size",
+            "description": "fixed molecules per batch; omitted: sized so a batch lasts a few minutes"
+          },
+          "timeout": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timeout"
+          },
+          "seconds_per_ligand": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seconds Per Ligand",
+            "description": "the plan's estimate, used to size batches"
+          },
+          "skip": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Skip",
+            "description": "molecule name -> reason it is skipped for this engine"
+          },
+          "seeds": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Seeds",
+            "description": "planned seeds; the first one runs, all are recorded"
+          }
+        },
+        "type": "object",
+        "required": [
+          "engine_id"
+        ],
+        "title": "EngineIn"
+      },
+      "LigandIn": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "smiles": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Smiles"
+          },
+          "sequence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sequence"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path",
+            "description": "legacy: a structure file on the server; use a molecule set instead"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "LigandIn"
+      },
+      "RunIn": {
+        "properties": {
+          "plan_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan Id"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "receptor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Receptor",
+            "description": "legacy: a .pdb or .pdbqt path on the server"
+          },
+          "target_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Id",
+            "description": "a target created through /api/receptors"
+          },
+          "receptor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Receptor Id",
+            "description": "the contract's name for `target_id`"
+          },
+          "ligands": {
+            "items": {
+              "$ref": "#/components/schemas/LigandIn"
+            },
+            "type": "array",
+            "title": "Ligands"
+          },
+          "library_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Library Id",
+            "description": "a molecule set created through /api/libraries"
+          },
+          "engines": {
+            "items": {
+              "$ref": "#/components/schemas/EngineIn"
+            },
+            "type": "array",
+            "title": "Engines"
+          },
+          "box": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ligandry__api__runs__BoxIn"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ph": {
+            "type": "number",
+            "maximum": 14.0,
+            "minimum": 0.0,
+            "title": "Ph",
+            "description": "protonation pH for receptors without hydrogens",
+            "default": 7.4
+          },
+          "grid_spacing": {
+            "type": "number",
+            "maximum": 2.0,
+            "exclusiveMinimum": 0.05,
+            "title": "Grid Spacing",
+            "description": "AutoGrid spacing in angstrom",
+            "default": 0.375
+          },
+          "controls": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Controls",
+            "description": "names of control molecules"
+          },
+          "decisions": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "type": "object",
+            "title": "Decisions",
+            "description": "answered decisions: kind -> molecule name -> option id"
+          },
+          "controls_first": {
+            "type": "boolean",
+            "title": "Controls First",
+            "description": "dock controls before the remaining molecules",
+            "default": false
+          },
+          "flexibility": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Flexibility",
+            "description": "FlexibilityOptions (partial): the run default"
+          },
+          "seeds": {
+            "additionalProperties": {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Seeds",
+            "description": "engine id -> planned seeds"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Tags"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          }
+        },
+        "type": "object",
+        "title": "RunIn",
+        "description": "`{plan_id}` is the door. The other fields are the legacy body (API_CONTRACT 8.1); it passes the same gate."
+      },
+      "ligandry__api__runs__BoxIn": {
+        "properties": {
+          "center": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "Center"
+          },
+          "size": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "Size"
+          }
+        },
+        "type": "object",
+        "required": [
+          "center",
+          "size"
+        ],
+        "title": "BoxIn"
       }
     },
     "securitySchemes": {

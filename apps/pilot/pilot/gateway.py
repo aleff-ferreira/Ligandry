@@ -26,12 +26,12 @@ from django.contrib.auth import get_user
 from django.contrib.sessions.backends.db import SessionStore
 from django.db import close_old_connections
 from ligandry.api.app import SPAFiles, web_dir
-from . import workspaces
+from . import approvals, workspaces
 
 files = SPAFiles(directory=str(web_dir()), html=True)
-MAX_UPLOAD = 16 << 20
+MAX_UPLOAD = int(float(os.environ.get("LIGANDRY_PILOT_MAX_UPLOAD_MIB") or 16) * (1 << 20))
 MAX_JSON = 1 << 20
-READ = re.compile(r"/api/(?:(?:jobs|plan|home|runs|drafts|receptors|libraries|exports|engines|protonation)(?:/.*)?|"
+READ = re.compile(r"/api/(?:(?:jobs|plan|home|runs|drafts|receptors|libraries|exports|engines|protonation|cabs)(?:/.*)?|"
                   r"system|status|network|settings(?:/policies)?|components|preflight|install/current|devices|health|"
                   r"samples|compare|consensus/presets|messages|defaults|campaigns|validity/reference|storage|profiles)")
 WRITE = {
@@ -39,12 +39,13 @@ WRITE = {
                        r"plan/rules/preview|home/attention/[^/]+/snooze|drafts|receptors|"
                        r"receptors/[^/]+/(?:prepare|reference|box/(?:suggest|check)|pockets(?:/save)?)|"
                        r"samples/[^/]+/open|libraries|libraries/[^/]+/(?:mapping|validate|files|depictions|subset|"
-                       r"selection|filters/preview|flex-sample)|runs|runs/[^/]+/(?:stop|pause|resume|duplicate|"
-                       r"followup|exports(?:/preview)?|ranking|record/verify))"),
+                       r"selection|filters/preview|flex-sample)|runs|runs/estimate|runs/[^/]+/(?:stop|pause|resume|duplicate|"
+                       r"followup|exports(?:/preview)?|ranking|record/verify)|cabs/estimate|cabs/studies|"
+                       r"cabs/studies/[^/]+/(?:cancel|models/[0-9]+/target))"),
     "PUT": re.compile(r"/api/(?:settings|drafts/[^/]+)"),
     "PATCH": re.compile(r"/api/(?:runs/[^/]+(?:/record)?|drafts/[^/]+|receptors/[^/]+|libraries/[^/]+/ligands/[^/]+)"),
     "DELETE": re.compile(r"/api/(?:home/attention/snoozes|drafts/[^/]+|receptors/[^/]+(?:/pockets/[^/]+)?|"
-                         r"libraries/[^/]+|runs/[^/]+)"),
+                         r"libraries/[^/]+|runs/[^/]+|cabs/studies/[^/]+)"),
 }
 UPLOAD = re.compile(r"/api/(?:receptors(?:/[^/]+/reference)?|libraries(?:/[^/]+/files)?)")
 FORWARD = ("content-type", "x-ligandry-upload", "last-event-id", "if-match", "if-none-match", "accept")
@@ -96,9 +97,6 @@ async def payload(request, path):
                     filename = (value.filename or "").lower()
                     if filename.endswith((".zip", ".tar", ".gz", ".xz", ".bz2", ".tgz", ".zst")):
                         raise HTTPException(422, "Please upload uncompressed structure or molecule files.")
-                    if path.startswith("/api/libraries") and filename.endswith((".csv", ".tsv", ".smi", ".smiles", ".txt")):
-                        if (await value.read()).count(b"\n") > 1024:
-                            raise HTTPException(422, "Choose a smaller test library. Each screen accepts 32 molecules.")
     elif path == "/api/receptors" and request.method == "POST":
         raise HTTPException(403, "Upload a structure file. Online structure search is disabled.")
     elif path in ("/api/settings", "/api/runs"):
@@ -115,7 +113,7 @@ async def payload(request, path):
     return data
 
 
-async def proxy(request, send, account, key):
+async def proxy(request, send, account, key, operator=False):
     path, method = request.scope["path"], request.method
     reading = method in ("HEAD", "GET")
     allowed = READ if reading else WRITE.get(method)
@@ -135,6 +133,10 @@ async def proxy(request, send, account, key):
                 body = await asyncio.wait_for(payload(request, path), 60)
             finally:
                 station.uploads -= 1
+        if not reading:
+            held = await approvals.hold(station, account, operator, method, path, request.headers.get("content-type", ""), body, PRIVATE)
+            if held is not None:                                  # a job waits for the operator: nothing is sent to the process
+                return await held(request.scope, request.receive, send)
         headers = {name: request.headers[name] for name in FORWARD if name in request.headers}
         headers["accept-encoding"] = "identity"
         target = quote(path, safe="/") + ("?" + request.scope["query_string"].decode("ascii") if request.scope["query_string"] else "")
@@ -183,8 +185,12 @@ async def gateway(scope, receive, send):
             if path.startswith("/api/"):
                 raise HTTPException(401, "Sign in to the Ligandry workbench.")
             response = RedirectResponse("/ligandry/workbench/", status_code=302, headers=PRIVATE)
+        elif approvals.served(path):
+            response = await approvals.serve(req, path, account, PRIVATE)
         elif path.startswith("/api/"):
-            return await proxy(req, send, account, key)
+            gated = req.method == "POST" and any(g[1].fullmatch(path) for g in approvals.GATES)
+            operator = bool(gated and approvals.ENABLED and (await approvals.user_card(account))["operator"])
+            return await proxy(req, send, account, key, operator)
         else:
             response = await files.get_response(files.get_path(scope), scope)
             response.headers.update(PRIVATE)
@@ -200,12 +206,15 @@ async def gateway(scope, receive, send):
 @asynccontextmanager
 async def lifespan(app):
     background = asyncio.create_task(workspaces.maintenance())
+    approver = asyncio.create_task(approvals.worker())
     try:
         yield
     finally:
-        background.cancel()
-        with suppress(asyncio.CancelledError):
-            await background
+        for task in (background, approver):
+            task.cancel()
+        for task in (background, approver):
+            with suppress(asyncio.CancelledError):
+                await task
         await asyncio.gather(*(st.close() for st in workspaces.pool.values()))
 
 

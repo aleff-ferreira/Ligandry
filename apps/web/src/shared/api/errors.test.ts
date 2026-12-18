@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AppError, asAppError, isChunkLoadError } from './errors';
+import { AppError, asAppError, isChunkLoadError, toAppError } from './errors';
 
 describe('asAppError', () => {
   it('says the server did not respond only for what a failed fetch throws', () => {
@@ -54,5 +54,21 @@ describe('asAppError', () => {
       expect(isChunkLoadError({ message: WORDS[2] })).toBe(true);
       expect(isChunkLoadError(new TypeError('Failed to fetch'))).toBe(false);
     });
+  });
+});
+
+describe('toAppError and the fields a validation error names', () => {
+  it('keeps each refused field with the request\'s own path, without the body the server puts in front', () => {
+    const body = {
+      detail: 'A peptide needs at least two residues.',
+      error: { code: 'E_VALIDATION', severity: 'failure', title: 'A peptide needs at least two residues.', fixes: [], fields: [{ type: 'value_error', loc: ['body', 'peptide', 'sequence'], msg: 'too short', input: null }] },
+    };
+    const error = toAppError(422, body);
+    expect(error.fields).toEqual([{ path: 'peptide.sequence', message: 'too short' }]);
+  });
+
+  it('has no fields when the server named none', () => {
+    expect(toAppError(409, { error: { code: 'E_CONFLICT', severity: 'blocker', title: 't', fixes: [] } }).fields).toEqual([]);
+    expect(toAppError(500, 'plain text').fields).toEqual([]);
   });
 });
