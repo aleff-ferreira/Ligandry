@@ -1,6 +1,6 @@
 """AutoDock-Vina-GPU 2.1 adapter (OpenCL). Also drives the QuickVina2/QuickVina-W GPU variants.
 
-Never run on a Ligandry host (this WSL2 machine has no OpenCL runtime), so every claim the card makes about it is
+The catalogue has no reference benchmark for these presets. The card keeps the preset claims
 tagged unverified and no time is shown (UX_SPEC 0.3). The `variant` parameter is marked ignored: `build_command`
 runs whichever variant `detect()` found, and the schema says so rather than promising a choice it does not honour.
 

@@ -67,7 +67,7 @@ function LimitsLine({ engine }: { engine: EngineDoc }) {
 
 function SpeedLine({ engine }: { engine: EngineDoc }) {
   const timing = engine.timing;
-  // An engine never run on this computer shows no number at all (L8, AC-NEW.ENGINES-03).
+  // An engine without a reference benchmark shows no number at all (L8, AC-NEW.ENGINES-03).
   if (engine.verified === false || !timing?.per_ligand_s) {
     return <p className="text-sm text-ink-2">{engine.verified === false ? copy('engines.card.no_estimate') : copy('engines.card.speed_none')}</p>;
   }

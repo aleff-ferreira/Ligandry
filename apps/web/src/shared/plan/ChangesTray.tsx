@@ -122,9 +122,9 @@ export function ChangesTray({ step, className }: { step: WizardStepId; className
       className="max-h-[min(34rem,70vh)] w-[min(34rem,calc(100vw-2*var(--gutter)))] overflow-y-auto"
       trigger={
         <Button icon={<ListChecks size={16} />} className={className} data-changes-tray={count} aria-haspopup="dialog" aria-label={count > 0 ? copy('plan.settings.tray_button', { count }) : copy('plan.settings.tray_none_label')}>
-          <span className="max-sm:sr-only">{count > 0 ? copy('plan.settings.tray_short', { count }) : copy('plan.settings.tray_button_none')}</span>
+          <span className="max-[56rem]:sr-only">{count > 0 ? copy('plan.settings.tray_short', { count }) : copy('plan.settings.tray_button_none')}</span>
           {count > 0 ? (
-            <span className="num sm:hidden" aria-hidden="true">
+            <span className="num min-[56rem]:hidden" aria-hidden="true">
               {count}
             </span>
           ) : null}

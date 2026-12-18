@@ -1373,8 +1373,8 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
                                           patch=[{"op": "add", "path": f"/engines/{idx}/reads_file", "value": "pdbqt"}])]))
     for engine, _, _, _ in engine_rows:
         if engine.id in UNVERIFIED_ENGINES:
-            notices.append(_notice("X-NOT-VERIFIED", "info", f"{engine.name} was never run on this computer: no time estimate "
-                                   "and every claim about it is marked Not verified.", subject=Subject(kind="engine", id=engine.id), evidence="unverified"))
+            notices.append(_notice("X-NOT-VERIFIED", "info", f"Ligandry has no reference benchmark for {engine.name} presets. "
+                                   "The card shows Not verified and omits the time estimate.", subject=Subject(kind="engine", id=engine.id), evidence="unverified"))
     if receptor is not None and not protein_unused:
         notices.append(_notice("X-REC-RIGID", "info", copy.PROTEIN_RIGID, subject=Subject(kind="target", id=receptor.id or receptor.name)))
     if audit_mode == "sample":

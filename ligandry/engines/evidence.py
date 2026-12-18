@@ -2,8 +2,8 @@
 
 A number measured on this computer (a self-test, a run) is `measured_here`. Numbers from the research notes were
 measured on one laptop (engine-params.md Appendix A); on any other machine they are an `estimate` whose `basis` names
-that measurement, and nothing about Vina-GPU, Boltz-2 or DynamicBind was ever run, so their claims are `unverified`
-and carry no time at all (L8).
+that measurement. Engines without that benchmark remain `unverified` and carry no time estimate (L8). A successful
+job or kernel check records evidence about that execution only.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ UNVERIFIED = "unverified"
 EVIDENCE = (MEASURED_HERE, YOUR_HISTORY, ENGINE_DOCS, ESTIMATE, UNVERIFIED)
 
 NOTES_HOST = "measured on a similar computer (RTX 5070 Laptop GPU, WSL2; engine-params.md Appendix A)"
-VERIFIED_ENGINES = frozenset({"autodock-gpu", "gnina"})            # the only engines ever run on the notes' host
+VERIFIED_ENGINES = frozenset({"autodock-gpu", "gnina"})            # engines benchmarked in the reference notes
 
 
 def figure(value: Any, evidence: str, basis: str, **extra: Any) -> Dict[str, Any]:

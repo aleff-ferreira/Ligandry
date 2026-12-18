@@ -1,8 +1,8 @@
 """Effort presets (Fast triage, Balanced, Max accuracy) and the consensus recipes, as data.
 
 The values are the ones UX_SPEC 4.4 fixes: for AutoDock-GPU and GNINA they were measured on 31 drug-like molecules
-against the TR protein (engine-params.md 3.1.2, 3.2.2, Appendix A.3); for the other three engines they are the
-notes' untested suggestions and carry no time. AutoDock-GPU's search budget collapses with flexibility, so its
+against the TR protein (engine-params.md 3.1.2, 3.2.2, Appendix A.3); the other engines lack reference
+benchmarks and carry no time estimate. AutoDock-GPU's search budget collapses with flexibility, so its
 presets expand into free-bond buckets and the planner runs each bucket as its own batch (`nrun` is per process).
 A preset is a list of values the person can read and change; once a value differs, the chip reads Custom.
 """
@@ -102,41 +102,41 @@ PRESETS: Dict[str, Tuple[Preset, ...]] = {
     ),
     "vina-gpu": (
         Preset("fast_triage", "vina-gpu", {"thread": 4000, "num_modes": 3}, None, UNVERIFIED,
-               "never run on a Ligandry computer; values from the upstream README (engine-params.md 3.3.2)"),
+               "no reference benchmark; values from the upstream README (engine-params.md 3.3.2)"),
         Preset("balanced", "vina-gpu", {"thread": 8000, "num_modes": 9}, None, UNVERIFIED,
-               "upstream's recommended configuration; never run on a Ligandry computer"),
+               "upstream's recommended configuration; no reference benchmark"),
         Preset("max_accuracy", "vina-gpu", {"thread": 10000, "num_modes": 9}, None, UNVERIFIED,
-               "upstream advises under 10000 lanes; never run on a Ligandry computer"),
+               "upstream advises under 10000 lanes; no reference benchmark"),
     ),
     "boltz2": (
         Preset("fast_triage", "boltz2", {"recycling_steps": 1, "sampling_steps": 100, "diffusion_samples": 1,
                                          "diffusion_samples_affinity": 1, "sampling_steps_affinity": 100,
                                          "use_potentials": False}, None, UNVERIFIED,
-               "never run on a Ligandry computer; expect extra noise in the binder probability (engine-params.md 3.4.2)"),
+               "no reference benchmark; expect extra noise in the binder probability (engine-params.md 3.4.2)"),
         Preset("balanced", "boltz2", {"recycling_steps": 3, "sampling_steps": 200, "diffusion_samples": 1,
                                       "diffusion_samples_affinity": 5, "sampling_steps_affinity": 200,
                                       "use_potentials": False}, None, UNVERIFIED,
-               "the authors' reference configuration; never run on a Ligandry computer"),
+               "the authors' reference configuration; no reference benchmark"),
         Preset("max_accuracy", "boltz2", {"recycling_steps": 5, "sampling_steps": 200, "diffusion_samples": 5,
                                           "diffusion_samples_affinity": 5, "sampling_steps_affinity": 200,
                                           "use_potentials": True}, None, UNVERIFIED,
-               "for a final shortlist, not for libraries; never run on a Ligandry computer"),
+               "for a final shortlist, not for libraries; no reference benchmark"),
     ),
     "dynamicbind": (
         Preset("fast_triage", "dynamicbind", {"samples_per_complex": 5, "savings_per_complex": 1, "inference_steps": 20},
-               None, UNVERIFIED, "never run on a Ligandry computer (engine-params.md 3.5.2)"),
+               None, UNVERIFIED, "no reference benchmark (engine-params.md 3.5.2)"),
         Preset("balanced", "dynamicbind", {"samples_per_complex": 10, "savings_per_complex": 3, "inference_steps": 20},
-               None, UNVERIFIED, "upstream DynamicBind configuration with the script's default sample count; never run on a Ligandry computer"),
+               None, UNVERIFIED, "upstream DynamicBind configuration with the script's default sample count; no reference benchmark"),
         Preset("max_accuracy", "dynamicbind", {"samples_per_complex": 40, "savings_per_complex": 10, "inference_steps": 20},
-               None, UNVERIFIED, "for a shortlist; never run on a Ligandry computer"),
+               None, UNVERIFIED, "for a shortlist; no reference benchmark"),
     ),
     # CellGemma has no fast preset: one sampled answer is already the cheapest the model card describes.
     "cellgemma": (
         Preset("balanced", "cellgemma", {"n_samples": 1}, None, UNVERIFIED,
-               "the model card's own settings: one sampled answer at temperature 0.7; never run on a Ligandry computer"),
+               "the model card's own settings: one sampled answer at temperature 0.7; no reference benchmark"),
         Preset("max_accuracy", "cellgemma", {"n_samples": 5}, None, UNVERIFIED,
-               "averages five sampled answers to smooth the sampling noise, at five times the time; whether it agrees better with real cells was not measured; "
-               "never run on a Ligandry computer"),
+               "averages five sampled answers to reduce sampling noise. Agreement with real cells has not been assessed. "
+               "no reference benchmark"),
     ),
 }
 

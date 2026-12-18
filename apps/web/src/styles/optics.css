@@ -109,3 +109,15 @@
   from { transform: translateY(3px); }
   to { transform: translateY(0); }
 }
+
+/* Only the edge with more text has a depth mark. The local masks scroll with the text. */
+@media screen and (forced-colors: none) and (prefers-reduced-transparency: no-preference) {
+  [data-sentence-bar] [data-sentence] {
+    padding-inline-end: .5rem;
+    background:
+      linear-gradient(var(--bg-1), var(--bg-1)) top right / .25rem 1.5em local no-repeat,
+      linear-gradient(var(--bg-1), var(--bg-1)) bottom right / .25rem 1.5em local no-repeat,
+      linear-gradient(to bottom, var(--ink-3), transparent) top right / .2rem 1.2em scroll no-repeat,
+      linear-gradient(to top, var(--ink-3), transparent) bottom right / .2rem 1.2em scroll no-repeat;
+  }
+}

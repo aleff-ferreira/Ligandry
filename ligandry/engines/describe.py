@@ -4,8 +4,8 @@ one engine (UX_SPEC 4.4, 7.1).
 `build_doc()` gathers what the engine knows about itself (sentences, scores, honours, device index base, presets),
 what was measured on this computer (the last self-test, the probed limits, the last health check, read from the
 engine's records; a live start-up probe when no record exists, cached in this process and never written by a
-`GET`) and what the host allows (OpenCL, GPU generation), and tags every claim with its evidence. Vina-GPU, Boltz-2
-and DynamicBind were never run on a Ligandry computer, so their documents say `verified: false` and carry no time.
+`GET`) and what the host allows (OpenCL, GPU generation), and tags every claim with its evidence. Engines without a reference
+benchmark (Vina-GPU, Boltz-2, DynamicBind and CellGemma) report `verified: false` and carry no time.
 """
 
 from __future__ import annotations

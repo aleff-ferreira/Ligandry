@@ -98,6 +98,7 @@ def test_unverified_engines_carry_no_time_estimate(scratch):
     for engine_id in ("vina-gpu", "boltz2", "dynamicbind", "cellgemma"):
         doc = build_doc(REGISTRY[engine_id], scratch.prefix, None, scratch.data)
         assert doc["verified"] is False
+        assert all("never run" not in p["basis"] for p in doc["presets"])
         assert doc["timing"]["per_ligand_s"] is None and doc["timing"]["evidence"] == "unverified"
         assert all(p["per_ligand_s"] is None and p["evidence"] == "unverified" for p in doc["presets"])
         assert doc["torsional_term_kcal_per_bond"] is None

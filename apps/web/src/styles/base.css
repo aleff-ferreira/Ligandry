@@ -418,6 +418,68 @@
   transform: none;
 }
 
+/* Keep the plan links in reach when the summary is taller than the available space. */
+[data-sentence-bar] [data-sentence] {
+  overflow: auto;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+  scroll-padding-block: .2em;
+}
+[data-sentence-bar] [data-slot-status]:focus-visible {
+  outline-offset: -1px;
+}
+
+@media (width < 45rem), (height <= 31.25rem) {
+  [data-sentence-bar] .content-gutter {
+    padding-block: .5rem;
+    row-gap: .375rem;
+  }
+  [data-sentence-actions] {
+    gap: .375rem;
+  }
+  [data-sentence-actions] button[data-variant] {
+    min-width: 44px;
+    min-height: 44px;
+    height: auto;
+    padding: .125rem .375rem;
+    gap: .25rem;
+    white-space: normal;
+    line-height: var(--leading-sm);
+  }
+  [data-sentence-actions] > button[data-variant="primary"] {
+    flex: 1 1 7rem;
+    text-wrap: balance;
+  }
+  [data-sentence-bar] :is([data-live-preview], [data-live-preview] dl) {
+    column-gap: .5rem;
+  }
+}
+[data-sentence-bar] [data-live-preview] dl:empty {
+  display: none;
+}
+@media (width < 45rem) {
+  [data-sentence-actions] {
+    width: 100%;
+  }
+}
+@media (height <= 31.25rem) {
+  [data-sentence-bar] .content-gutter {
+    padding-block: .375rem;
+  }
+  [data-sentence-readout] {
+    --sentence-limit: 2lh;
+    flex-basis: 10rem;
+  }
+  [data-sentence-actions] {
+    flex: 1 1 19rem;
+  }
+}
+@media (height <= 31.25rem) and (width >= 56rem) {
+  [data-sentence-actions] {
+    flex-basis: 28rem;
+  }
+}
+
 @media print {
   body {
     overflow: visible;

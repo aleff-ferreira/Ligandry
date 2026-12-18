@@ -10,8 +10,8 @@ The model is loaded once per batch by `cellgemma_worker.py` (run under the engin
 molecule: `response.json`, `predicted_lfc.csv`, or `error.json`. This adapter writes the request, builds the command and reads
 those files back. The plain logic (prompt, parser, decoder, readouts) lives in `ligandry/cellgemma.py`.
 
-Never run on a Ligandry computer with the real weights: the card says so (`unverified`), no time is estimated, and the component
-is marked `verified = false`. docs/design/notes/cellgemma.md lists what to check on the first real run.
+The catalogue has no reference benchmark for these presets. The card remains `unverified`, even after a successful
+run or self-test, and offers no time estimate. See docs/design/notes/cellgemma.md for validation notes.
 """
 
 from __future__ import annotations

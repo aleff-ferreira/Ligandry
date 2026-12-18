@@ -103,7 +103,9 @@ describe('explicit choices when a self-test is unavailable or out of date', () =
     await userEvent.click(use);
     expect(use.getAttribute('aria-checked')).toBe('true');
     expect(screen.getByText('No self-test')).not.toBeNull();
-    expect(document.querySelector('[data-not-verified]')).not.toBeNull();
+    const note = document.querySelector('[data-not-verified]')?.textContent;
+    expect(note).toContain('no benchmark');
+    expect(note).not.toContain('not been run');
     expect(screen.queryByText('Recommended for this computer')).toBeNull();
     expect(document.querySelector('[data-engine-unavailable]')).toBeNull();
   });

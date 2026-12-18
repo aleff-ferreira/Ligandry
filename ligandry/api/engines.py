@@ -240,7 +240,7 @@ class EngineDoc(BaseModel):
     selftest_stale: bool
     usable: bool = Field(description="The engine can be selected for a screen. Input and plan checks still apply.")
     has_selftest: bool = Field(description="A diagnostic self-test exists for this engine.")
-    verified: bool = Field(description="false for engines never run on a Ligandry computer: every claim carries 'Not verified'")
+    verified: bool = Field(description="Whether the catalogue has a reference benchmark. Independent of installation health, self-tests and run history.")
     blocked: Optional[Blocked] = None
     runtime_model: Literal["per_ligand", "batch"]
     ligand_formats: List[str]
