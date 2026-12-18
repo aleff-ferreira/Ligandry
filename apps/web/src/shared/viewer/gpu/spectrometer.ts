@@ -23,7 +23,8 @@ const geometryFormat = 'rgba32float';
 // A dense transparent view can be resolved in smaller rectangles, reusing
 // the node storage. Cap the number of replays, never the layers per pixel.
 const maxGrid = 8;
-const countsBytes = maxGrid * maxGrid * Uint32Array.BYTES_PER_ELEMENT;
+const samples = 4;
+const countsBytes = samples * maxGrid * maxGrid * Uint32Array.BYTES_PER_ELEMENT;
 type Rect = { x: number; y: number; width: number; height: number };
 
 function tiles(width: number, height: number, grid: number): Rect[] {
@@ -67,13 +68,19 @@ async function compile(d: GPUDevice, format: GPUTextureFormat) {
       depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
     });
   }));
-  const composite = await d.createRenderPipelineAsync({
-    label: 'Per-sample transmission',
-    layout: d.createPipelineLayout({ bindGroupLayouts: [scene, gbuffer] }), primitive,
+  const resolveLayout = d.createPipelineLayout({ bindGroupLayouts: [scene, gbuffer] });
+  const fullscreen = (entryPoint: string, target: GPUColorTargetState) => d.createRenderPipelineAsync({
+    label: entryPoint, layout: resolveLayout, primitive,
     vertex: { module, entryPoint: 'screen' },
-    fragment: { module, entryPoint: 'resolve', targets: [{ format }] },
+    fragment: { module, entryPoint, targets: [target] },
   });
-  return { scene, gbuffer, gather, composite };
+  const sum = { srcFactor: 'one', dstFactor: 'one' } as const;
+  const [composite, integrate, finish] = await Promise.all([
+    fullscreen('resolve', { format }),
+    fullscreen('resolve', { format: litFormat, blend: { color: sum, alpha: sum } }),
+    fullscreen('finish', { format }),
+  ]);
+  return { scene, gbuffer, gather, composite, integrate, finish };
 }
 
 type Optics = Awaited<ReturnType<typeof compile>>;
@@ -86,29 +93,46 @@ function targets(d: GPUDevice, pipes: Optics, pixels: number, width: number, hei
   const geometry = texture(geometryFormat);
   const depth = texture('depth32float');
   const make = (size: number, usage: number) => d.createBuffer({ size, usage });
-  const uniforms = make(uniformBytes, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
+  const uniforms = Array.from({ length: samples }, () => make(uniformBytes, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST));
   const lists = make((pixels + 1) * 4, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC);
-  // Shared across the entire sample grid. Check the number of fragments
-  // before presenting the image or accepting the export.
-  const slots = Math.min(Math.max(65536, pixels * 3), Math.floor(d.limits.maxStorageBufferBindingSize / 16));
+  // One sample at a time. Reserve three fragments per pixel, at least
+  // 256 KiB, and replay crowded tiles before publishing a frame.
+  const slots = Math.min(Math.max(16_384, pixels * 3), Math.floor(d.limits.maxStorageBufferBindingSize / 16));
   const pool = make(slots * 16, GPUBufferUsage.STORAGE);
-  const scene = d.createBindGroup({ layout: pipes.scene, entries: [uniforms, lists, pool].map((buffer, binding) => ({ binding, resource: { buffer } })) });
+  const scene = uniforms.map(u => d.createBindGroup({ layout: pipes.scene,
+    entries: [u, lists, pool].map((buffer, binding) => ({ binding, resource: { buffer } })),
+  }));
   const view = [color, geometry, depth].map(t => t.createView());
-  const textures = d.createBindGroup({ layout: pipes.gbuffer, entries: view.slice(0, 2).map((resource, binding) => ({ binding, resource })) });
+  const read = (source: GPUTextureView) => d.createBindGroup({ layout: pipes.gbuffer,
+    entries: [{ binding: 0, resource: source }, { binding: 1, resource: view[1]! }],
+  });
+  const textures = read(view[0]!);
+  let total: { texture: GPUTexture; view: GPUTextureView; textures: GPUBindGroup } | undefined;
   return {
     width, height, view, lists, scene, textures, uniforms, slots, grid: 1,
-    destroy() { for (const object of [color, geometry, depth, lists, pool, uniforms]) object.destroy(); },
+    accumulation() {
+      if (!total) {
+        const target = texture(litFormat);
+        const pixels = target.createView();
+        total = { texture: target, view: pixels, textures: read(pixels) };
+      }
+      return total;
+    },
+    destroy() {
+      total?.texture.destroy();
+      for (const object of [color, geometry, depth, lists, pool, ...uniforms]) object.destroy();
+    },
   };
 }
 
-function uniforms(frame: Frame, scale: number, backdrop: number, refined: boolean) {
+function uniforms(frame: Frame, backdrop: number, refined: boolean) {
   const { palette: p, box } = frame;
   const a = new Float32Array(uniformBytes / 4);
   a.set(frame.view); a.set(frame.proj, 16);
-  a.set([frame.width * scale, frame.height * scale, frame.dpr * scale, scale,
+  a.set([frame.width, frame.height, frame.dpr, 0,
     frame.fogNear, frame.fogFar, frame.slabNear, frame.slabFeather,
-    p.ambient, p.rim, p.fog, Number(p.dark), frame.dotPx * scale, backdrop, Number(refined), Number(p.forced)], 32);
-  if (box) a.set([...box.center, box.faceAlpha, ...box.half, box.edgePx * frame.dpr * scale], 48);
+    p.ambient, p.rim, p.fog, Number(p.dark), frame.dotPx, backdrop, Number(refined), Number(p.forced)], 32);
+  if (box) a.set([...box.center, box.faceAlpha, ...box.half, box.edgePx * frame.dpr], 48);
   a.set(frame.layerAlpha, 56);
   for (let j = 0; j < p.data.length; j += 3) a.set(p.data.subarray(j, j + 3), 68 + j / 3 * 4);
   a.set(p.bg, 68);
@@ -207,29 +231,34 @@ export class Spectrometer {
     const d = this.device;
     const limit = d.limits.maxTextureDimension2D;
     const refined = !!opts.refined;
-    const rate = refined && width * height <= 1350000 && Math.max(width, height) * 2 <= limit ? 2 : 1;
-    const w = width * rate, h = height * rate;
-    if ((w * h + 1) * 4 > d.limits.maxStorageBufferBindingSize || Math.max(w, h) > limit) throw Error('Frame exceeds WebGPU limits');
-    if (!this.target || this.target.width < w || this.target.height < h || this.target.width * this.target.height > 6 * w * h) {
+    const pixels = width * height;
+    if ((pixels + 1) * 4 > d.limits.maxStorageBufferBindingSize || Math.max(width, height) > limit) throw Error('Frame exceeds WebGPU limits');
+    if (!this.target || this.target.width < width || this.target.height < height || this.target.width * this.target.height > 6 * pixels) {
       this.target?.destroy();
-      this.target = targets(d, this.pipes, w * h, w, h);
+      this.target = targets(d, this.pipes, pixels, width, height);
     }
     const t = this.target;
-    d.queue.writeBuffer(t.uniforms, 0, uniforms(frame, rate, opts.transparent ? -1 : Number(!exportImage), refined));
+    const total = refined ? t.accumulation() : null;
+    const count = total ? samples : 1;
+    const data = uniforms(frame, opts.transparent ? -1 : Number(!exportImage), refined);
+    for (let i = 0; i < count; i++) {
+      data[35] = total ? i + 1 : 0;
+      d.queue.writeBuffer(t.uniforms[i]!, 0, data);
+    }
     const revision = ++this.revision;
     if (box) {
       if (!this.edges) this.edges = this.upload('rod', box.edges);
       else d.queue.writeBuffer(this.edges.buffer, 0, box.edges.buffer, box.edges.byteOffset, box.edges.byteLength);
     }
     const full = { x: 0, y: 0, width, height };
-    const gather = (encoder: GPUCommandEncoder, tile: Rect, clear: boolean) => {
+    const gather = (encoder: GPUCommandEncoder, tile: Rect, clear: boolean, scene: GPUBindGroup) => {
       const pass = encoder.beginRenderPass({
         colorAttachments: t.view.slice(0, 2).map(view => ({ view, loadOp: clear ? 'clear' : 'load', storeOp: 'store' })),
         depthStencilAttachment: { view: t.view[2]!, depthLoadOp: 'clear', depthClearValue: 1, depthStoreOp: 'discard' },
       });
-      pass.setViewport(0, 0, w, h, 0, 1);
-      pass.setScissorRect(tile.x * rate, tile.y * rate, tile.width * rate, tile.height * rate);
-      pass.setBindGroup(0, t.scene);
+      pass.setViewport(0, 0, width, height, 0, 1);
+      pass.setScissorRect(tile.x, tile.y, tile.width, tile.height);
+      pass.setBindGroup(0, scene);
       const draw = ({ shape, buffer, indices, count }: Batch) => {
         pass.setPipeline(this.pipes.gather[shape]);
         pass.setVertexBuffer(0, buffer);
@@ -251,37 +280,50 @@ export class Spectrometer {
     const read = transfer?.buffer ?? this.spare.pop() ?? d.createBuffer({ size: countsBytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     const end = transfer ? transfer.bytesPerRow * height : 0;
     let grid = t.grid;
-    let first = true;
     try {
       for (;;) {
         const encoder = d.createCommandEncoder();
         const areas = grid === 1 ? [full] : tiles(width, height, grid);
-        const bytes = (1 + w * h) * 4;
-        if (grid > 1 && first) {
-          // Establish full-resolution opaque neighbours across tile edges.
-          // On a retry this data is already valid from the original pass.
-          encoder.clearBuffer(t.lists, 0, bytes);
-          gather(encoder, full, true);
-        }
+        const bytes = (1 + pixels) * 4;
         const view = out.createView();
-        for (const [i, area] of areas.entries()) {
-          // The rectangles are disjoint. Clear heads once, the allocator
-          // for each tile. Keep the same global rays and sampling positions.
-          encoder.clearBuffer(t.lists, 0, i === 0 ? bytes : 4);
-          gather(encoder, area, grid === 1);
-          const blend = encoder.beginRenderPass({ colorAttachments: [{ view, loadOp: i === 0 ? 'clear' : 'load', storeOp: 'store' }] });
-          blend.setScissorRect(area.x, area.y, area.width, area.height);
-          blend.setPipeline(this.pipes.composite);
-          blend.setBindGroup(0, t.scene);
-          blend.setBindGroup(1, t.textures);
-          blend.draw(4);
-          blend.end();
-          encoder.copyBufferToBuffer(t.lists, 0, read, end + 4 * i, 4);
+        // Each ray sees its own full depth field and sorted fragments. Reuse
+        // the working set and accumulate only resolved, premultiplied light.
+        // All passes belong to this frame. No prior camera or pose is sampled.
+        for (let sample = 0; sample < count; sample++) {
+          const scene = t.scene[sample]!;
+          if (grid > 1) {
+            // Establish all opaque neighbours before resolving across tile edges.
+            encoder.clearBuffer(t.lists, 0, bytes);
+            gather(encoder, full, true, scene);
+          }
+          for (const [i, area] of areas.entries()) {
+            encoder.clearBuffer(t.lists, 0, i === 0 ? bytes : 4);
+            gather(encoder, area, grid === 1, scene);
+            const index = sample * areas.length + i;
+            const blend = encoder.beginRenderPass({ colorAttachments: [
+              { view: total?.view ?? view, loadOp: index === 0 ? 'clear' : 'load', storeOp: 'store' },
+            ] });
+            blend.setScissorRect(area.x, area.y, area.width, area.height);
+            blend.setPipeline(total ? this.pipes.integrate : this.pipes.composite);
+            blend.setBindGroup(0, scene);
+            blend.setBindGroup(1, t.textures);
+            blend.draw(4);
+            blend.end();
+            encoder.copyBufferToBuffer(t.lists, 0, read, end + 4 * index, 4);
+          }
+        }
+        if (total) {
+          const finish = encoder.beginRenderPass({ colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store' }] });
+          finish.setPipeline(this.pipes.finish);
+          finish.setBindGroup(0, t.scene[0]!);
+          finish.setBindGroup(1, total.textures);
+          finish.draw(4);
+          finish.end();
         }
         if (transfer) encoder.copyTextureToBuffer({ texture: out }, transfer, [width, height]);
         d.queue.submit([encoder.finish()]);
         await read.mapAsync(GPUMapMode.READ);
-        const counts = new Uint32Array(read.getMappedRange(end, 4 * areas.length));
+        const counts = new Uint32Array(read.getMappedRange(end, 4 * areas.length * count));
         const peak = Math.max(...counts);
         if (peak <= t.slots) {
           if (grid > 1 && revision === this.revision && counts.reduce((a, b) => a + b, 0) < 0.7 * t.slots) t.grid = 1;
@@ -293,7 +335,6 @@ export class Spectrometer {
           if (exportImage) throw Error('View changed during transparency export');
           return false;
         }
-        first = false;
         read.unmap();
       }
     } finally {

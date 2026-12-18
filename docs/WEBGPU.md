@@ -10,7 +10,8 @@ A one-pixel colour check detects compositors that cannot present the swap chain.
 - The nearest solid sample writes linear colour and a floating-point normal and distance. Translucent fragments are stored in per-sample linked lists, following the [WebGPU A-buffer example](https://webgpu.github.io/webgpu-samples/?sample=a-buffer). Each node holds a 32-bit distance, next index and four half floats.
 - The second pass orders visible fragments front to back by distance with deterministic ties. It accumulates premultiplied radiance and remaining transmission in linear light. Solid geometry terminates visibility. The box edges retain the bench's deliberately dimmed through-object annotation. Transparent PNGs resolve coverage before conversion to straight-alpha sRGB.
 - Short paired depth taps estimate contact darkening and a directional trace softens contact shadows at rest. A local approximation of [indirect light](https://www.iryoku.com/downloads/Practical-Realtime-Strategies-for-Accurate-Indirect-Occlusion.pdf) uses neighbour luminance to preserve the distinction between scientific colour classes. Screen-space visibility can miss hidden or off-screen blockers. These effects never contribute to a contact classification, a score or a distance.
-- Interaction uses one sample per output pixel. A settled frame uses four samples up to 1,350,000 output pixels when the device dimensions permit it. Larger frames retain native sampling with the refined lighting pass. The viewer schedules no continuous convergence loop.
+- During manipulation each pixel receives a centred ray. On settling, the renderer evaluates four rays at offsets (−1, −3), (3, −1), (1, 3) and (−3, 1) in eighths of an output pixel. Each pass has its own opaque depth field and sorted transparent layers. The renderer reuses scratch storage at output resolution, adds premultiplied light and coverage in an RGBA16F texture, then converts the result to sRGB once. This works above the earlier 1.35 megapixel cut-off. No previous camera state or pose enters a sample. No further frames are scheduled while idle.
+- Both renderers follow [changes in display density](https://developer.mozilla.org/en-US/docs/Web/API/Window/devicePixelRatio) even when the CSS size stays fixed. The canvas can use up to 4× on small displays. Resolution above 2× is limited to 2,073,600 pixels and 4,096 pixels on either axis. Larger canvases keep the prior 2× ceiling. A 325 × 256 CSS pixel view on a 3× display now uses 975 × 768 physical pixels.
 
 ## Inspect a continuous surface
 
@@ -41,34 +42,48 @@ for renderer in webgl2 webgpu; do
 done
 LIGANDRY_POWER=low-power LIGANDRY_RENDERER=webgpu node scripts/benchmark-viewer.mjs > low-power.json
 LIGANDRY_PACED=1 LIGANDRY_RENDERER=webgpu node scripts/benchmark-viewer.mjs > intervals.json
+export LIGANDRY_RENDERER=webgpu LIGANDRY_PROBE=1
+LIGANDRY_REFINED=1 node scripts/benchmark-viewer.mjs > settled.json
+export LIGANDRY_TR_1080P=1 LIGANDRY_FRAMES=3600
+LIGANDRY_PACED=1 node scripts/benchmark-viewer.mjs > sustained.json
+LIGANDRY_STREAM=1 node scripts/benchmark-viewer.mjs > streaming.json
+# With an X display, also test the windowed Vulkan path.
+LIGANDRY_HEADED=1 LIGANDRY_STREAM=1 node scripts/benchmark-viewer.mjs > windowed.json
 ```
 
-The transparency check uses synthetic primitives and an independent CPU compositing calculation. It checks all bytes after reversing draw order, opaque occlusion, transparent export, empty background and one device-loss notification. A dense 16-layer case forces a retry and checks the number of canvas updates and the displayed pixel. An odd-sized shaded frame with a depth discontinuity checks for seams across a forced 3 × 3 grid. The benchmark reports raw samples, adapter, renderer and test mode for three scenes and three viewport sizes. Synchronized WebGPU measurements wait for completion including any presentation copy. GL waits on a one-pixel readback. Different transfer costs limit direct comparison. Animation-frame intervals quantify browser cadence separately. Inspect the actual adapter on each machine. A low-power preference can select the same discrete GPU.
+The transparency check uses synthetic primitives and an independent CPU compositing calculation. It checks all bytes after reversing draw order, opaque occlusion, transparent export, empty background and one device-loss notification. A second calculation checks the alpha of a sphere at the four individual ray offsets. The test clears the scene and requires byte-identical output on replay. A dense 16-layer case forces a retry and checks the number of canvas updates and the displayed pixel. An odd-sized shaded frame with a depth discontinuity checks for seams across a forced 3 × 3 grid. The benchmark reports raw samples, adapter, renderer and test mode for three scenes and three viewport sizes. The harness isolates renderer modules from development shell reloads, waits for the test document to paint and aborts on context loss. Synchronized WebGPU measurements wait for completion including the presentation copy in copy mode. The synchronized loop verifies every presentation and waits for the final direct swap-chain copy to complete. It cannot measure physical display scanout. GL waits on a one-pixel readback. Different transfer costs limit direct comparison. Animation-frame intervals quantify browser cadence separately. Inspect the actual adapter on each machine. A low-power preference can select the same discrete GPU.
 
 The probe benchmark uses the same renderer, frames, camera and structures with the pocket section enabled. It times CPU construction separately. GPU p95 excludes mesh creation and upload. For pacing, combine `LIGANDRY_PROBE=1` with `LIGANDRY_PACED=1`. CI exercises the surface switch, idle frame count, accessible labels, phone controls, context restoration and interrupted construction. The geometry tests include a single sphere, paired spheres with and without a neck, consistent winding, translation and occlusion on both sides of a cut.
 
+The streaming test runs at the browser’s animation-frame cadence. It preserves the viewer’s normal limit of three in-flight frames. It records time to canvas submission, including the CPU copy on the copy path. In direct mode the final GPU copy can still be in flight. The report separates submissions delayed by back pressure, superseded images and distinct canvas changes observed at frame boundaries. It records a null duration for a missed presentation. Check the counts alongside the timings. Use a fresh profile and record the actual adapter, driver, browser, presentation mode, concurrent load and display configuration.
+
 ## Workstation measurements
 
-On the RTX 4090 with Chromium 156, Linux, Vulkan and copy presentation, 240 synchronized interaction frames per case gave the following p95 times in milliseconds.
+On an RTX 4090 with Chromium 156, Linux and Vulkan copy presentation, each entry below is p95 in milliseconds for 240 synchronized draws. The settled column repeats the moving camera sequence with all four rays per image to measure refinement cost. In use only the last view needs that work.
 
-| Scene | Receptor atoms | 640 × 400 | 1440 × 900 | 1920 × 1080 |
-| --- | ---: | ---: | ---: | ---: |
-| Helix | 241 | 3.1 | 4.2 | 5.0 |
-| Medium | 3,600 | 3.0 | 4.8 | 8.4 |
-| TR | 14,938 | 3.2 | 4.5 | 6.0 |
+| Scene | Atoms | Backbone at 640 × 400 | 1440 × 900 | 1920 × 1080 | Probe at 640 × 400 | 1440 × 900 | 1920 × 1080 | Settled probe at 1920 × 1080 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Helix | 241 | 2.9 | 4.4 | 6.2 | 3.3 | 5.6 | 7.7 | 8.8 |
+| Medium | 3,600 | 5.0 | 5.7 | 10.0 | 3.2 | 6.4 | 8.0 | 10.4 |
+| TR | 14,938 | 3.9 | 8.4 | 10.6 | 3.1 | 5.3 | 8.0 | 14.2 |
 
-A second, animation-frame-paced run averaged 60 Hz in all nine cases. Completion p95 ranged from 3.1 to 8.4 ms. Browser frame intervals measured 16.7 ms at p95, right at the refresh limit. A result strictly below 16.7 ms is still unverified. WebGL 2 with a one-pixel synchronization read measured 0.5–1.4 ms at p95 in a separate 120-frame run.
+The two synthetic scenes and bundled TR fixture respectively produced 171,246, 897,566 and 445,972 triangles at 0.24, 0.40 and 0.64 Å spacing. The probe kernel ran in 304, 1,091 and 727 ms, excluding message dispatch, module loading and upload. WebGL 2 with one-pixel synchronization measured 0.9–1.9 ms at p95 across the nine probe views.
 
-The 16-layer centre pixel was RGBA (218, 123, 89, 255) on NVIDIA and SwiftShader, matching the CPU reference. Reversing the draw order changed zero bytes. A dense 16-layer image triggered a 2 × 2 retry and was presented once. The dense draw-order comparison and the lit tile seam check both changed zero bytes. Both power preferences selected NVIDIA Lovelace. An integrated GPU, sustained client rendering under competing compute loads and a direct hardware swap chain remain unqualified.
+At 975 × 768, the explicitly allocated WebGPU targets, heads and node storage for a settled image dropped from 219.4 to 62.8 MiB. At 1440 × 900 they dropped from 286.2 to 108.8 MiB. These estimates count the actual allocation dimensions and the adapter’s storage cap. They exclude driver allocations, meshes, uniforms, display and staging copies. The new four-ray resolve costs more work at large sizes that previously used one ray.
 
-## Probe surface measurements
+### Sustained rotation
 
-The same host and browser drew 240 synchronized frames for each view. The counts include a synthetic helix, a larger synthetic receptor and the bundled TR fixture. Geometry build times measure the worker algorithm in the benchmark, excluding message dispatch, module loading and upload.
+These are separate runs of the TR probe at 1920 × 1080. Each used 12 warm-up frames and 3,600 measured presentations. The synchronized test serializes the draws. The client’s graphics device renders the view, independent of the device selected for the compute job.
 
-| Scene | Grid (Å) | Triangles | Build (ms) | WebGPU p95 at 640 × 400 (ms) | 1440 × 900 | 1920 × 1080 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Helix | 0.24 | 171,246 | 319.5 | 4.0 | 5.1 | 6.3 |
-| Medium | 0.40 | 897,566 | 1164.8 | 4.7 | 6.2 | 9.6 |
-| TR | 0.64 | 445,972 | 776.8 | 3.5 | 5.9 | 8.3 |
+| GPU | Chromium | Presentation | Completion p95 (ms) | Frame interval p95 (ms) | Browser Hz | Intervals over 20 ms |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| RTX 4070 Ti | 158 | Copy | 10.7 | 16.8 | 60.00 | 0 |
+| RTX A5500 | 145 | Copy | 9.6 | 16.7 | 60.00 | 0 |
+| RTX 4090 | 156 | Copy | 10.6 | 16.7 | 60.00 | 0 |
+| RTX 4090 | 156 | Direct, Xvfb | 23.9 | 33.4 | 50.41 | 647 |
 
-WebGL 2 with a one-pixel synchronization read measured 1.9–3.7 ms across these probe views. A separate browser-paced WebGPU pass recorded 59.51–60.00 Hz with two intervals over 20 ms in 2,160 samples. A concurrent workload made a measurable difference. Under contention three of nine WebGPU cases exceeded the 16.7 ms completion target, with the TR view reaching 21.6 ms at 1080p. Neither a particular workstation nor a GPU memory floor guarantees a frame rate for an end user's browser.
+With ordinary asynchronous interaction on that windowed Vulkan path, all 3,600 frames reached the canvas. Submission took 13.4 ms at p95. The browser ran at 59.97 Hz with 3,556 distinct updates observed at frame boundaries (59.24 per second). Frame intervals were 16.7 ms at p95. A second synchronized direct run with competing compute work reached 51.50 Hz and 21.4 ms completion p95. An earlier copy-mode contention test reached 21.6 ms. The display stacks, machines and workloads differ, so these numbers cannot rank GPUs or establish a guaranteed frame rate. The strict sub-16.7 ms frame interval target remains open. All measured hardware adapters were discrete, including the low-power request. Xvfb exercises the hardware swap chain without verifying a physical monitor.
+
+### Transparency checks
+
+The 16-layer centre pixel was RGBA (218, 123, 89, 255) on NVIDIA copy and direct paths and SwiftShader, matching the CPU reference. Reversing draw order changed zero bytes. A dense 16-layer image triggered a 2 × 2 retry and was presented once. The dense draw-order comparison and the lit 3 × 3 seam check both changed zero bytes. All 140 partially covered pixels in the silhouette check matched the independent calculation within one alpha level out of 255. The scene replay was byte-identical.
