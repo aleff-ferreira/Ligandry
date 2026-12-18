@@ -1,4 +1,5 @@
 """Regression tests for the pool without SSH, credentials or NVIDIA hardware."""
+import ast
 import contextlib
 import json
 import os
@@ -190,6 +191,25 @@ class AdmissionTests(WorkingDirectory):
         self.assertNotIn("SSH_AUTH_SOCK", args)
 
 
+class WaitTests(WorkingDirectory):
+    def test_a_machine_selection_waits_for_the_limit_the_operator_set_and_for_no_other(self):
+        """A job pinned to one machine used to give up after 15 minutes whatever was configured. It now waits like any other job: `reserve` gets the
+        configured wait (nothing when none is set) and nothing else."""
+        tree = ast.parse(Path(compute.__file__).read_text())
+        calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "reserve"]
+        self.assertTrue(calls)
+        self.assertEqual([ast.unparse(keyword.value) for call in calls for keyword in call.keywords if keyword.arg == "wait"], ["wait_limit"])
+
+    def test_waiting_for_the_selected_machine_ends_only_when_the_person_cancels(self):
+        reply, peer = socket.socketpair(type=socket.SOCK_SEQPACKET)
+        with reply, peer, ThreadPoolExecutor() as pool:
+            waiting = pool.submit(compute.reserve, None, reply, 512, None, lambda: None, wait=None, remote_only=True)
+            time.sleep(1.2)                                                      # longer than the polling interval: it is still asking
+            self.assertFalse(waiting.done())
+            peer.close()
+            self.assertFalse(waiting.result(timeout=3))
+
+
 class ContractTests(WorkingDirectory):
     def test_only_explicit_commands_and_scalar_settings(self):
         for engine, suspect in (
@@ -302,6 +322,39 @@ class BrokerTests(WorkingDirectory):
             node.command("gnina", probe=1)
         with self.assertRaises(wire.ProtocolError):
             node.command("other")
+
+    def test_a_run_lasts_as_long_as_its_engine_and_a_status_check_is_waited_for_briefly(self):
+        node = broker.Node("worker", "192.0.2.1", self.root, ("gnina",), self.runtime)
+        lease = {"ok": True, "engine": "gnina", "node": node.name, "version": wire.VERSION, "runtime": node.runtime, "gpu": card(), "verified_at": int(time.time())}
+        status = {"ok": True, "version": wire.VERSION, "node": node.name, "runtime": node.runtime, "gpus": [], "engines": ["gnina"]}
+        waits = []
+
+        class Ssh:
+            def __init__(self, command, stdin=None, stdout=None, **_):
+                wire.put(stdout.fileno(), lease if command[-1].startswith("v1 run") else status)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def wait(self, timeout=None):
+                waits.append(timeout)
+                return 0
+
+            def poll(self):
+                return 0
+
+            def kill(self):
+                pass
+
+        with patch.object(broker.subprocess, "Popen", Ssh):
+            with broker.connection(node, "gnina") as (header, _):
+                self.assertTrue(header["ok"])
+            with broker.connection(node) as (header, _):
+                self.assertTrue(header["ok"])
+        self.assertEqual(waits, [None, 5])                                       # no limit on a run; five seconds for a status check
 
     def test_failover_and_one_shot_channel(self):
         nodes = [broker.Node(name, "192.0.2.1", self.root, ("gnina",), self.runtime) for name in ("offline", "available")]

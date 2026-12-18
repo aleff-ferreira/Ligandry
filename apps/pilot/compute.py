@@ -208,7 +208,7 @@ def serve(control, confine, ipc):
 
             try:
                 assignment = reserve(gpu, reply, MINIMUM[engine_id], log, dispatch,
-                                     wait=wait_limit or (900 if pin.node else None), remote_only=remote_only,
+                                     wait=wait_limit, remote_only=remote_only,
                                      local_check=local_ready if pool or local_only else None)
                 if not assignment:
                     continue

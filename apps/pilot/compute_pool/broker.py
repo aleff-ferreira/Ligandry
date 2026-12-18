@@ -105,7 +105,9 @@ def connection(node, engine=None, *, probe=None, target=""):
                 validate_identity(node, header, engine)
             yield header, stream
             stream.close()
-            process.wait(timeout=1300 if engine and header.get("ok") else 5)
+            # A run lasts as long as its engine: ssh ends when the worker finishes, or when the stream closes (cancellation: the worker
+            # treats end of file as a stop). Nothing here ends it earlier; a status check or a refused lease is only waited for briefly.
+            process.wait(timeout=None if engine and header.get("ok") else 5)
         finally:
             stream.close()
             if process.poll() is None:
