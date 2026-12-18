@@ -37,6 +37,7 @@ import { MEASURE_ATOMS, candidateOrder, measurementOf, stepIndex, type Candidate
 import { vdistance, vdot, vlength } from './math';
 import { niceScaleBar, TRIAD_RADIUS } from './overlay';
 import { buildPalette, ENGINE_SLOT, SLOT, slotColor, type Palette } from './palette';
+import { RAMP_STEPS } from './ramp';
 import { poseNames } from './poseNames';
 import { rolesKey } from './roles';
 import { pickNearest } from './picking';
@@ -156,6 +157,8 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     ['--viewer-pose-alt', SLOT.CARBON_POSE_ALT],
     ['--viewer-pose-reference', SLOT.CARBON_POSE_REFERENCE],
     ['--viewer-peptide-reference', SLOT.CARBON_PEPTIDE_REFERENCE],
+    // The magnitude ramp, quiet end first: the legend draws exactly these steps.
+    ...Array.from({ length: RAMP_STEPS }, (_, k): [string, number] => [`--viewer-ramp-${k}`, SLOT.RAMP0 + k]),
   ];
   const publishSwatches = (): void => {
     for (const [name, slot] of SWATCHES) {
@@ -169,7 +172,11 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
   // ---- scene state ------------------------------------------------------------------------------------------------
   let input: StageInput | null = null;
   let receptorText: string | null = null;
+  /** What the receptor was last built coloured by (the range of the ramp), as a key: another key is another build. */
+  let receptorColour = '';
   let receptorStructure: Structure | null = null;
+  /** The text `receptorStructure` was read from. */
+  let receptorBuiltFrom: string | null = null;
   let receptor: ReceptorBuild | null = null;
   let pocket: PartData | null = null;
   let pocketInfo = { names: [] as string[], count: 0, capped: false };
@@ -552,10 +559,15 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     return { changed, rolesOnly, renamed };
   }
 
+  const colourKey = (by: StageInput['colorBy']): string => (by ? `${by.min}|${by.max}` : '');
+
   function rebuildReceptor(text: string | null): void {
     receptorText = text;
-    receptorStructure = text ? parseStructure(text) : null;
-    receptor = receptorStructure && receptorStructure.count > 0 ? buildReceptor(receptorStructure) : null;
+    receptorColour = colourKey(input?.colorBy);
+    // The file is read again only when it is another file: a change of colour keeps the structure it already read.
+    if (!receptorStructure || text !== receptorBuiltFrom) receptorStructure = text ? parseStructure(text) : null;
+    receptorBuiltFrom = text;
+    receptor = receptorStructure && receptorStructure.count > 0 ? buildReceptor(receptorStructure, input?.colorBy ?? null) : null;
     candidates = null;                                  // the keyboard walk includes the receptor's hetero atoms
     renderer?.setPart('receptor', receptor ? receptor.part : null);
   }
@@ -728,7 +740,11 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
 
   const describePick = (info: PickInfo): string => {
     const xyz = { x: formatDecimal(info.xyz[0], 2), y: formatDecimal(info.xyz[1], 2), z: formatDecimal(info.xyz[2], 2) };
-    if (info.kind === 'residue') return copy('ui.viewer.pick_residue', { residue: info.residue, chain: info.chain, ...xyz });
+    if (info.kind === 'residue') {
+      const by = input?.colorBy;
+      const where = copy('ui.viewer.pick_residue', { residue: info.residue, chain: info.chain, ...xyz });
+      return by && info.value !== null && info.value !== undefined ? `${where} ${copy('ui.viewer.pick_value', { label: by.label, value: formatDecimal(info.value, 2), unit: by.unit })}` : where;
+    }
     if (info.pose) return copy('ui.viewer.pick_pose_atom', { element: info.element, atom: info.atom, pose: poseName(info.pose), ...xyz });
     return copy('ui.viewer.pick_atom', { element: info.element, atom: info.atom, residue: info.residue, chain: info.chain, ...xyz });
   };
@@ -1247,7 +1263,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
       input = next;
       let sceneChanged = false;
       let reframe = previous === null;
-      if (previous === null || next.structureText !== receptorText) {
+      if (previous === null || next.structureText !== receptorText || colourKey(next.colorBy) !== receptorColour) {
         const before = receptor ? { center: receptor.part.center, radius: receptor.part.radius } : null;
         rebuildReceptor(next.structureText);
         sceneChanged = true;

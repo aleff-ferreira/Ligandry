@@ -1,7 +1,9 @@
 /* Forced colours (8.2 rule 5): surfaces map to Canvas, text to CanvasText, focus and selection to Highlight.
    Engine marks, state shapes and the bond encoding already carry shape and text, so nothing here adds meaning. */
 @media (forced-colors: active) {
-  :root {
+  /* Match explicit theme selectors as well as the system default. */
+  :root:not([data-theme]),
+  :root[data-theme] {
     --bg-canvas: Canvas;
     --bg-1: Canvas;
     --bg-2: Canvas;
@@ -28,10 +30,27 @@
     border: 1px solid CanvasText;
   }
   [aria-selected="true"],
-  [data-selected="true"] {
+  [data-selected="true"]:not([data-review-card]) {
     forced-color-adjust: none;
     background: Highlight;
     color: HighlightText;
+  }
+  /* A whole review card contains labels, buttons and nested instruments.
+     Let the OS colour each one and mark the current card at its edge. */
+  [data-review-card][data-selected="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+  .bg-ink.text-canvas,
+  button[data-variant="primary"] {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
+  .app-rail a[href="/screens/new"] {
+    color: LinkText;
+    background: Canvas;
+    border-color: LinkText;
   }
   .engine-bar,
   .state-mark {
@@ -66,7 +85,7 @@
     box-shadow: none;
     border-color: CanvasText;
   }
-  button[data-variant="primary"]::after {
+  :is(button, a)[data-variant="primary"]::after {
     display: none;
   }
 }

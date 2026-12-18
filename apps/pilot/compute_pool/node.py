@@ -157,9 +157,9 @@ def main():
         signal.signal(sig, interrupted)
     signal.alarm(25)
     cmd = os.environ.get("SSH_ORIGINAL_COMMAND", "")
-    match = re.fullmatch(r"v1 (status|run ([a-z0-9-]+)|probe ([0-9]{1,2})(?: (boltz2|dynamicbind|cellgemma))?)", cmd)
+    match = re.fullmatch(r"v1 (status|run ([a-z0-9-]+)(?: (0|[1-9][0-9]?) ([0-9a-f]{16}))?|probe ([0-9]{1,2})(?: (boltz2|dynamicbind|cellgemma))?)", cmd)
     wire.require(match)
-    _, engine, index, model = match.groups()
+    _, engine, pinned, tag, index, model = match.groups()
     wire.require(engine is None or engine in MINIMUM)
     config = json.loads((HERE / "config.json").read_bytes())
     base = Path(config["base"])
@@ -176,6 +176,8 @@ def main():
         return
     if index is not None:
         cards = [card for card in cards if card["index"] == int(index)]
+    if pinned is not None:
+        cards = [card for card in cards if card["index"] == int(pinned) and inventory.device_tag(card) == tag]
     card, lease = inventory.reserve(jobs, cards, engine or "autodock-gpu")
     if lease is None:
         wire.put(1, {"ok": False, "reason": "busy"})

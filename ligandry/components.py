@@ -31,7 +31,7 @@ PROFILES: Dict[str, List[str]] = {
     "starter": ["core", "rdkit-meeko", "autogrid4", "autodock-gpu", "sample-data"],
     "minimal": ["core"],
     "docking": ["core", "rdkit-meeko", "openbabel", "autodock-gpu", "autogrid4", "vina-gpu", "gnina"],
-    "full": ["core", "rdkit-meeko", "openbabel", "s4pred", "seqkit", "pose-validity", "autodock-gpu",
+    "full": ["core", "rdkit-meeko", "openbabel", "s4pred", "seqkit", "pose-validity", "cabs-flex", "autodock-gpu",
              "autogrid4", "vina-gpu", "gnina", "boltz2", "dynamicbind", "cellgemma", "backend-ssh",
              "backend-slurm", "backend-container", "sample-data"],
     "hpc-worker": ["core", "rdkit-meeko", "openbabel", "autodock-gpu", "autogrid4", "vina-gpu",
@@ -42,10 +42,11 @@ PROFILES: Dict[str, List[str]] = {
     "boltz2": ["core", "rdkit-meeko", "boltz2", "sample-data"],
     "dynamicbind": ["core", "rdkit-meeko", "dynamicbind", "sample-data"],
     "cellgemma": ["core", "rdkit-meeko", "cellgemma"],
+    "cabs-flex": ["core", "cabs-flex"],
 }
 PROFILE_ENGINE: Dict[str, Optional[str]] = {"starter": "autodock-gpu", "minimal": None, "docking": None, "full": None, "hpc-worker": None,
                                             "example_only": None, "gnina": "gnina", "boltz2": "boltz2", "dynamicbind": "dynamicbind",
-                                            "cellgemma": "cellgemma"}
+                                            "cellgemma": "cellgemma", "cabs-flex": None}
 PROFILE_TITLES: Dict[str, Tuple[str, str]] = {
     "starter": ("Start docking on this computer",
                 "The launcher, molecule preparation, scoring maps, the cheapest working docking engine for this GPU and the Example data."),
@@ -59,6 +60,8 @@ PROFILE_TITLES: Dict[str, Tuple[str, str]] = {
     "dynamicbind": ("Flexible-protein docking (DynamicBind)", "DynamicBind, which lets the protein move."),
     "cellgemma": ("Predict how cells respond to a molecule (CellGemma)",
                   "CellGemma, its model and decoders (about 20 GB), and molecule preparation. It does not dock and does not use a protein."),
+    "cabs-flex": ("Study how a protein moves and where a peptide binds (CABS-flex)",
+                  "CABS-flex with its Fortran compiler, PyTorch and the cg2all model files (about 3 GB). It runs on the processor and does not dock small molecules."),
 }
 
 

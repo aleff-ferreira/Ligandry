@@ -1,0 +1,357 @@
+{
+ "schema": 1,
+ "kind": "peptide",
+ "versions": {
+  "python": "3.10.22",
+  "cabs": "3.0.26",
+  "openmm": "8.6.1",
+  "numpy": "1.26.4",
+  "mdtraj": "1.10.3",
+  "modeller": false,
+  "engine_prebuilt": true,
+  "cg2all_checkpoint": null
+ },
+ "input": {
+  "sha256": null,
+  "residues": null,
+  "chains": null
+ },
+ "settings": {
+  "preset": "standard",
+  "sampling": {
+   "annealing": 20,
+   "cycles": 50,
+   "steps": 50,
+   "replicas": 1
+  },
+  "seed": 4242,
+  "models": 10,
+  "mode": null,
+  "minimize": true,
+  "restraints": [],
+  "site": null
+ },
+ "command": [
+  "--log",
+  "--no-progress-bar",
+  "-S",
+  "-o",
+  "MCS",
+  "-z",
+  "4242",
+  "-a",
+  "20",
+  "-y",
+  "50",
+  "-s",
+  "50",
+  "-r",
+  "1",
+  "-k",
+  "10",
+  "--aa-rebuild-workers",
+  "4",
+  "--aa-minimize",
+  "true",
+  "-p",
+  "HKLVQLTHKL"
+ ],
+ "timings_s": {
+  "setup": 0.4,
+  "build": 2.2,
+  "sampling": 21.3,
+  "cluster": 3.8,
+  "reconstruct": 38.9,
+  "analyse": 0.3
+ },
+ "total_s": 67.0,
+ "residues": [
+  {
+   "chain": "P",
+   "number": 1,
+   "icode": "",
+   "name": "HIS",
+   "label": "P1",
+   "rmsf_A": 1.11,
+   "peptide": true
+  },
+  {
+   "chain": "P",
+   "number": 2,
+   "icode": "",
+   "name": "LYS",
+   "label": "P2",
+   "rmsf_A": 1.081,
+   "peptide": true
+  },
+  {
+   "chain": "P",
+   "number": 3,
+   "icode": "",
+   "name": "LEU",
+   "label": "P3",
+   "rmsf_A": 1.026,
+   "peptide": true
+  },
+  {
+   "chain": "P",
+   "number": 4,
+   "icode": "",
+   "name": "VAL",
+   "label": "P4",
+   "rmsf_A": 1.241,
+   "peptide": true
+  },
+  {
+   "chain": "P",
+   "number": 5,
+   "icode": "",
+   "name": "GLN",
+   "label": "P5",
+   "rmsf_A": 1.404,
+   "peptide": true
+  },
+  {
+   "chain": "P",
+   "number": 6,
+   "icode": "",
+   "name": "LEU",
+   "label": "P6",
+   "rmsf_A": 1.1,
+   "peptide": true
+  },
+  {
+   "chain": "P",
+   "number": 7,
+   "icode": "",
+   "name": "LEU",
+   "label": "P7",
+   "rmsf_A": 1.098,
+   "peptide": true
+  },
+  {
+   "chain": "P",
+   "number": 8,
+   "icode": "",
+   "name": "THR",
+   "label": "P8",
+   "rmsf_A": 1.049,
+   "peptide": true
+  },
+  {
+   "chain": "P",
+   "number": 9,
+   "icode": "",
+   "name": "THR",
+   "label": "P9",
+   "rmsf_A": 1.057,
+   "peptide": true
+  },
+  {
+   "chain": "P",
+   "number": 10,
+   "icode": "",
+   "name": "THR",
+   "label": "P10",
+   "rmsf_A": 1.919,
+   "peptide": true
+  }
+ ],
+ "rmsf": {
+  "min": 1.026,
+  "median": 1.099,
+  "mean": 1.209,
+  "max": 1.919
+ },
+ "models": [
+  {
+   "n": 1,
+   "file": "models/model_01.pdb",
+   "radius_of_gyration_A": 4.765,
+   "cluster_size": 25,
+   "cluster_fraction": 0.25,
+   "end_to_end_A": 12.361
+  },
+  {
+   "n": 2,
+   "file": "models/model_02.pdb",
+   "ca_rmsd_to_first_A": 1.141,
+   "radius_of_gyration_A": 4.746,
+   "cluster_size": 19,
+   "cluster_fraction": 0.19,
+   "end_to_end_A": 11.846
+  },
+  {
+   "n": 3,
+   "file": "models/model_03.pdb",
+   "ca_rmsd_to_first_A": 1.416,
+   "radius_of_gyration_A": 4.513,
+   "cluster_size": 8,
+   "cluster_fraction": 0.08,
+   "end_to_end_A": 9.357
+  },
+  {
+   "n": 4,
+   "file": "models/model_04.pdb",
+   "ca_rmsd_to_first_A": 1.005,
+   "radius_of_gyration_A": 4.752,
+   "cluster_size": 7,
+   "cluster_fraction": 0.07,
+   "end_to_end_A": 11.905
+  },
+  {
+   "n": 5,
+   "file": "models/model_05.pdb",
+   "ca_rmsd_to_first_A": 0.745,
+   "radius_of_gyration_A": 4.847,
+   "cluster_size": 7,
+   "cluster_fraction": 0.07,
+   "end_to_end_A": 12.716
+  },
+  {
+   "n": 6,
+   "file": "models/model_06.pdb",
+   "ca_rmsd_to_first_A": 1.066,
+   "radius_of_gyration_A": 4.721,
+   "cluster_size": 12,
+   "cluster_fraction": 0.12,
+   "end_to_end_A": 11.756
+  },
+  {
+   "n": 7,
+   "file": "models/model_07.pdb",
+   "ca_rmsd_to_first_A": 1.63,
+   "radius_of_gyration_A": 5.142,
+   "cluster_size": 4,
+   "cluster_fraction": 0.04,
+   "end_to_end_A": 13.128
+  },
+  {
+   "n": 8,
+   "file": "models/model_08.pdb",
+   "ca_rmsd_to_first_A": 2.43,
+   "radius_of_gyration_A": 4.498,
+   "cluster_size": 10,
+   "cluster_fraction": 0.1,
+   "end_to_end_A": 5.801
+  },
+  {
+   "n": 9,
+   "file": "models/model_09.pdb",
+   "ca_rmsd_to_first_A": 1.716,
+   "radius_of_gyration_A": 5.237,
+   "cluster_size": 6,
+   "cluster_fraction": 0.06,
+   "end_to_end_A": 15.287
+  },
+  {
+   "n": 10,
+   "file": "models/model_10.pdb",
+   "ca_rmsd_to_first_A": 1.705,
+   "radius_of_gyration_A": 4.921,
+   "cluster_size": 2,
+   "cluster_fraction": 0.02,
+   "end_to_end_A": 11.838
+  }
+ ],
+ "contacts": {
+  "cutoff_A": 5.0,
+  "min_separation": 4,
+  "models": 10,
+  "pairs": [
+   [
+    0,
+    4,
+    0.8,
+    0
+   ],
+   [
+    0,
+    5,
+    0.2,
+    0
+   ],
+   [
+    0,
+    8,
+    0.1,
+    0
+   ],
+   [
+    0,
+    9,
+    0.1,
+    0
+   ],
+   [
+    1,
+    5,
+    1.0,
+    0
+   ],
+   [
+    1,
+    6,
+    0.1,
+    0
+   ],
+   [
+    1,
+    7,
+    0.1,
+    0
+   ],
+   [
+    1,
+    8,
+    0.6,
+    0
+   ],
+   [
+    1,
+    9,
+    0.8,
+    0
+   ],
+   [
+    2,
+    6,
+    1.0,
+    0
+   ],
+   [
+    3,
+    7,
+    0.7,
+    0
+   ],
+   [
+    3,
+    8,
+    0.2,
+    0
+   ],
+   [
+    4,
+    8,
+    1.0,
+    0
+   ],
+   [
+    4,
+    9,
+    0.9,
+    0
+   ],
+   [
+    5,
+    9,
+    0.9,
+    0
+   ]
+  ]
+ },
+ "docking": null,
+ "notices": [],
+ "sequence": "HKLVQLLTTT"
+}

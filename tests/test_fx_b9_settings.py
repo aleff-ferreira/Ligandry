@@ -186,7 +186,7 @@ def test_every_setting_is_read_somewhere_or_is_marked_as_not_applied():
 def test_the_list_of_settings_that_nothing_reads_is_exactly_this_one():
     """The report to the owner (F139): these are stored and shown, and nothing in this version acts on them."""
     assert sorted(store.NOT_APPLIED) == sorted([
-        "advanced.background_at_login", "computer.cpu_thread_limit", "network.mirrors.conda",
+        "advanced.background_at_login", "network.mirrors.conda",
         "network.mirrors.github", "network.mirrors.pypi", "network.mirrors.python", "privacy.model_downloads",
         "privacy.msa_server"])
 

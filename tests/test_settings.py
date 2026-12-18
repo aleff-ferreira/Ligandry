@@ -133,3 +133,10 @@ def test_the_default_thread_limit_follows_the_cpus_this_process_may_use_not_the_
     assert store.usable_cpus() == 4
     monkeypatch.setenv("LIGANDRY_HOME", str(tmp_path))
     assert store.effective()["computer"]["cpu_thread_limit"] == 3
+
+
+def test_the_about_page_cites_cabs_flex_and_the_tools_its_models_are_rebuilt_with(client):
+    cited = [c["text"] for c in client.get("/api/settings").json()["about"]["citations"] if c.get("engine") == "cabs-flex"]
+    assert len(cited) == 3
+    assert any("10.1093/bioinformatics/btag876" in text and "CABS-flex standalone 3" in text for text in cited)
+    assert any("10.1016/j.str.2023.10.013" in text for text in cited) and any("10.1021/acs.jpcb.3c06662" in text for text in cited)

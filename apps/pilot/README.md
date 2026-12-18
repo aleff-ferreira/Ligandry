@@ -1,6 +1,6 @@
 # Ligandry on AMAZONIA WORKS
 
-Registered testers can use [the full six-engine workbench](https://ligandry.amazoniaworks.com/) or run a short AutoDock-GPU example through the same queue at [the pilot](https://ligandry.amazoniaworks.com/ligandry/). The project card on the institutional site opens the same application at [AmazôniaWorks](https://amazoniaworks.com/ligandry/) after the site's existing login. Each origin has its own browser session. The tester account works on both.
+Registered testers can use [the full six-engine workbench](https://ligandry.amazoniaworks.com/) or run a short AutoDock-GPU example through the same queue at [the pilot](https://ligandry.amazoniaworks.com/ligandry/). The [AmazôniaWorks project card](https://amazoniaworks.com/) links to the full workbench and offers the 1STP example separately. The institutional site keeps its own access gate. The [legacy example route](https://amazoniaworks.com/ligandry/) uses the same tester accounts with a separate browser session.
 
 The teaching target is the first biotin pocket of the biological tetramer in [PDB 1STP](https://www.rcsb.org/structure/1STP). The preparation script verifies the decompressed assembly's SHA-256, gives the four subunits distinct chain IDs, removes water and bound ligands, and uses Ligandry to protonate the protein at pH 7.4 and prepare PDBQT files. The box is 20.25 Å on each side, centered on the heavy-atom centroid of the experimental biotin. The fixed library contains D-biotin in its carboxylate form, caffeine and nicotinamide. Testers can also enter one small molecule in SMILES format.
 
@@ -10,25 +10,66 @@ Each submission uses Ligandry's preparation, grid builder, AutoDock-GPU adapter 
 
 [Open the full workbench](https://ligandry.amazoniaworks.com/). Sign in or register with the same Ligandry account. The workbench is in English. The account page and the short example support English and Portuguese. If you enter through the institutional domain, the dedicated host asks for its own sign-in.
 
-Use non-confidential test data. The coordinator may send the inputs for a batch to a compute workstation over an encrypted connection. Under **Targets**, upload a receptor. Under **Molecules**, upload an uncompressed ligand set. Choose **New screen**, select those inputs, choose an installed engine, set the search box when required and review the plan. **Screens** retains results, poses and exports. The account icon returns to the example and sign-out page.
+Use non-confidential test data. The coordinator may send the inputs for a batch to a compute workstation over an encrypted connection. Under **Targets**, upload a receptor. Under **Molecules**, upload an uncompressed ligand set. Choose **New screen**, select those inputs, choose an installed engine, set the search box when required and review the plan. **Screens** retains results, poses and exports. **CABS-flex** shows how a target moves, builds models of a peptide from its sequence and docks a flexible peptide onto a target (a study is submitted and approved like a screen; it needs the optional `cabs-flex` component in the runtime). The account icon returns to the example and sign-out page.
 
-- Maximum request sizes are 16 MiB including multipart framing and 1 MiB for JSON. Use up to 32 ligands with AutoDock-GPU, GNINA and Vina-GPU. A screen including Boltz-2, DynamicBind or CellGemma accepts up to two molecules. The maximum box edge is 45 Å. Choose one replicate, up to 50 LGA runs and at most two workers per engine. Start with the balanced preset. The server rejects out-of-range plans without changing their parameters.
-- Each account has one native process and a private data directory. Up to seven workspaces can be active when the pool is enabled, or five on a standalone station. Idle processes exit after 15 minutes. The gateway checks for a 2 GiB workspace before accepting writes. A running job can temporarily exceed that threshold. After 30 days of inactivity the gateway removes the workspace. Download results you need to keep.
-- All six engines share GPU reservations with the example queue. The coordinator first tries a compatible, available remote GPU, then its own GPU under the original lock. A queued local batch releases its lock if free VRAM falls below the engine threshold. The wait and the computation each have a 15-minute deadline. Paused screens release the GPU between batches. Native jobs can be interrupted by workstation shutdown. Installers, server paths, external lookups, user-configured backends, general scripting and unbounded batch operations are disabled here. Local installations retain their native capabilities.
+- The operator reviews the estimated resource use of a screen. The default request limits are 16 MiB for multipart uploads and 1 MiB for JSON. Only the six installed docking engines can receive tickets. Server paths, installer commands, online alignment services and user-defined executables remain disabled.
+- Each account has a private workspace and process. The pool drop-in sets `LIGANDRY_PILOT_MAX_STATIONS=9` and `LIGANDRY_PILOT_OPERATOR_SLOT=1` for eight tester workspaces plus a superuser. Without these overrides the default is seven active workspaces with a pool or five without one. Cold starts for separate accounts run concurrently. The gateway reclaims idle processes after 15 minutes, or after five minutes at capacity, only when the process reports no active work and no request is using it. Workspaces expire after 30 days of inactivity. The gateway rejects new writes at the configured workspace quota or below 20 GiB of free space.
+- The web and example queues share GPU reservations. Automatic routing tries an eligible remote worker then the local GPU. Other valid work stays local if the worker contract cannot represent it. A manual choice restricts routing to that machine or GPU. The production drop-in allows up to 15 minutes waiting per batch and 15 minutes running per batch, with four CPU threads per process and a 2 GiB workspace quota per account. See the [operator guide](deploy/COMPUTE_POOL.md) for the production configuration.
 - One ASGI process validates the live Django session on every request, checks mutation origins, filters API routes and streams private events and results through account-specific Unix sockets. The site forwards no browser cookies to native processes. Never expose a native listener or the account data directory.
 - The web unit requires Linux [Landlock](https://docs.kernel.org/userspace-api/landlock.html) ABI 5 or higher and libseccomp. Isolated processes use filesystem allowlists and block outgoing connections. CUDA needs to name its own threads in procfs, so the launcher applies each batch's restrictions in its own process before reading command data. No elevated privileges are needed. Keep the installed engine and deployment read-only. If confinement or GPU setup fails, diagnose it in a separate preflight service.
 
+## Approving jobs
+
+A tester's request to start a screen, a CABS-flex study or an example job does not start anything. The gateway asks the tester's own process what the job would take (`POST /api/runs/estimate`, `POST /api/cabs/estimate`: the same checks as the start, so a stale plan or a wrong field is refused at once, in the tester's own page), stores the request with that estimate, and answers `202 AWAITING_APPROVAL`. The tester finds it under **My submissions** (rail entry and page of the workbench) and can cancel it while it waits.
+
+An active staff account can review submissions on **Operator**, see the estimates and decide what to run. Staff jobs start directly. Use `J` and `K` to move, `A` to review approval and `R` to reject. **Approve** submits the saved request to its owner's workstation. An optional time limit stops the whole job alongside the service's per-batch limits. **Reject** shares a reason with the requester. **Stop** requests cancellation from the native process and the job record tracks the outcome. Setting `LIGANDRY_PILOT_APPROVAL=0` disables approval.
+
+Money is shown only when the owner has priced something. Put the prices in the gateway's environment file (`pilot.env`): `LIGANDRY_COST_KWH` (what a kilowatt-hour costs), `LIGANDRY_COST_GPU_HOUR` and `LIGANDRY_COST_CORE_HOUR` (what an hour of the card or of one processor core is worth, for example its share of the machine's price), and `LIGANDRY_COST_CURRENCY` (a label). Energy uses a nominal draw of 9 W per busy core and 300 W for the card (`LIGANDRY_COST_CORE_WATTS`, `LIGANDRY_COST_GPU_WATTS`); it is an order of magnitude, not a reading. Prices apply to what the operator sees at the moment, including jobs already waiting; testers see hours and energy, not the operator's prices. Without prices the amount is `null`.
+
+### The approval API
+
+The gateway answers these routes itself (they are not in the native API's contract), after the same session and origin checks as every other route.
+
+| Route | Who | Answer |
+|---|---|---|
+| `POST /api/runs`, `POST /api/cabs/studies` | a tester | `202 {"code": "AWAITING_APPROVAL", "submission": ...}` in place of the job; a refusal of the estimate (a stale plan, a wrong field) is passed through unchanged |
+| `GET /api/hosted/session` | anyone signed in | `{account, username, operator, approval, placement?}`; the web build uses it to show the pages below |
+| `GET /api/submissions?state=open\|all\|<state>&limit=` | the owner | `{submissions, counts}`, their own, newest first |
+| `GET /api/submissions/{id}`, `POST /api/submissions/{id}/cancel` | the owner (404 for anyone else; the operator may read) | the submission; cancel only while `pending` (409 otherwise) |
+| `GET /api/operator/overview` | an operator (403 otherwise) | `{hardware: {gpu, cpu, memory, disk}, queue: {pending, approved, started, pending_seconds}, accounts: {active, limit}}` |
+| `GET /api/operator/submissions?state=&limit=` | an operator | `{submissions, counts}` of every account, with the estimate priced at today's prices |
+| `GET /api/operator/devices` | active staff superuser | recent GPU status, engine support, minimum memory and opaque slot revisions |
+| `POST /api/operator/submissions/{id}/approve` | an operator | optional `note`, `deadline_seconds` (60 to 31536000) and superuser-only `target`. Returns 409 if the item has already been decided |
+| `POST /api/operator/submissions/{id}/reject` | an operator | body `{note?}` |
+| `POST /api/operator/submissions/{id}/stop` | an operator | stops a started job through its owner's process; 409 otherwise |
+
+A submission is `{id, kind: screen \| cabs.flex \| cabs.peptide \| cabs.dock \| example, title, summary, state: pending \| approved \| starting \| started \| finished \| rejected \| cancelled \| failed, created_at, decided_at, decided_by, note, started_at, owner: {id, username}, estimate, placement, result: {run_id \| study_id \| screen_id, outcome?}, error: {code, title, cause}, limits: {deadline_seconds}, stopped, queue: {position, ahead_seconds}}`. `estimate` is the document of API_CONTRACT 8.18, made by the owner's own process when the job was sent. `stopped` is true when the gateway stopped a started job, by hand or at its time limit. `python apps/pilot/manage.py submissions list|show|approve|reject` does the same decisions from a shell.
+
 ## Example accounts and jobs
 
-Django handles password hashing, sessions and CSRF protection. Registration takes a username and password. Results, submitted structures and downloads belong to the account that created them. One example worker processes these jobs in order, restores an interrupted example to the queue on restart and removes results older than 30 days. The web service accepts one active job per account, up to twelve submissions in a rolling 24-hour period and twenty waiting jobs in total.
+Django handles password hashing, sessions and CSRF protection. Registration takes a username and password. Results, submitted structures and downloads belong to the account that created them. One example worker processes these jobs in order, marks interrupted runs as failed on restart to avoid double execution and removes results older than 30 days. The short example also waits for operator approval for non-staff accounts.
 
 ## Choosing an engine
 
-AutoDock-GPU, GNINA and Vina-GPU provide docking results. Boltz-2 and DynamicBind provide model predictions with their own score definitions and coordinate frames. Use **Skip the alignment** for Boltz-2 on this offline station. The service uses the upstream PyTorch path without optional compiled kernels. Upload a PDB structure for DynamicBind. Each account has its own embedding cache. CellGemma estimates a cellular expression response and produces no docking pose. It waits for 19 GiB of free VRAM to allow for the BF16 model and CUDA context. Each molecule gets a separate 15-minute batch. A full-length response took about eight minutes on the test station. Check the engine, units, reference frame and provenance on each result before comparing predictions.
+AutoDock-GPU, GNINA and Vina-GPU provide docking results. Boltz-2 and DynamicBind provide model predictions with their own score definitions and coordinate frames. Use **Skip the alignment** for Boltz-2 on this offline station. The service uses the upstream PyTorch path without optional compiled kernels. Upload a PDB structure for DynamicBind. Each account has its own embedding cache. CellGemma estimates a cellular expression response and produces no docking pose. It waits for 19 GiB of free VRAM to allow for the BF16 model and CUDA context. A full-length response took about eight minutes on the test station. Check the engine, units, reference frame and provenance on each result before comparing predictions.
 
 ## Where a batch runs
 
-Expand **Shared test workbench** on Home to check remote workstation capacity. The GPU readout in the top bar describes the coordinator. Remote readiness is a recent observation. Device availability and free memory can change after the check. Each batch uses one GPU and different batches can run on different workstations.
+Expand **Shared test workbench** on Home to check remote workstation capacity. The GPU readout in the top bar describes the coordinator. Remote readiness is a recent observation. Device availability and free memory can change after the check. Each batch uses one GPU. In Automatic mode, successive batches can use different workstations.
+
+Active staff superusers can choose a target on **Operator** for the next approval, in the approval dialog, or in **Review** for their own screen. They can also choose an available device on the short example form. The account role grants no operating system privileges.
+
+| Choice | Effect |
+|---|---|
+| Automatic | Select an eligible device for each batch. |
+| Best fit | Pin the smallest ready GPU that fits every requested engine's memory floor. Lower load and temperature break ties. |
+| Most free | Pin the ready GPU with the most free memory at selection time. |
+| Any GPU | Keep every GPU batch on one machine. |
+| GPU row | Pin the checked physical device on its machine. |
+
+The graticule shows free memory. The vertical mark is the admission minimum for the most demanding sequential stage. Actual memory use, power and completion time vary. The recommendation shortcuts pin a card once. Refreshes never change a manual choice. The workbench waits if a compatible pinned GPU is busy and refuses an offline, changed or incompatible device. A worker that cannot represent the requested command fails that batch without switching machines.
+
+The gateway accepts a public `target` on approval or `X-Ligandry-Target` on a direct screen. The browser includes the opaque revision for an exact GPU. The command `manage.py submissions approve ID --by USER --target workstation:0` resolves the current inventory under the same role checks. Native assignment headers are created by the gateway only. The broker and the chosen worker both recheck the device before handing over any job files.
 
 Open **Sealed Record** to see the workstation assigned to each batch. For a remote GPU, expand **Worker runtime fingerprint** to see its driver, hardware check time and SHA-256 identifier. The coordinator fingerprint describes the host that prepared the run. An assignment alone does not mean a batch completed. Check the results and run log for its outcome. If a connection is lost after handoff, the workbench reports the interruption without silently repeating the batch.
 
@@ -79,7 +120,7 @@ set -a
 set +a
 "$pilot_software/venv/bin/ligandry" install --prefix "$LIGANDRY_HOME" --profile minimal --with autodock-gpu,rdkit-meeko -y
 "$pilot_software/venv/bin/python" apps/pilot/prepare_example.py
-"$pilot_software/venv/bin/python" apps/pilot/manage.py migrate
+"$pilot_software/bench-venv/bin/python" apps/pilot/manage.py migrate
 "$pilot_software/bench-venv/bin/python" apps/pilot/manage.py test pilot
 ```
 
@@ -91,13 +132,24 @@ The short example can retain its own minimal runtime. For all workbench engines,
 export LIGANDRY_HOME="$pilot_software/runtime-spectrum"
 export LIGANDRY_DATA="$pilot_software/qualification-spectrum"
 export PYTHONPATH="$pilot_source"
-"$pilot_software/bench-venv/bin/python" -m ligandry install --prefix "$LIGANDRY_HOME" --profile minimal --with autodock-gpu,rdkit-meeko,gnina,vina-gpu,boltz2,dynamicbind,cellgemma -y
+"$pilot_software/bench-venv/bin/python" -m ligandry install --prefix "$LIGANDRY_HOME" --profile minimal --with autodock-gpu,rdkit-meeko,gnina,vina-gpu,boltz2,dynamicbind,cellgemma,cabs-flex -y
 "$pilot_software/bench-venv/bin/python" -m ligandry doctor --prefix "$LIGANDRY_HOME"
 ```
 
 Before promotion, run a staged signed-in upload through each adapter, verify exports and check that another account cannot access the result. Keep the model cache, installer logs, station state and credentials outside the served tree. Copy the qualified per-engine health records from the qualification directory into the pilot state's `engine/engines` directory. Write only the absolute `LIGANDRY_HOME` assignment for the second prefix to `$pilot_config/workbench.env` with permissions 0600. The web unit reads this after `pilot.env`. Both runtimes are mounted read-only. Keep an independent backup of the old web unit, health records and environment file. Check active native processes and the example queue before restarting. The original web unit can be restored independently of the worker and tunnel.
 
-The web and worker service templates in `deploy/` use `@REPO_DIR@` for the pinned release checkout and `@PILOT_DIR@` for its `apps/pilot` directory. Install the rendered units in `~/.config/systemd/user/`. The gateway and per-account processes import Ligandry from the pinned checkout. Management commands use that same checkout even when the environment contains an older wheel. The worker has a read-only checkout and engine runtime, a writable private state directory, and local Unix sockets for GPU access. The local database and the signing key should be backed up together.
+### CABS-flex on the workstation
+
+`cabs-flex` is an optional component (Linux x86-64, about 3 GB in three environments: the simulation, the all-atom rebuild, and a compiler). Without it the CABS pages show an install message and everything else works. It runs in the confined per-account processes without a compiler of their own: CABS-flex builds its engine for each system size, and a confined process may not run a program it wrote. The unconfined GPU supervisor therefore builds the engine from the same source, with the same flags, into `$LIGANDRY_PILOT_STATE/cabs-builds` and the confined process may only read and run it there (it asks over a socket; the request carries sizes and a flag from a short list, never a path or a command). The Python interpreters of the component live inside the prefix, because the confined process may run programs only from `/usr`, the prefix and the Ligandry checkout. Cyclic peptides and disulfide bridges need MODELLER, which is licensed separately and not installed.
+
+After installing the component, check that it runs inside the confinement of this workstation. The script starts one station as the gateway does, runs a peptide study of about half a minute through its socket and removes what it made (it uses account 0, which no user has):
+
+```bash
+set -a; . "$pilot_config/pilot.env"; set +a
+"$pilot_software/venv/bin/python" apps/pilot/check_cabs.py
+```
+
+The web and worker service templates in `deploy/` use `@REPO_DIR@` for the pinned release checkout and `@PILOT_DIR@` for its `apps/pilot` directory. Install the rendered units in `~/.config/systemd/user/`. The gateway and per-account processes import Ligandry from the pinned checkout. Management commands use that same checkout even when the environment contains an older wheel. Both services use the checked bench environment because the queue imports the gateway’s HTTP client. The example keeps its separate minimal engine prefix. The worker has a read-only checkout and engine runtime, a writable private state directory, and local Unix sockets for GPU access. The local database and the signing key should be backed up together.
 
 Place the official `cloudflared` binary in `$pilot_software/cloudflared` and the tunnel's run token in `$pilot_config/tunnel.token` with permissions 0600. Configure ingress to `http://127.0.0.1:19460` for the product hostname, followed by `http_status:404` as the catch-all. On the deployed workstation the user manager has lingering enabled, so the three units start independently of a desktop login.
 

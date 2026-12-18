@@ -91,9 +91,11 @@ ligandry stop     # Stops the local background server
 
 ---
 
-## Registered workstation pilot
+## Registered workbench on AmazôniaWorks
 
-[Try Ligandry on AMAZONIA WORKS](https://ligandry.amazoniaworks.com/ligandry/). Create a tester account to screen the biotin pocket of streptavidin with the prepared library or your own small molecule. The workstation runs AutoDock-GPU and returns private rankings, interactive poses and downloads. [Pilot scope and workstation setup](apps/pilot/README.md).
+[Open Ligandry](https://ligandry.amazoniaworks.com/) and create a tester account to upload a receptor and ligands, plan a screen and submit it for operator approval. Use **My submissions** to follow the request and **Screens** to inspect poses, rankings and downloads. For a short first run, try the [prepared 1STP example](https://ligandry.amazoniaworks.com/ligandry/).
+
+The hosted workbench has six docking engines. A superuser can choose automatic routing, a machine or an individual GPU when approving a job or starting a screen. Use non-confidential test data. See [workbench scope and operations](apps/pilot/README.md) and the [WebGPU and WebGL 2 rendering checks](docs/WEBGPU.md).
 
 ## Workbench Tour
 
@@ -165,6 +167,25 @@ The checks live in their own optional component, so nothing else changes if you 
 ligandry install --with p2rank            # Local protein-only pocket prediction with a private Java runtime (Linux x86-64)
 ligandry install --with pose-validity     # RDKit + PoseBusters 0.6.5 in an isolated environment under ~/.ligandry
 ```
+
+### 8. How a Protein Moves, What a Peptide Looks Like, Where a Peptide Binds (optional)
+**CABS-flex** ([Nithin et al., *Bioinformatics* 2026](https://doi.org/10.1093/bioinformatics/btag876)) is a coarse-grained Monte Carlo simulation that Ligandry runs as a **study** beside your screens, in three kinds: **protein flexibility** (which residues move and how much, as RMSF, with the representative conformations and the contacts that hold or break), **peptide model** (the conformations a free peptide takes from its sequence) and **peptide docking** (where a flexible peptide binds a receptor, with the interface of every model, the receptor residues it keeps touching and the energy landscape of every snapshot). Models are rebuilt to all atoms with [cg2all](https://doi.org/10.1016/j.str.2023.10.013) and relaxed with [OpenMM](https://doi.org/10.1021/acs.jpcb.3c06662), keep your chain letters and residue numbers, and carry the RMSF in the B-factor column. Any model of a flexibility study can become a target of its own (with the boxes you saved on the original), so a screen can dock against a conformation the protein actually visits.
+
+Before you start one, Ligandry tells you what it will cost from fits to its own runs (a 76-residue protein at the default setting took about four minutes on a Threadripper 3970X; a 491-residue chain about forty): the time as a range and how sure that is, the cores, memory, disk and energy. Nothing limits how large a study may be; on the hosted workstation the operator sees the same numbers and approves each job before it starts. Cyclic peptides and disulfide bridges need MODELLER, which is licensed separately and is not installed.
+
+```bash
+ligandry install --with cabs-flex         # three isolated environments under ~/.ligandry (about 3 GB, Linux x86-64)
+```
+
+<p align="center">
+  <img src="docs/screenshots/cabs-new-study.png" alt="A new CABS-flex study with the estimate of its time and hardware beside the form" width="100%" />
+</p>
+<p align="center">
+  <img src="docs/screenshots/cabs-flex-study.png" alt="A finished protein-flexibility study: the models, the fluctuation of each residue and the structure coloured by it" width="100%" />
+</p>
+<p align="center">
+  <img src="docs/screenshots/cabs-docking-landscape.png" alt="The binding landscape of a peptide docking: the energy and the distance to the top model of every snapshot, with the numbered models" width="100%" />
+</p>
 
 ---
 

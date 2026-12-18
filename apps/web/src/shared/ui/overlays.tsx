@@ -116,7 +116,7 @@ export function Dialog({ open, onOpenChange, title, description, children, actio
           <RadixDialog.Title className="text-lg font-[600] text-ink">{title}</RadixDialog.Title>
           {description ? <RadixDialog.Description className="mt-2 text-ink-2">{description}</RadixDialog.Description> : null}
           {children ? <div className="mt-4">{children}</div> : null}
-          <div className="mt-6 flex flex-wrap justify-end gap-2">{actions}</div>
+          <div data-dialog-actions="" className="mt-6 flex flex-wrap justify-end gap-2">{actions}</div>
           {dismissable ? (
             <RadixDialog.Close asChild>
               <CloseButton label={copy('ui.dialog.close')} className="absolute right-3 top-3" />

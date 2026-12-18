@@ -1,0 +1,142 @@
+id = "cabs-flex"
+name = "CABS-flex"
+title = "CABS-flex: protein flexibility, peptide models and peptide docking"
+group = "extra"
+description = "CABS-flex standalone 3 (Nithin et al., Bioinformatics 2026): a coarse-grained simulation that shows how a protein moves, models the structure of a peptide from its sequence and docks a flexible peptide onto a protein, with all-atom models rebuilt by cg2all and relaxed with OpenMM. It runs on the processor; no GPU is used."
+why = "Shows which parts of a target move, gives a peptide a structure, and finds where a flexible peptide binds."
+version = "3.0.26"
+size_mb = 2920
+download_mb = 1500     # [I] the uv cache of the spike install held 2.0 GB of wheels and builds; the conda toolchain is the largest part
+disk_mb = 2920         # [V 2026-12-17: a fresh prefix after `ligandry install --profile cabs-flex`: envs 2.74 GB, managed Pythons 0.17 GB, source 6 MB; the installers' caches add 0.73 GB more]
+relocatable = false    # the interpreters and the pinned source are referenced by absolute path
+rebuild_on = ["prefix_moved"]
+hosts = ["github.com", "objects.githubusercontent.com", "pypi.org", "files.pythonhosted.org", "download.pytorch.org", "zenodo.org", "conda.anaconda.org"]
+needs_tools = ["git", "gcc"]       # two of the cg2all libraries are built from source
+apt = { "git" = "git", "gcc" = "build-essential" }
+check = ["/bin/sh", "-c", '''{env:main}/bin/python -c 'import sys,types; [sys.modules.setdefault(n, types.ModuleType(n)) for n in ("modeller","modeller.automodel")]; import CABS.__main__, CABS, openmm; print("CABS-flex", CABS.__version__, "OpenMM", openmm.__version__)' && DGL_DISABLE_GRAPHBOLT=1 DGLBACKEND=pytorch {env:cg2all}/bin/python -c 'import torch, dgl, e3nn, cg2all; print("cg2all, PyTorch", torch.__version__)' && test -s {env:cg2all}/lib/python3.9/site-packages/cg2all/model/CalphaSCModel.ckpt && {env:build}/bin/gfortran --version | head -1''']
+requires = ["core"]
+
+[platform]
+os = ["linux"]
+arch = ["x86_64"]
+
+[[install]]
+type = "git"
+title = "Get the CABS-flex source"
+why = "The authors' code, at the commit this release was checked against. The simulation engine in it is Fortran, built once for each size of system."
+url = "https://github.com/LCBio/CABSflex_standalone.git"
+commit = "53d186da3b42dadabd028756c38226870db71bdd"
+dest = "{component_dir}/CABSflex_standalone"
+download_mb = 7
+est_seconds = [5, 120]
+
+[[install]]
+type = "conda_env"
+name = "build"
+title = "Install the Fortran compiler"
+why = "CABS-flex's simulation engine is written in Fortran. This compiler builds it for each size of system; it is not used for anything else."
+channels = ["conda-forge"]
+packages = ["gfortran", "binutils", "make"]
+download_mb = 330
+est_seconds = [60, 600]
+
+[[install]]
+type = "venv"
+name = "main"
+title = "Install CABS-flex's Python libraries"
+why = "NumPy, SciPy, MDTraj, Biopython and OpenMM: the simulation's analysis, and the energy minimisation that removes clashes from the rebuilt models."
+python = "3.10"
+managed_python = true
+packages = ["numpy==1.26.4", "scipy==1.15.3", "matplotlib==3.10.9", "pillow==12.3.0", "biopython==1.89", "biopandas==0.5.2", "mdtraj==1.10.3", "h5py==3.16.0",
+            "netCDF4==1.7.4", "pandas==2.3.3", "tqdm", "requests", "typing_extensions", "openmm==8.6.1", "mrcfile==1.5.4", "plotly==7.2.0"]
+download_mb = 330
+est_seconds = [60, 600]
+
+[[install]]
+type = "run"
+title = "Make CABS-flex importable"
+why = "Points the environment at the pinned source. CABS-flex's own packaging also installs its test folders, so the source is used where it is."
+cmd = ["{env:main}/bin/python", "-c", "import sys, sysconfig, pathlib; pathlib.Path(sysconfig.get_paths()['purelib'], 'cabs_flex_source.pth').write_text(sys.argv[1] + chr(10))", "{component_dir}/CABSflex_standalone"]
+est_seconds = [1, 10]
+
+[[install]]
+type = "venv"
+name = "cg2all"
+title = "Install PyTorch (processor build)"
+why = "cg2all rebuilds every atom of a model from CABS-flex's coarse-grained chain with a neural network, which needs PyTorch. This is the build without GPU support."
+python = "3.9"
+managed_python = true
+index_url = "https://download.pytorch.org/whl/cpu"
+packages = ["torch==2.2.0", "torchvision==0.17.0"]
+download_mb = 280
+est_seconds = [60, 900]
+
+[[install]]
+type = "venv"
+name = "cg2all"
+title = "Install cg2all and its libraries"
+why = "The neural network that rebuilds a protein's atoms, with the graph and equivariant-network libraries it is built on. Two of them are forks the authors of cg2all maintain, pinned to the commits it was tested with."
+python = "3.9"
+managed_python = true
+packages = ["numpy==1.26.4", "psutil==7.2.2", "tqdm", "ml-collections==0.1.1", "requests", "scipy==1.13.1", "pyparsing", "packaging", "networkx==3.2.1", "e3nn==0.5.9"]
+download_mb = 120
+est_seconds = [60, 600]
+
+[[install]]
+type = "venv"
+name = "cg2all"
+title = "Install the graph library"
+why = "DGL, the library cg2all stores its structures in. It is installed without its own dependencies, which the previous step supplied."
+python = "3.9"
+managed_python = true
+pre_args = ["--no-deps"]
+packages = ["dgl==1.1.3"]
+download_mb = 40
+est_seconds = [10, 300]
+
+[[install]]
+type = "venv"
+name = "cg2all"
+title = "Build the molecular-dynamics and network libraries"
+why = "MDTraj and SE3Transformer in the forms cg2all needs, built from the commits it was tested with. This is the one step that compiles code."
+python = "3.9"
+managed_python = true
+pre_args = ["--no-deps"]
+packages = ["git+https://github.com/huhlim/mdtraj@05907b19350e6c988ca6feea3fff7a363654e2a5",
+            "git+https://github.com/huhlim/SE3Transformer@be1cd1391ff3e6fd199a4dd6687c3508e42f4b06"]
+download_mb = 60
+est_seconds = [60, 900]
+
+[[install]]
+type = "venv"
+name = "cg2all"
+title = "Install cg2all"
+why = "The reconstruction program itself, at the commit CABS-flex's installers use."
+python = "3.9"
+managed_python = true
+pre_args = ["--no-deps"]
+packages = ["git+https://github.com/huhlim/cg2all@a789cb52ea55cdd6d944c27dd7bf031fdb30c5da"]
+download_mb = 5
+est_seconds = [10, 120]
+
+[[install]]
+type = "download"
+title = "Download the cg2all model for C-alpha chains"
+why = "The trained parameters (49 MB) cg2all uses to rebuild a peptide or a protein from its C-alpha trace. CC BY 4.0, Heo and Lim, Zenodo 8393343."
+url = "https://zenodo.org/api/records/8393343/files/CalphaBasedModel.ckpt/content"
+sha256 = "c00cc1cc002c9db1aeb2a62558edd9948b783568f54cb1fa12584b2bed22e00c"
+size = 49292115
+name = "CalphaBasedModel.ckpt"
+dest = "{env:cg2all}/lib/python3.9/site-packages/cg2all/model"
+est_seconds = [5, 300]
+
+[[install]]
+type = "download"
+title = "Download the cg2all model for C-alpha and side-chain chains"
+why = "The trained parameters (49 MB) cg2all uses for CABS-flex's own representation, a C-alpha and a side-chain centre for every residue. CC BY 4.0, Heo and Lim, Zenodo 8393343."
+url = "https://zenodo.org/api/records/8393343/files/CalphaSCModel.ckpt/content"
+sha256 = "6c4e5c96ff69bf45d6a2f876021b8e4afea4101ccdbcc9376ff1e61622691ea1"
+size = 49317651
+name = "CalphaSCModel.ckpt"
+dest = "{env:cg2all}/lib/python3.9/site-packages/cg2all/model"
+est_seconds = [5, 300]

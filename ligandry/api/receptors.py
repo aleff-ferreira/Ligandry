@@ -26,7 +26,7 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 import numpy as np
 from fastapi import APIRouter, Header, Query, Request
 from fastapi.responses import Response
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_serializer
 from starlette.concurrency import run_in_threadpool
 
 from .. import p2rank, pocket, targets
@@ -328,10 +328,22 @@ class SavePocketIn(BaseModel):
 
 # ---- the receptor document --------------------------------------------------------------------------------
 class SourceDoc(BaseModel):
-    kind: Literal["upload", "pdb_fetch", "sample", "picker"]
+    kind: Literal["upload", "pdb_fetch", "sample", "picker", "cabs"]
     pdb_id: Optional[str] = None
     filename: Optional[str] = None
     sample_id: Optional[str] = None
+    study_id: Optional[str] = Field(None, description="kind 'cabs': the CABS-flex study this model came from")
+    model: Optional[int] = Field(None, description="kind 'cabs': which of the study's models (1-based)")
+    parent_id: Optional[str] = Field(None, description="kind 'cabs': the target the study was run on")
+
+    @model_serializer(mode="wrap")
+    def _only_what_applies(self, handler):
+        """A target that did not come from a study has the four keys it always had; the three of a CABS-flex model are added only when it did."""
+        out = handler(self)
+        if self.kind != "cabs":
+            for key in ("study_id", "model", "parent_id"):
+                out.pop(key, None)
+        return out
 
 
 class RunRef(BaseModel):

@@ -12,10 +12,11 @@ import { copy } from '../messages';
 import { Button, EngineChip, IconButton, SegmentedControl, cn } from '../ui';
 import { HANDLE_IDS, nudgeBox } from './box';
 import { POCKET_CUTOFF } from './limits';
+import { RAMP_STEPS } from './ramp';
 import { parseStructure, type Structure } from './structure';
 import { SNAPSHOT_FILE } from './snapshot';
 import { countRoles, rolesKey, type RoleCounts } from './roles';
-import type { BoxHandleId, RendererInfo, SceneInfo, SnapshotVariant, StageInput, StageLifecycle, ViewerBox, ViewerPoseOverlay } from './types';
+import type { BoxHandleId, RendererInfo, SceneInfo, SnapshotVariant, StageInput, StageLifecycle, ViewerBox, ViewerColorBy, ViewerPoseOverlay } from './types';
 import { ViewerStage, type ViewerStageHandle } from './ViewerStage';
 
 export type { BoxHandleId, ViewerBox, ViewerPoseOverlay } from './types';
@@ -48,6 +49,8 @@ export interface ViewerShellProps {
   viewValue?: string;
   onViewChange?: (value: string) => void;
   poses?: ViewerPoseOverlay[];
+  /** Colour the backbone by the B-factor column of the file (a CABS-flex model keeps each residue's fluctuation there); the legend shows the ramp. */
+  colorBy?: ViewerColorBy | null;
   /** Whether the audit's bond roles can be drawn on the pose; absent when the page has no such thing to offer. */
   movedBonds?: MovedBondsInput;
   /** Start with the roles drawn (the control is on). Off by default: the plain pose is what a person opens first. */
@@ -102,7 +105,7 @@ function download(blob: Blob, name: string): void {
 }
 
 /** What the canvas shows, in words (UX_SPEC 6.5 Accessibility: everything in the canvas has a text twin). */
-function describeScene(info: SceneInfo | null, fallback: { chains: number; atoms: number }, envelope: boolean): string {
+function describeScene(info: SceneInfo | null, fallback: { chains: number; atoms: number }, envelope: boolean, colorBy: ViewerColorBy | null = null): string {
   if (!info) {
     return fallback.atoms > 0 ? copy('ui.viewer.chains_summary', { chains: formatCount(fallback.chains), atoms: formatCount(fallback.atoms) }) : '';
   }
@@ -122,6 +125,7 @@ function describeScene(info: SceneInfo | null, fallback: { chains: number; atoms
   if (!envelope && info.pocketCapped) parts.push(copy('ui.viewer.sticks_capped', { cap: formatCount(info.pocketCap), count: formatCount(info.pocketResidueCount) }));
   if (info.poseCount > 1) parts.push(copy('ui.viewer.pose_count', { count: formatCount(info.poseCount) }));
   if (info.inducedBackbone) parts.push(copy('ui.viewer.induced_note'));
+  if (colorBy && info.chains > 0) parts.push(copy('ui.viewer.colored_by', { label: colorBy.label, min: formatDecimal(colorBy.min, 1), max: formatDecimal(colorBy.max, 1), unit: colorBy.unit }));
   const roles = info.roles && info.roles.mismatch === 0 ? describeRoles(info.roles) : '';
   if (roles) parts.push(roles);
   return parts.join(' ');
@@ -217,9 +221,26 @@ function RoleKey({ counts }: { counts: RoleCounts }) {
   );
 }
 
-function Legend({ info, hasBox, poses, envelope }: { envelope: boolean; info: SceneInfo | null; hasBox: boolean; poses: ViewerPoseOverlay[] }) {
+/** The stops of the ramp the backbone is drawn with, as the hard steps the stage uses: what the legend shows is what is drawn. */
+const RAMP_GRADIENT = `linear-gradient(to right, ${Array.from({ length: RAMP_STEPS }, (_, k) => `var(--viewer-ramp-${k}) ${(k / RAMP_STEPS) * 100}% ${((k + 1) / RAMP_STEPS) * 100}%`).join(', ')})`;
+
+function Legend({ info, hasBox, poses, envelope, colorBy }: { envelope: boolean; info: SceneInfo | null; hasBox: boolean; poses: ViewerPoseOverlay[]; colorBy: ViewerColorBy | null }) {
   const items: { key: string; node: ReactNode }[] = [];
-  if (info && info.chains > 0) {
+  if (info && info.chains > 0 && colorBy) {
+    items.push({
+      key: 'ramp',
+      node: (
+        <span className="inline-flex items-center gap-2" data-viewer-ramp="">
+          <span>{colorBy.label}</span>
+          <span className="num">{formatDecimal(colorBy.min, 1)}</span>
+          <span className="block h-2 w-24 rounded-pill forced-color-adjust-none" style={{ backgroundImage: RAMP_GRADIENT }} aria-hidden="true" />
+          <span className="num">
+            {formatDecimal(colorBy.max, 1)} {colorBy.unit}
+          </span>
+        </span>
+      ),
+    });
+  } else if (info && info.chains > 0) {
     items.push({
       key: 'protein',
       node: (
@@ -318,6 +339,7 @@ export function ViewerShell({
   viewValue,
   onViewChange,
   poses = [],
+  colorBy = null,
   movedBonds,
   rolesInitiallyOn = false,
   webgl2Available,
@@ -434,8 +456,9 @@ export function ViewerShell({
   const boxKey = box ? `${box.center.join(',')}|${box.size.join(',')}` : '';
   const editable = Boolean(onBoxChange);
   const stageInput = useMemo<Omit<StageInput, 'measure'>>(
-    () => ({ structureText: structureText ?? null, poses, box: box ?? null, editable, cube, surface: surfaceOn, envelope: surfaceOn && surfaceKind === 'vdw', activeHandle, showRoles }),
-    [structureText, posesKey, boxKey, editable, cube, surfaceOn, surfaceKind, activeHandle, showRoles],
+    () => ({ structureText: structureText ?? null, poses, box: box ?? null, editable, cube, surface: surfaceOn, envelope: surfaceOn && surfaceKind === 'vdw', activeHandle, showRoles, colorBy }),
+    // The ramp is judged by its numbers, not by the object: the page may hand over a new one at every render.
+    [structureText, posesKey, boxKey, editable, cube, surfaceOn, surfaceKind, activeHandle, showRoles, colorBy?.min, colorBy?.max, colorBy?.label, colorBy?.unit],
   );
 
   const toggleRoles = useCallback(() => {
@@ -455,7 +478,7 @@ export function ViewerShell({
     stageWasShown.current = showStage;
   }, [showStage]);
   const envelope = surfaceOn && surfaceKind === 'vdw';
-  const caption = describeScene(info, { chains: file.stats.chains.length, atoms: file.count }, envelope);
+  const caption = describeScene(info, { chains: file.stats.chains.length, atoms: file.count }, envelope, colorBy);
   const focusable = Boolean(box) || poses.length > 0;
   // The stage was asked for and did not start (the renderer's chunk did not load, the context could not be made): that is not the
   // browser lacking WebGL 2, and the person can try again. Without WebGL 2 at all the view says so and keeps its text summary.
@@ -500,7 +523,7 @@ export function ViewerShell({
             <div className="flex h-52 items-center justify-center p-4 text-sm text-ink-3">{copy('ui.viewer.empty')}</div>
           )}
           <div className="space-y-1.5 border-t border-line px-3 py-2">
-            <Legend info={info} envelope={envelope} hasBox={Boolean(box)} poses={poses} />
+            <Legend info={info} envelope={envelope} hasBox={Boolean(box)} poses={poses} colorBy={colorBy} />
             <p id={summaryId} className="text-xs text-ink-3" data-viewer-summary="">
               {caption}
             </p>

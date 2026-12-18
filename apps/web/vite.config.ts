@@ -1,14 +1,19 @@
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { defineConfig, type Plugin } from 'vite';
+import { dirname, resolve } from 'node:path';
+import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { tanstackRouter } from '@tanstack/router-plugin/vite';
-import { messageDomains } from './vite/message-domains';
+import { messageDomains } from './vite/message-domains.ts';
 
 /** The production CSP of UX_SPEC 9.3. Injected only into the built page; the dev server needs inline styles for HMR. */
+// Radix's react-remove-scroll-bar inserts a single fixed zero-gap stylesheet
+// when a modal opens. Ligandry scrolls its own panels, so the body has no gap.
+// Allow only that stylesheet by content. Keep scripts and other style tags closed.
+const scrollLock = 'sha256-nzTgYzXYDNe6BAHiiI7NNlfK8n/auuOAhh2t92YvuXo=';
 export const CSP =
   "default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self'; style-src-attr 'unsafe-inline'; " +
+  "style-src-elem 'self' '" + scrollLock + "'; " +
   "worker-src 'self' blob:; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'";
 
 /** File-based routing through @tanstack/router-plugin; when the plugin cannot load, scripts/gen-routes.mjs writes the
@@ -77,10 +82,35 @@ function compactShaders(): Plugin {
   };
 }
 
+/**
+ * A local build has no hosted workstation in it. The routes import `src/features/hosted` only inside the branch of the build flag, but the bundler cuts the chunk of a dynamic
+ * import before it folds that branch, so the pages and the gateway's endpoints would still be emitted (and never fetched). Here the folder is an empty module unless the build
+ * is the hosted one, and the bundler never sees the real files.
+ */
+function hostedFeature(hosted: boolean, root: string): Plugin {
+  const folder = resolve(root, 'src/features/hosted');
+  const stub = '\0ligandry-hosted-feature-stub';
+  return {
+    name: 'ligandry-hosted-feature',
+    enforce: 'pre',
+    resolveId(source, importer) {
+      if (hosted || !importer || !source.startsWith('.')) return null;
+      const target = resolve(dirname(importer.split('?')[0] ?? importer), source);
+      return target === folder || target === `${folder}/index` || target === `${folder}/index.ts` ? stub : null;
+    },
+    load(id) {
+      return id === stub ? 'export const HostedSession = null;\nexport const OperatorPage = null;\nexport const SubmissionsPage = null;\n' : null;
+    },
+  };
+}
+
 export default defineConfig(({ mode, command }) => {
   const apiTarget = process.env.API_TARGET ?? 'http://127.0.0.1:8000';
   const gallery = mode !== 'production';
   const here = import.meta.dirname;
+  // The hosted workstation's build (`VITE_LIGANDRY_HOSTED=1`, in the environment or in an .env file). A constant the bundler writes into every module that asks, so the
+  // branches that name the approvals, the submissions and the operator's console are folded away from a local build instead of being shipped and never reached.
+  const hosted = (process.env.VITE_LIGANDRY_HOSTED ?? loadEnv(mode, here, 'VITE_').VITE_LIGANDRY_HOSTED) === '1';
   const pkg = JSON.parse(readFileSync(resolve(here, 'package.json'), 'utf8')) as { version: string };
   const proxy = {
     '/api': { target: apiTarget, changeOrigin: false },
@@ -88,9 +118,10 @@ export default defineConfig(({ mode, command }) => {
     '/docs': { target: apiTarget, changeOrigin: false },
   };
   return {
-    plugins: [compactShaders(), messageDomains(here), routerPlugin(), react(), tailwindcss(), galleryPlugin(mode), cspPlugin()],
+    plugins: [compactShaders(), hostedFeature(hosted, here), messageDomains(here), routerPlugin(), react(), tailwindcss(), galleryPlugin(mode), cspPlugin()],
     define: {
       __GALLERY__: JSON.stringify(gallery),
+      __HOSTED__: JSON.stringify(hosted),
       __APP_VERSION__: JSON.stringify(pkg.version),
     },
     build: {

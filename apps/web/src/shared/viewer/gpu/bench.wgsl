@@ -10,7 +10,7 @@ struct Frame {
   box: vec4f,       // centre, face opacity
   extent: vec4f,    // half size, edge radius in pixels
   opacity: array<vec4f, 3>,
-  rgb: array<vec4f, 42>,
+  rgb: array<vec4f, 50>,
 }
 struct Node { distance: f32, next: u32, rg: u32, ba: u32 }
 struct Lists { count: atomic<u32>, heads: array<atomic<u32>> }
@@ -67,20 +67,31 @@ fn material(base: vec3f, n: vec3f, v: vec3f, z: f32, footprint: f32) -> vec3f {
   let nv = saturate(dot(n,v));
   let h = normalize(v+key);
   let nh = saturate(dot(n,h));
-  let a2 = 0.027 + 0.19*saturate(footprint*footprint*2);
+  // The wider lobe resolves even on a thin bond. The narrow reflection
+  // broadens and loses peak intensity as its projected footprint shrinks.
+  let blur = saturate(footprint*footprint*2.4);
+  let a2 = 0.036+0.21*blur;
   let denom = 1+(a2-1)*nh*nh;
   let distribution = a2/(denom*denom);
   let r = reflect(-v,n);
-  let grazing = pow(1-nv,5);
-  let strip = smoothstep(0.76,0.98,dot(r,normalize(vec3f(0.83,-0.26,-0.5))));
+  let grazing = pow(1-nv,4);
+  // Integrate a rectangular softbox along the key direction and the
+  // reflected strip at the far edge. Both responses are achromatic.
+  let horizontal = normalize(cross(key,vec3f(0,1,0)));
+  let vertical = cross(horizontal,key);
+  let spread = min(0.32,1.2*footprint);
+  let distance = abs(vec2f(dot(r,horizontal),dot(r,vertical)));
+  let source = (1-smoothstep(vec2f(0.10,0.025),vec2f(0.41,0.16)+spread,distance));
+  let panel = source.x*source.y*step(0.0,dot(r,key))/(1+6*spread);
+  let strip = smoothstep(0.77,0.995,dot(r,normalize(vec3f(0.83,-0.26,-0.50))));
   let lower = saturate(dot(n,normalize(vec3f(0.2,-0.95,0.25))));
-  let fill = 0.107*f.light.x + 0.028*(1+n.y) + 0.087*lower;
-  let diffuse = saturate((nl+0.17)/1.17);
-  let energy = min(1.18, fill+diffuse*(0.57+0.52*diffuse));
-  let gloss = mix(0.66,1.0,f.light.w)*(0.020*distribution*smoothstep(0,0.55,nl) + strip*(0.095+0.18*grazing));
-  let diffuseColor = linear(base)*energy;
-  let c = mix(diffuseColor, vec3f(1), gloss);
-  let rim = mix(c,linear(tint(1)),0.64*f.light.y*grazing*(0.42+0.58*n.y*n.y));
+  let fill = 0.075*f.light.x+0.022*(1+n.y)+0.091*lower;
+  let diffuse = saturate((nl+0.15)/1.15);
+  let energy = min(1.21, fill+diffuse*(0.52+0.62*diffuse));
+  let spec = 0.015*distribution*smoothstep(0,0.55,nl)+0.55*panel;
+  let gloss = mix(0.70,1.0,f.light.w)*(spec+strip*(0.18+0.26*grazing));
+  let c = mix(linear(base)*energy,vec3f(1),min(0.84,gloss));
+  let rim = mix(c,linear(tint(1)),0.77*f.light.y*grazing*(0.45+0.55*n.y*n.y));
   // Vellum reflects much more energy than the ink background. A matched
   // linear fog coefficient would bleach its atom and element colours.
   let extinction = f.light.z*mix(0.17,1.42,f.light.w);
@@ -98,7 +109,11 @@ fn hit(pixel: vec2f, p: vec3f, normal: vec3f, slot: u32, layer: f32, coverage: f
   let color = material(tint(slot),n,normalize(-p),-p.z,footprint);
   if (slot==6u) {
     // Negative distance tags the existing dimmed-through-solid box treatment.
-    push(vec2u(pixel), p.z, linear(tint(6)), 0.95*a);
+    // Preserve contrast on the overlay while letting the molecule lead.
+    // Raise the edge to its full emphasis while a face is being edited.
+    let emphasis = smoothstep(1.4,2.1,f.extent.w/f.pixels.z);
+    let alpha = select(mix(mix(0.78,0.42,f.light.w),0.95,emphasis),0.95,f.quality.w>0);
+    push(vec2u(pixel), p.z, linear(tint(6)), alpha*a);
     discard;
   }
   if (a < 1.0) {

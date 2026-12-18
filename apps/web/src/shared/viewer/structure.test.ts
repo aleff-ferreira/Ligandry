@@ -205,3 +205,20 @@ describe('parseStructure', () => {
     expect(isPolymerResidue('FAD')).toBe(false);
   });
 });
+
+describe('the B-factor column', () => {
+  const withB = (line: string, b: string): string => `${line.slice(0, 60)}${b.padStart(6)}${line.slice(66)}`;
+
+  it('is read for each atom, and is zero where it is blank', () => {
+    const lines = [withB(pdb(1, 'N', 'ALA', 'A', 1, 0, 0, 0, 'N'), '1.25'), withB(pdb(2, 'CA', 'ALA', 'A', 1, 1.4, 0, 0, 'C'), '6.35'), `${pdb(3, 'C', 'ALA', 'A', 1, 2.6, 0.7, 0, 'C').slice(0, 60)}      ${pdb(3, 'C', 'ALA', 'A', 1, 2.6, 0.7, 0, 'C').slice(66)}`];
+    const s = parseStructure(lines.join('\n'));
+    expect(s.count).toBe(3);
+    expect(Array.from(s.bfactor)).toEqual([1.25, 6.35, 0].map((v) => Math.fround(v)));
+  });
+
+  it('has one value for every atom of a file, and an SDF has zeros', () => {
+    const s = parseStructure(demoLigandSdf());
+    expect(s.bfactor).toHaveLength(s.count);
+    expect(Array.from(s.bfactor).every((v) => v === 0)).toBe(true);
+  });
+});

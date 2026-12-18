@@ -42,6 +42,7 @@ export interface Assignment {
   gpu?: { name: string; index: number; driver: string };
   checked?: number;
   runtime?: string;
+  requested?: string;
 }
 
 export function assignmentsOf(value: unknown): Assignment[] {
@@ -51,13 +52,14 @@ export function assignmentsOf(value: unknown): Assignment[] {
     if (!raw || typeof raw !== 'object') continue;
     const { node, gpu, runtime, gpu_checked_at: checked } = raw;
     if (typeof node !== 'string' || !/^[a-z][a-z0-9-]{0,23}$/.test(node)) continue;
-    if (node === 'coordinator') {
+    const requested = typeof raw.requested === 'string' && /^[a-z][a-z0-9-]{0,23}(?::[0-9]{1,2})?$/.test(raw.requested) ? raw.requested : undefined;
+    if (node === 'coordinator' && !gpu) {
       rows.push({ unit, node });
       continue;
     }
     if (typeof gpu?.name !== 'string' || !Number.isInteger(gpu.index) || gpu.index < 0 || typeof gpu.driver !== 'string') continue;
     rows.push({
-      unit, node, gpu,
+      unit, node, gpu, requested,
       runtime: typeof runtime === 'string' && /^sha256:[0-9a-f]{64}$/.test(runtime) ? runtime : undefined,
       checked: Number.isSafeInteger(checked) && checked > 0 && checked < 8640000000000 ? checked : undefined,
     });

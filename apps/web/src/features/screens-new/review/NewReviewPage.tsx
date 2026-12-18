@@ -5,7 +5,8 @@
 import { useNavigate } from '@tanstack/react-router';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Notice } from '../../../shared/api';
-import { formatCount, formatHash, storageGet, storageSet, z } from '../../../shared/lib';
+import { ComputePlacement, SentForApproval, usePlacement } from '../../../shared/approval';
+import { HOSTED, formatCount, formatHash, storageGet, storageSet, z } from '../../../shared/lib';
 import { copy } from '../../../shared/messages';
 import {
   DecisionInbox,
@@ -23,10 +24,11 @@ import {
   useEngineNames,
   useWizard,
 } from '../../../shared/plan';
-import { useFixRunner, usePrimaryAction, type MarginNotes } from '../../../shared/shell';
+import { useFixRunner, usePrimaryAction, useShellSlots, type MarginNotes } from '../../../shared/shell';
 import { Banner, Button, ErrorPanel, Skeleton, SplitButton, StatusPill, useToast } from '../../../shared/ui';
 import { TRIAL_MOLECULES, useExportScript, useStartRun, useTrial } from './actions';
 import { LaunchButton, REASONS_ID } from './LaunchBar';
+import { ReviewEstimate } from './ReviewEstimate';
 import { buildLaunch, remainderOpen } from './launch';
 import { CostTable, EffectiveParameters, ExactCommands, GoodToKnow, HeadsUps, MethodsParagraph, Problems, ReadinessList, RemainderRadio, Reproducibility, TrustChecks, WhatStaysFixed, WhatWillHappen } from './sections';
 
@@ -53,8 +55,12 @@ export function NewReviewPage() {
   const { answer, applyFix } = useDecisionActions();
   const runFix = useFixRunner(applyFix);
   const toast = useToast();
-  const startRun = useStartRun();
-  const trial = useTrial(draft);
+  const hosted = useShellSlots((s) => s.hosted);
+  const direct = hosted?.operator === true || hosted?.approval === false;
+  const canPlace = HOSTED && hosted?.placement === true;
+  const controls = usePlacement(canPlace, (plan?.engines ?? []).filter((engine) => engine.use !== false).map((engine) => engine.id), draft?.id ?? '');
+  const startRun = useStartRun(controls.choice.target);
+  const trial = useTrial(draft, controls.choice.target);
   const script = useExportScript(plan);
   const [ackSession, setAckSession] = useState<string[]>([]);
   const draftId = draft?.id ?? null;
@@ -81,7 +87,7 @@ export function NewReviewPage() {
     if (draft) storageSet(ACK_KEY, { ...(storageGet(ACK_KEY, ackSchema, 'session') ?? {}), [draft.id]: [] }, 'session');
   }, [draft]);
 
-  const launch = plan ? buildLaunch({ plan, updating: phase === 'updating', stale: startRun.stale !== null, starting: startRun.starting }) : null;
+  const launch = plan ? buildLaunch({ plan, direct, placementReason: controls.reason, updating: phase === 'updating', stale: startRun.stale !== null, starting: startRun.starting }) : null;
   const canStart = launch?.state === 'ready' || launch?.state === 'ready_skips';
   const start = useCallback(() => {
     if (plan && canStart) startRun.start(plan.plan_id);
@@ -145,6 +151,16 @@ export function NewReviewPage() {
   );
 
   const bar = launch ? <LaunchButton launch={launch} onStart={start} onBlocked={onBlocked} /> : undefined;
+
+  // A screen that waits for the operator's approval is not a screen that started: the page says so, with what it would take and where to look for the answer.
+  const held = HOSTED ? (startRun.held ?? trial.held) : null;
+  if (held) {
+    return (
+      <StepFrame step="review" title={copy('plan.review.title')} notes={notes}>
+        <SentForApproval submission={held} onShowSubmissions={() => void navigate({ to: '/submissions' })} onBack={() => (startRun.held ? startRun.clearHeld() : trial.clearHeld())} backLabel={copy('plan.review.back_to_review')} />
+      </StepFrame>
+    );
+  }
 
   return (
     <StepFrame step="review" title={copy('plan.review.title')} notes={notes} primary={bar}>
@@ -270,7 +286,7 @@ export function NewReviewPage() {
                 {copy('plan.review.export_script')}
               </SplitButton>
               {(plan.molecules?.selected ?? 0) > TRIAL_MOLECULES && <span className="inline-flex flex-wrap items-center gap-2">
-                <Button onClick={() => trial.run(copy('plan.review.trial_name', { name: draft.name }))} loading={trial.running} disabledReason={trial.running ? copy('plan.review.trial_starting') : phase === 'updating' ? copy('plan.review.launch_computing_note') : undefined} data-trial="">
+                <Button onClick={() => trial.run(copy('plan.review.trial_name', { name: draft.name }))} loading={trial.running} disabledReason={trial.running ? copy('plan.review.trial_starting') : phase === 'updating' ? copy('plan.review.launch_computing_note') : controls.reason} data-trial="">
                   {copy('plan.review.try_first')}
                 </Button>
                 {(plan as { trial_recommended?: boolean }).trial_recommended ? (
@@ -283,6 +299,8 @@ export function NewReviewPage() {
             {trial.blocked ? <Banner kind="decision" title={copy('plan.review.trial_blocked')}>{copy('plan.review.trial_blocked_body')}</Banner> : null}
 
             <section aria-label={copy('plan.review.launch')} className="space-y-3" data-launch-panel="">
+              <ReviewEstimate planId={plan.plan_id} enabled={plan.can_start && phase !== 'updating'} />
+              {canPlace ? <div id="compute-placement" tabIndex={-1}><ComputePlacement controls={controls} /></div> : null}
               {launch?.state === 'blocked' ? (
                 <ul id={REASONS_ID} className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm" data-block-reasons="">
                   {launch.reasons.map((r) => (
@@ -328,7 +346,7 @@ export function NewReviewPage() {
               ) : null}
               {launch ? (
                 <p className="text-xs text-ink-3" data-launch-note="">
-                  {launch.state === 'blocked' ? copy('plan.review.launch_blocked_note') : copy('plan.review.launch_note')}
+                  {launch.state === 'blocked' ? copy('plan.review.launch_blocked_note') : HOSTED && !direct ? copy('plan.review.hosted_note') : copy('plan.review.launch_note')}
                 </p>
               ) : null}
             </section>

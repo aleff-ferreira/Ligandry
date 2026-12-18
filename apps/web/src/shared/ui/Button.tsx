@@ -41,6 +41,15 @@ const SIZE: Record<ButtonSize, string> = {
   sm: 'h-8 min-h-8 px-3 text-sm',
 };
 
+function buttonClasses(variant: ButtonVariant, size: ButtonSize) {
+  return cn(base, VARIANT[variant], SIZE[size], variant === 'primary' && size === 'md' && 'min-h-[var(--target-primary)]');
+}
+
+/** Keep navigation as a single focusable anchor, including for downloads. */
+export function buttonLinkClass(variant: ButtonVariant = 'primary', size: ButtonSize = 'md') {
+  return cn(buttonClasses(variant, size), 'no-underline');
+}
+
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
   { variant = 'secondary', size = 'md', disabledReason, disabledFix, reasonElsewhere, loading, icon, iconEnd, pressed, className, children, type = 'button', ...rest },
   ref,
@@ -53,7 +62,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
     <button
       ref={ref}
       type={type}
-      className={cn(base, VARIANT[variant], SIZE[size], variant === 'primary' && size === 'md' && 'min-h-[var(--target-primary)]', className)}
+      className={cn(buttonClasses(variant, size), className)}
       disabled={disabled}
       data-disabled={disabled ? 'true' : undefined}
       data-variant={variant}

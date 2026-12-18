@@ -1,6 +1,5 @@
 import csv
 import time
-from datetime import timedelta
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from django.conf import settings
@@ -11,11 +10,11 @@ from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
-from django.utils import timezone
 from django.utils.crypto import salted_hmac
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_POST, require_http_methods, require_safe
 
+from . import approvals, capacity
 from .docking import scene
 from .forms import ScreenForm, SignupForm
 from .i18n import (
@@ -27,8 +26,18 @@ from .i18n import (
     status_label,
     translate_job_error,
 )
-from .models import Attempts, Screen
-from .queue import DAILY_LIMIT, QUEUE_LIMIT, worker_online
+from .models import Attempts, Screen, Submission
+from .queue import worker_online
+
+
+def example_estimate(job):
+    """What the short example takes: the molecules are docked one after another on the GPU by AutoDock-GPU. An estimate, not a measurement."""
+    from ligandry import estimate as est
+    molecules = len(job.molecules) + (1 if job.smiles else 0)
+    stages = [est.stage("prepare", "Preparing the molecules", 3.0 + 1.0 * molecules, threads=1),
+              est.stage("autodock-gpu", "AutoDock-GPU", 6.0 + 4.0 * molecules, resource="gpu", threads=1, vram_mib=512)]
+    return est.build("example", "AutoDock-GPU example", f"{molecules} molecule{'s' if molecules != 1 else ''}, ten searches each", stages, evidence="estimated",
+                     spread=0.6, gpu_vram_mib=512, memory_mib=1500, disk_mib=20, notes=["A rule of thumb for the short example; it has not been timed on this workstation."])
 
 
 def _strip_lang_query(target):
@@ -129,8 +138,20 @@ def home(request):
     copy = get_copy(lang)
     form = ScreenForm(request.POST if request.method == "POST" else None, lang=lang)
     online = worker_online()
+    can_place = request.user.is_staff and request.user.is_superuser
+    fleet = capacity.fleet() if can_place else None
+    placement = ""
     status = 200
-    if request.method == "POST" and form.is_valid():
+    valid = request.method == "POST" and form.is_valid()
+    if request.method == "POST" and request.POST.get("target", "auto") != "auto":
+        if not can_place:
+            return HttpResponse(status=403)
+        try:
+            placement = capacity.resolve(request.POST["target"], ["autodock-gpu"], ready_only=True)
+        except capacity.PlacementError:
+            form.add_error(None, copy["device_busy"])
+            status = 409
+    if valid and status == 200:
         if not online:
             form.add_error(None, copy["err_station_offline"])
             status = 503
@@ -140,18 +161,13 @@ def home(request):
                 previous = own.filter(submission=form.cleaned_data["submission"]).first()
                 if previous:
                     return redirect("screen", pk=previous.pk)
-                active = own.filter(status__in=["queued", "running"]).first()
-                if active:
-                    return redirect("screen", pk=active.pk)
-                if own.filter(created__gte=timezone.now() - timedelta(hours=24)).count() >= DAILY_LIMIT:
-                    form.add_error(None, copy["err_daily_limit"].format(daily=DAILY_LIMIT))
-                    status = 429
-                elif Screen.objects.filter(status="queued").count() >= QUEUE_LIMIT:
-                    form.add_error(None, copy["err_queue_full"])
-                    status = 429
-                else:
-                    job = Screen.objects.create(owner=request.user, **form.cleaned_data)
-                    return redirect("screen", pk=job.pk)
+                held = approvals.ENABLED and not request.user.is_staff
+                job = Screen.objects.create(owner=request.user, placement=placement, status=Screen.Status.AWAITING if held else Screen.Status.QUEUED, **form.cleaned_data)
+                if held:                                   # the operator decides, with what it would take in front of them
+                    Submission.objects.create(owner=request.user, kind="example", title="AutoDock-GPU example", reference=job.pk,
+                                              summary=f"{len(job.molecules) + (1 if job.smiles else 0)} molecules against the 1STP biotin pocket",
+                                              path="/ligandry/", body_sha=str(job.pk).replace("-", "").ljust(64, "0"), estimate=example_estimate(job))
+                return redirect("screen", pk=job.pk)
     jobs = Paginator(Screen.objects.filter(owner=request.user).order_by("-created"), 12).get_page(
         request.GET.get("page")
     )
@@ -160,7 +176,9 @@ def home(request):
     return render(
         request,
         "home.html",
-        {"form": form, "jobs": jobs, "online": online, "daily": DAILY_LIMIT},
+        {"form": form, "jobs": jobs, "online": online, "fleet": fleet,
+         "gpu_minimum": capacity.MINIMUM["autodock-gpu"],
+         "approval_needed": approvals.ENABLED and not request.user.is_staff},
         status=status,
     )
 
@@ -176,7 +194,7 @@ def detail(request, pk):
         for row in result.get("rows", [])
     ]
     view_models = [{"label": row["label"], "model": row["model"]} for row in display_rows]
-    pending = job.status in ("queued", "running")
+    pending = job.status in ("awaiting", "queued", "running")
     return render(
         request,
         "screen.html",

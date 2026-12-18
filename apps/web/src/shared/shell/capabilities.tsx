@@ -36,6 +36,9 @@ export const FLAG_NAMES = [
   'export_jobs',
   'offline_bundle',
   'remote_backends',
+  'cabs_flex',
+  'cabs_peptide',
+  'cabs_dock',
 ] as const;
 export type FlagName = (typeof FLAG_NAMES)[number];
 

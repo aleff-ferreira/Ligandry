@@ -23,7 +23,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import wire
+from . import placement, wire
 from .client import validate_lease
 from .contract import MINIMUM
 
@@ -43,9 +43,14 @@ class Node:
     engines: tuple
     runtime: str
 
-    def command(self, engine=None, *, probe=None):
+    def command(self, engine=None, *, probe=None, target=""):
         wire.require(engine is None or engine in self.engines)
         request = "v1 status" if engine is None else "v1 run " + engine
+        if target:
+            pin = placement.parse(target)
+            wire.require(engine is not None and pin.node == self.name)
+            if pin.index is not None:
+                request += f" {pin.index} {pin.tag}"
         if probe is not None:
             wire.require(engine is None and type(probe) is int and 0 <= probe < 100)
             request = f"v1 probe {probe}"
@@ -64,7 +69,7 @@ def load_nodes(directory):
     config = json.loads((directory / "nodes.json").read_bytes())
     nodes = []
     for name, spec in config.items():
-        wire.require(re.fullmatch(r"[a-z][a-z0-9-]{0,23}", name))
+        wire.require(re.fullmatch(r"[a-z][a-z0-9-]{0,23}", name) and name not in {"auto", "coordinator"})
         address = str(ipaddress.ip_address(spec["address"]))
         engines = tuple(spec.get("engines", TICKETS))
         wire.require(engines and set(engines) <= set(TICKETS))
@@ -86,10 +91,10 @@ def validate_identity(node, header, engine=None):
 
 
 @contextlib.contextmanager
-def connection(node, engine=None, *, probe=None):
+def connection(node, engine=None, *, probe=None, target=""):
     """Keep ownership of ssh until its stream closes, even if the caller dies."""
     stream, child = socket.socketpair()
-    with stream, child, subprocess.Popen(node.command(engine, probe=probe), stdin=child, stdout=child, stderr=subprocess.DEVNULL,
+    with stream, child, subprocess.Popen(node.command(engine, probe=probe, target=target), stdin=child, stdout=child, stderr=subprocess.DEVNULL,
                                         env={"LANG": "C", "PATH": "/usr/bin:/bin"}, close_fds=True) as process:
         child.close()
         try:
@@ -132,8 +137,10 @@ class Broker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         self.refresh = threading.Event()
         super().__init__(str(path), Handler)
 
-    def ordered(self, engine):
-        nodes = [node for node in self.nodes if engine in node.engines]
+    def ordered(self, engine, chosen=""):
+        nodes = [node for node in self.nodes if engine in node.engines and (not chosen or node.name == chosen)]
+        if chosen:
+            return nodes
         if not nodes:
             return []
         start = next(self.turn) % len(nodes)
@@ -170,16 +177,22 @@ class Handler(socketserver.BaseRequestHandler):
             if uid != os.getuid():
                 return
             self.request.settimeout(2)
-            ticket = self.request.recv(2)
-            if len(ticket) != 1 or ticket[0] >= len(TICKETS):
+            ticket = self.request.recv(placement.MAX_PACKET + 1)
+            if not ticket or len(ticket) > placement.MAX_PACKET or ticket[0] >= len(TICKETS):
+                return
+            try:
+                pin = placement.parse(ticket[1:].decode("ascii"))
+            except ValueError:
                 return
             engine = TICKETS[ticket[0]]
-            for node in self.server.ordered(engine):
+            for node in self.server.ordered(engine, pin.node):
                 handed_off = False
                 try:
-                    with connection(node, engine) as (header, channel):
+                    args = {"target": pin.token} if pin.node else {}
+                    with connection(node, engine, **args) as (header, channel):
                         if header.get("ok") is not True:
                             continue
+                        wire.require(pin.accepts(header["node"], header["gpu"]), "Wrong GPU offered")
                         packet = json.dumps(header, allow_nan=False).encode()
                         wire.require(len(packet) <= 2048)
                         socket.send_fds(self.request, [packet], [channel.fileno()])

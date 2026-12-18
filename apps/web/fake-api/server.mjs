@@ -26,6 +26,9 @@ import { samplesDoc, receptorsPage, receptorDoc, librariesPage, libraryDoc, libr
 import { validityDoc, validityReference } from './data/validity.mjs';
 import { aggregatesDoc } from './data/aggregates.mjs';
 import { defaultsDoc } from './data/defaults.mjs';
+import { capabilities as cabsCapabilities, cancelStudy, deleteStudy, estimateRequest, fileOf, jobDoc, jobEvents, jobIdOf, listStudies, modelTarget, publicStudy, resultOf, structureOfTarget, studyDoc, studyName, studyOfJob, startStudy, summaryOf } from './data/cabs.mjs';
+import { hold, hostedRoutes, screenEstimate } from './data/hosted.mjs';
+import { registerTarget } from './data/screens.mjs';
 import { runsPage, runDoc, runTimeline, resultsPage, resultSummary, moleculeDoc, posesDoc, poseContactsDoc, poseMeta, poseFile, receptorFile, recordDoc, receiptsDoc, ledgerPage, compareDoc, exportJob, exportPreviewDoc, exportScriptText, runLog, campaignsListDoc, campaignPreflightDoc, createCampaignDoc, campaignDetailDoc, rescoresListDoc, createRescoreDoc, runReportHtml } from './data/runs.mjs';
 
 const here = resolve(fileURLToPath(import.meta.url), '..');
@@ -78,7 +81,9 @@ function cookies(req) {
 /** The scenario of this request: query wins, then the cookies the first page load set, then the command line. */
 function selection(req, url) {
   const c = cookies(req);
-  const pick = (name) => url.searchParams.get(name) ?? req.headers[`x-ligandry-${name}`] ?? c[`lg_${name}`] ?? DEFAULTS[name];
+  // The gateway's own lists take a `state` filter of their own (`/api/submissions?state=open`): on those paths the query is not a scenario.
+  const ownQuery = /^\/api\/(submissions|operator)(\/|$)/.test(url.pathname);
+  const pick = (name) => (ownQuery ? null : url.searchParams.get(name)) ?? req.headers[`x-ligandry-${name}`] ?? c[`lg_${name}`] ?? DEFAULTS[name];
   const host = hostIds().includes(pick('host')) ? pick('host') : DEFAULTS.host;
   const state = SCENARIOS[pick('state')] ? pick('state') : DEFAULTS.state;
   const faults = String(pick('fault') ?? '')
@@ -114,7 +119,7 @@ function send(res, status, body, headers = {}) {
 }
 
 /** The one error object of API_CONTRACT 1.2: `detail` for the legacy clients, `error` for the interface. */
-function fail(res, status, code, { title, cause = null, effect = null, fixes = [], raw = null, subject = null, current = undefined } = {}) {
+function fail(res, status, code, { title, cause = null, effect = null, fixes = [], raw = null, subject = null, current = undefined, fields = undefined } = {}) {
   const error = {
     code,
     severity: status >= 500 ? 'failure' : status === 409 || status === 412 ? 'blocker' : 'failure',
@@ -125,6 +130,7 @@ function fail(res, status, code, { title, cause = null, effect = null, fixes = [
     raw,
     subject,
     request_id: Math.random().toString(16).slice(2, 10),
+    ...(fields ? { fields } : {}),
   };
   send(res, status, { detail: error.title, error, ...(current === undefined ? {} : { current }) });
 }
@@ -523,6 +529,94 @@ async function api(req, res, url, sel) {
   if (is('POST', '/api/doctor')) return send(res, 202, { job_id: 'job-doctor', kind: 'doctor', status: 'running', events_url: '/api/jobs/job-doctor/events', result_url: '/api/doctor/report' });
   if (is('GET', '/api/doctor/report')) return send(res, 200, doctorReport(sc));
   if (is('GET', '/api/consensus/presets')) return send(res, 200, consensusPresets());
+  // ---- CABS-flex (API_CONTRACT 10A) ---------------------------------------------------------------------------------------------------------------
+  const cabsLookup = (id) => receptorDoc(sc, id);
+  const cabsRefusal = (error) => fail(res, error.status ?? 422, error.code ?? 'E_VALIDATION', { title: error.title, effect: 'Nothing was changed.', fields: error.fields });
+  if (is('GET', '/api/cabs/capabilities')) return send(res, 200, cabsCapabilities(sc));
+  if (is('POST', '/api/cabs/estimate')) {
+    const out = estimateRequest(await readJson(req), sc, cabsLookup);
+    return out.error ? cabsRefusal(out.error) : send(res, 200, out.estimate);
+  }
+  if (is('GET', '/api/cabs/studies')) return send(res, 200, listStudies(q));
+  if (is('POST', '/api/cabs/studies')) {
+    const caps = cabsCapabilities(sc);
+    if (!caps.ready) return fail(res, 503, 'E_CABS_TOOL_MISSING', { title: caps.reason?.title ?? 'CABS-flex is not installed.', cause: caps.reason?.cause, effect: 'Nothing was changed.', fixes: caps.fixes });
+    const body = await readJson(req);
+    const out = estimateRequest(body, sc, cabsLookup);
+    if (out.error) return cabsRefusal(out.error);
+    // A tester's request is held for the operator: 202 with the submission in place of the job. An operator's is not.
+    const held = hold(sc, { kind: `cabs.${out.plan.kind}`, title: studyName(out.plan, body.name), summary: out.estimate.summary, estimate: out.estimate, plan: out.plan });
+    if (held) return send(res, 202, held);
+    const study = startStudy(out.plan, out.estimate, body.name);
+    return send(res, 202, { job_id: jobIdOf(study.id), kind: `cabs.${study.kind}`, status: 'running', events_url: `/api/jobs/${jobIdOf(study.id)}/events`, result_url: `/api/cabs/studies/${study.id}`, study_id: study.id, study: summaryOf(study) });
+  }
+  {
+    const file = method === 'GET' ? p.match(/^\/api\/cabs\/studies\/([^/]+)\/files\/(.+)$/) : null;
+    if (file) {
+      const name = decodeURIComponent(file[2]);
+      const text = fileOf(decodeURIComponent(file[1]), name);
+      if (text === null) return fail(res, 404, 'E_NOT_FOUND', { title: 'There is no such file in this study.' });
+      const attachment = q.get('download') === '1' ? { 'content-disposition': `attachment; filename="cabs-${file[1].slice(0, 6)}-${name.split('/').pop()}"` } : {};
+      return send(res, 200, text, { 'content-type': name.endsWith('.tsv') ? 'text/tab-separated-values' : 'chemical/x-pdb', ...attachment });
+    }
+  }
+  {
+    const m = is('GET', '/api/cabs/studies/{id}/result');
+    if (m) {
+      const study = studyDoc(m.id);
+      if (!study) return fail(res, 404, 'E_NOT_FOUND', { title: 'There is no such study.' });
+      if (study.status !== 'done') return fail(res, 409, 'E_CABS_NO_RESULT', { title: 'This study has no result yet.', cause: `Its status is ${study.status}.`, effect: 'Nothing was changed.' });
+      return send(res, 200, resultOf(m.id));
+    }
+  }
+  {
+    const m = is('POST', '/api/cabs/studies/{id}/cancel');
+    if (m) {
+      const study = studyDoc(m.id);
+      if (!study) return fail(res, 404, 'E_NOT_FOUND', { title: 'There is no such study.' });
+      if (study.status !== 'running' && study.status !== 'queued') return fail(res, 409, 'E_CONFLICT', { title: 'This study is not running.', cause: `Its status is ${study.status}.`, effect: 'Nothing was changed.' });
+      cancelStudy(m.id);
+      return send(res, 202, { state: 'stopping', message: 'CABS-flex is being stopped. Nothing of the unfinished run is kept.' });
+    }
+  }
+  {
+    const m = is('DELETE', '/api/cabs/studies/{id}');
+    if (m) {
+      const study = studyDoc(m.id);
+      if (!study) return fail(res, 404, 'E_NOT_FOUND', { title: 'There is no such study.' });
+      if (study.status === 'running' || study.status === 'queued') return fail(res, 409, 'E_CONFLICT', { title: 'Stop this study before deleting it.', effect: 'Nothing was changed.' });
+      return send(res, 200, deleteStudy(m.id));
+    }
+  }
+  {
+    const m = method === 'POST' ? p.match(/^\/api\/cabs\/studies\/([^/]+)\/models\/(\d+)\/target$/) : null;
+    if (m) {
+      const out = modelTarget(decodeURIComponent(m[1]), Number(m[2]), registerTarget);
+      return out.error ? fail(res, out.error.status, out.error.code, { title: out.error.title, effect: 'Nothing was changed.' }) : send(res, 201, receptorDoc(sc, out.doc.id));
+    }
+  }
+  {
+    const m = is('GET', '/api/cabs/studies/{id}');
+    if (m) {
+      const study = studyDoc(m.id);
+      return study ? send(res, 200, publicStudy(study)) : fail(res, 404, 'E_NOT_FOUND', { title: 'There is no such study.' });
+    }
+  }
+  // The job of a study: its document and its events, as any job's.
+  {
+    const m = is('GET', '/api/jobs/{id}/events');
+    if (m && studyOfJob(m.id)) return stream(req, res, url, jobEvents(m.id), { stepMs: 1000 });
+  }
+  {
+    const m = is('GET', '/api/jobs/{id}');
+    if (m && studyOfJob(m.id)) {
+      const doc = jobDoc(m.id);
+      return doc ? send(res, 200, doc) : fail(res, 404, 'E_JOB_GONE', { title: 'The server has no such job.' });
+    }
+  }
+  // ---- the hosted workstation: the gateway's own endpoints (only in the hosted scenarios; a local program has none of them) -----------------------------
+  if (await hostedRoutes({ sc, is, q, res, readBody: () => readJson(req), send, fail })) return undefined;
+
   {
     const m = is('GET', '/api/jobs/{id}/events');
     if (m) return stream(req, res, url, [
@@ -637,6 +731,8 @@ async function api(req, res, url, sel) {
     if (m) {
       const doc = receptorDoc(sc, m.id);
       if (!doc) return fail(res, 404, 'E_NOT_FOUND', { title: 'This target is not here.' });
+      const own = structureOfTarget(m.id);
+      if (own) return send(res, 200, own, { 'content-type': 'chemical/x-pdb' });
       const pdbPath = m.id === 'tgt-cofactor' ? 'ligandry/samples/cofactor_fixture.pdb' : 'ligandry/samples/tr.pdb';
       return repoFile(res, pdbPath, 'chemical/x-pdb');
     }
@@ -902,7 +998,23 @@ async function api(req, res, url, sel) {
     if (body.plan_id && body.plan_id !== plan.plan_id) {
       return fail(res, 409, 'PLAN_STALE', { title: 'The plan changed. Review the changes.', cause: 'An input changed after this plan was computed.', current: plan });
     }
+    // A tester's screen is held for the operator (202 with the submission); an operator's starts.
+    const estimate = screenEstimate({ molecules: plan.molecules?.selected ?? 1204, engines: (plan.engines ?? []).filter((e) => e.use !== false).map((e) => e.id), title: 'Screen' });
+    const held = hold(sc, { kind: 'screen', title: `Screen: ${plan.molecules?.name ?? 'molecules'}`, summary: estimate.summary, estimate });
+    if (held) return send(res, 202, held);
     return send(res, 201, { id: 'run-new', name: 'Example: TR vs 6 molecules', status: 'queued', plan_id: plan.plan_id, events_url: '/api/runs/run-new/events' });
+  }
+  if (is('POST', '/api/runs/estimate')) {
+    // The checks of Start, and nothing started (API_CONTRACT 8.18).
+    const body = await readJson(req);
+    const draftId = body.plan_id === 'pln-rehearsal' || sc.drafts.includes('drf-rehearsal') ? 'drf-rehearsal' : 'drf-example';
+    const plan = planDoc(sc, draftId);
+    const open = plan.decisions.filter((d) => d.required && !d.answered_by);
+    if (open.length > 0) {
+      return fail(res, 409, 'DECISIONS_OPEN', { title: `${open.length} decisions to make first`, cause: 'The plan has questions only you can answer.', effect: 'Nothing started.', fixes: [{ id: 'open', label: 'Answer each open Decision, then press Start again.', kind: 'navigate', to: '/screens/new/review' }], current: { decisions: open } });
+    }
+    if (body.plan_id && body.plan_id !== plan.plan_id) return fail(res, 409, 'PLAN_STALE', { title: 'The plan changed. Review the changes.', cause: 'An input changed after this plan was computed.', current: plan });
+    return send(res, 200, screenEstimate({ molecules: plan.molecules?.selected ?? 1204, engines: (plan.engines ?? []).filter((e) => e.use !== false).map((e) => e.id), title: 'Screen' }));
   }
   {
     const m = is('GET', '/api/runs/{id}/events');
@@ -937,6 +1049,20 @@ async function api(req, res, url, sel) {
   {
     const m = is('GET', '/api/runs/{id}/results/{ligand}/poses');
     if (m) return send(res, 200, posesDoc(sc, m.id, m.ligand));
+  }
+  {
+    const m = is('GET', '/api/runs/{id}/results/{ligand}/energy');
+    if (m) {
+      const row = moleculeDoc(sc, m.id, m.ligand);
+      if (!row) return fail(res, 404, 'E_NOT_FOUND', { title: 'The requested molecule was not found.' });
+      const engine = q.get('engine') || 'autodock-gpu';
+      const pose = q.get('pose_id');
+      if (pose && !posesDoc(sc, m.id, m.ligand).poses.some(p => p.engine === engine && p.pose_id === pose)) {
+        return fail(res, 404, 'E_NOT_FOUND', { title: 'The requested pose was not found.' });
+      }
+      // These UI fixtures contain no raw docking log for the analysis endpoint.
+      return send(res, 200, { available: false, engine, reason: 'The example has no saved energy breakdown for this pose.' });
+    }
   }
   {
     const m = is('GET', '/api/runs/{id}/results/{ligand}/contacts');

@@ -43,10 +43,25 @@ def test_cached_embeddings_never_cross_the_account_boundary(tmp_path, monkeypatc
     assert embedding_directory(weights, input_file) != caches[1]
 
 
-def test_hosted_cellgemma_gets_a_deadline_per_molecule(monkeypatch):
+def test_hosted_cellgemma_is_batched_like_the_local_one(monkeypatch):
+    """A hosted pair shares its model load, just as a local pair does."""
     run = EngineRun("cellgemma", batch_size=2)
     monkeypatch.setenv("LIGANDRY_HOSTED", "1")
-    assert BatchPlanner.for_engine(run).size(0, 2) == 1
+    assert BatchPlanner.for_engine(run).size(0, 2) == 2
     assert BatchPlanner.for_engine(EngineRun("autodock-gpu", batch_size=2)).size(0, 2) == 2
     monkeypatch.delenv("LIGANDRY_HOSTED")
     assert BatchPlanner.for_engine(run).size(0, 2) == 2
+
+
+def test_pool_splits_only_at_worker_packet_boundaries(monkeypatch):
+    monkeypatch.setenv("LIGANDRY_HOSTED", "1")
+    monkeypatch.setenv("LIGANDRY_POOL_SOCKET", "/unused")
+    for engine, maximum in (("cellgemma", 2), ("autodock-gpu", 32)):
+        for batch in (None, 1, 2, 64):
+            planner = BatchPlanner.for_engine(EngineRun(engine, batch_size=batch))
+            planner.observe(0, 10, 1.0)
+            size = min(batch or maximum, maximum)
+            assert planner.size(0, 78) == size
+            assert planner.size(0, 1) == 1
+    monkeypatch.delenv("LIGANDRY_POOL_SOCKET")
+    assert BatchPlanner.for_engine(EngineRun("cellgemma", batch_size=64)).size(0, 64) == 64

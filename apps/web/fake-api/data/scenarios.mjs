@@ -114,6 +114,46 @@ export const SCENARIOS = {
     drafts: ['drf-example'],
     features: {},
   },
+  // The component CABS-flex is not there, or is there and does not load: the install card, with its reason and its fix.
+  cabs_missing: {
+    title: 'CABS-flex is not installed',
+    rule_id: 7,
+    engines: ready(['autodock-gpu', 'gnina']),
+    install: null,
+    runs: [],
+    drafts: [],
+    features: { cabs_flex: false, cabs_peptide: false, cabs_dock: false },
+  },
+  cabs_broken: {
+    title: 'CABS-flex is installed but does not load',
+    rule_id: 7,
+    engines: ready(['autodock-gpu', 'gnina']),
+    install: null,
+    runs: [],
+    drafts: [],
+    features: { cabs_flex: false, cabs_peptide: false, cabs_dock: false },
+  },
+  // The hosted workstation (build the interface with VITE_LIGANDRY_HOSTED=1): a tester, whose jobs wait for approval, and the operator, who sees the queue.
+  hosted_user: {
+    title: 'Hosted workstation: a tester',
+    rule_id: 8,
+    engines: ready(['autodock-gpu', 'gnina']),
+    install: null,
+    runs: ['run-finished'],
+    drafts: ['drf-example'],
+    hosted: { operator: false, username: 'marina' },
+    features: {},
+  },
+  hosted_operator: {
+    title: 'Hosted workstation: the operator',
+    rule_id: 8,
+    engines: ready(['autodock-gpu', 'gnina']),
+    install: null,
+    runs: ['run-finished'],
+    drafts: ['drf-example'],
+    hosted: { operator: true, username: 'operator' },
+    features: {},
+  },
   attention: {
     title: 'A finished screen and two unresolved notices',
     rule_id: 8,
@@ -158,6 +198,10 @@ export const BASE_FEATURES = {
   export_jobs: true,
   offline_bundle: false,
   remote_backends: false,
+  // CABS-flex (API_CONTRACT 10A): the component is installed in the fake API; the `cabs_missing` scenario turns the three flags off.
+  cabs_flex: true,
+  cabs_peptide: true,
+  cabs_dock: true,
 };
 
 /** Resolves the request's selection into one scenario object every data module reads. */

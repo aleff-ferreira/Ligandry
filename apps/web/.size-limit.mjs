@@ -12,15 +12,15 @@ export default [
   {
     "name": "the 3D viewer's WebGL layer, loaded only when a viewer opens (UX_SPEC 6.5, 9.2): the controller and the renderer chunk it shares with the Doctor's drawing test (the test's own chunk, benchmark-*, loads only on the Doctor)",
     "path": [
-      "../../ligandry/web/assets/webgl-viewer-*.js",
-      "../../ligandry/web/assets/renderer-*.js"
+      resolve(root, 'assets/webgl-viewer-*.js'),
+      resolve(root, 'assets/renderer-*.js')
     ],
     "limit": "30 KB",
     "gzip": true
   },
   {
     "name": "the shared charts chunk (score landscape, scatter, agreement, funnel, sparkline; loaded by Results, Consensus and the live screen): measured 14.9 KB gzip",
-    "path": "../../ligandry/web/assets/charts-*.js",
+    "path": resolve(root, 'assets/charts-*.js'),
     "limit": "25 KB",
     "gzip": true
   },
