@@ -1,6 +1,7 @@
 import type { DrawTarget, Frame } from '../gl/renderer';
 import { sweep } from '../gl/sweep';
 import { SLOT_COUNT } from '../palette';
+import type { ProbeMesh } from '../probe-surface';
 import type { PartData } from '../scene';
 import bench from './bench.wgsl?raw';
 import resolve from './resolve.wgsl?raw';
@@ -9,11 +10,12 @@ const shapes = {
   atom: ['sphere', [4, 2], 4],
   rod: ['cylinder', [3, 3, 4], 4],
   sweep: ['spline', [4, 4, 4, 4, 4, 4], 50],
+  probe: ['solvent', [3, 3], 0],
   samplePoint: ['disc', [3, 3], 4],
   screen: ['faces', [], 4],
 } as const;
 type Shape = keyof typeof shapes;
-type Batch = { shape: Shape; buffer: GPUBuffer; count: number };
+type Batch = { shape: Shape; buffer: GPUBuffer; indices?: GPUBuffer; count: number };
 // 17 vec4s of frame numbers, then one vec4 for each palette slot (the layout of `Frame` in bench.wgsl; a test keeps its array as long as the palette).
 const uniformBytes = (17 + SLOT_COUNT) * 16;
 const litFormat = 'rgba16float';
@@ -58,8 +60,9 @@ async function compile(d: GPUDevice, format: GPUTextureFormat) {
       return { shaderLocation, offset, format: ('float32x' + width) as GPUVertexFormat };
     });
     gather[shape] = await d.createRenderPipelineAsync({
-      label: shape, layout, primitive,
-      vertex: { module, entryPoint: shape, buffers: stride ? [{ arrayStride: stride, stepMode: 'instance', attributes }] : [] },
+      label: shape, layout,
+      primitive: shape === 'probe' ? { topology: 'triangle-list' } : primitive,
+      vertex: { module, entryPoint: shape, buffers: stride ? [{ arrayStride: stride, stepMode: shape === 'probe' ? 'vertex' : 'instance', attributes }] : [] },
       fragment: { module, entryPoint, targets: [{ format: litFormat }, { format: geometryFormat }] },
       depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
     });
@@ -150,7 +153,10 @@ export class Spectrometer {
 
   private clear(id: string) {
     this.revision++;
-    for (const batch of this.parts.get(id) ?? []) batch.buffer.destroy();
+    for (const batch of this.parts.get(id) ?? []) {
+      batch.buffer.destroy();
+      batch.indices?.destroy();
+    }
     this.parts.delete(id);
   }
 
@@ -163,6 +169,23 @@ export class Spectrometer {
     if (segments.length) batches.push(this.upload(segments === data.tube ? 'rod' : 'sweep', segments));
     if (data.cylinders.length) batches.push(this.upload('rod', data.cylinders));
     this.parts.set(id, batches);
+  }
+
+  setProbe(mesh: ProbeMesh | null) {
+    this.clear('probe');
+    if (!mesh) return;
+    const { indices, vertices } = mesh;
+    const batch = this.upload('probe', vertices);
+    try {
+      batch.indices = this.device.createBuffer({ size: indices.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+      this.device.queue.writeBuffer(batch.indices, 0, indices.buffer, indices.byteOffset, indices.byteLength);
+      batch.count = indices.length;
+      this.parts.set('probe', [batch]);
+    } catch (error) {
+      batch.buffer.destroy();
+      batch.indices?.destroy();
+      throw error;
+    }
   }
 
   setDots(data: Float32Array) {
@@ -207,10 +230,13 @@ export class Spectrometer {
       pass.setViewport(0, 0, w, h, 0, 1);
       pass.setScissorRect(tile.x * rate, tile.y * rate, tile.width * rate, tile.height * rate);
       pass.setBindGroup(0, t.scene);
-      const draw = ({ shape, buffer, count }: Batch) => {
+      const draw = ({ shape, buffer, indices, count }: Batch) => {
         pass.setPipeline(this.pipes.gather[shape]);
         pass.setVertexBuffer(0, buffer);
-        pass.draw(shapes[shape][2], count);
+        if (indices) {
+          pass.setIndexBuffer(indices, 'uint32');
+          pass.drawIndexed(count);
+        } else pass.draw(shapes[shape][2], count);
       };
       for (const [id, parts] of this.parts) if (!opts.hide?.includes(id)) parts.forEach(draw);
       if (box && this.edges) {

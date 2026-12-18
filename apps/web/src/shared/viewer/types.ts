@@ -65,9 +65,10 @@ export interface StageInput {
   /** The box can be edited (the page handed an `onBoxChange`): its handles are drawn and can be dragged. */
   editable: boolean;
   cube: boolean;
-  /** Draw the receptor as a dot surface instead of the cartoon tube. */
+  /** Enable a receptor surface. Contact dots are the default. */
   surface: boolean;
   envelope?: boolean;
+  probe?: boolean;
   activeHandle: BoxHandleId;
   /** What the measure tool measures between the picked atoms. */
   measure: MeasureMode;
@@ -131,7 +132,9 @@ export interface PickInfo {
 }
 
 export interface SurfaceProgress {
-  state: 'idle' | 'working' | 'done';
+  state: 'idle' | 'working' | 'done' | 'unavailable';
+  /** Actual grid spacing in angstroms, only on a completed probe surface. */
+  spacing?: number;
   /** 0 to 1 while working. */
   fraction: number;
 }

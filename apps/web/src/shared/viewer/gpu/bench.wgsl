@@ -210,6 +210,38 @@ fn bounds(p: vec3f, r: f32, sign: vec2f) -> vec2f {
   return hit(v.pos.xy,v.a.xyz,v.b.xyz,u32(round(v.attrs.x)),0,1,pixelSize(-v.a.z)/v.a.w);
 }
 
+// A solvent boundary is not a second ligand. The cut exposes the backs
+// of the same indexed triangles. Show the interior with a matte finish.
+@vertex fn probe(@location(0) position:vec3f,@location(1) normal:vec3f) -> Vertex {
+  let p = eye(position);
+  let n = f.view * vec4f(normal,0);
+  return Vertex(project(p),vec4f(p,1),vec4f(n.xyz,dot(n.xyz,p)),vec4f(0));
+}
+@fragment fn solvent(v:Vertex,@builtin(front_facing) front:bool) -> Hit {
+  // The interpolated tangent planes estimate the sag of the smooth
+  // patch under each pixel. Match the depth used by contact shadows to
+  // that curvature. The correction is zero at vertices and silhouettes.
+  let rayDir = v.a.xyz / -v.a.z;
+  let slope = dot(v.b.xyz,rayDir);
+  let sag = 0.5 * (v.b.w-dot(v.b.xyz,v.a.xyz));
+  let shift = clamp(sag * sign(slope) / max(0.16,abs(slope)), -0.16,0.16);
+  let p = v.a.xyz + rayDir * shift * smoothstep(0.04,0.26,abs(slope));
+  let clip = project(p);
+  let fade = layerAlpha(0)*smoothstep(f.cut.z-max(0.0001,f.cut.w),f.cut.z,-p.z);
+  let a = select(fade*fade*fade,fade,front);
+  if (a<=0) { discard; }
+  let n = normalize(select(-v.b.xyz,v.b.xyz,front));
+  let matte = select(0.65,0.33,front);
+  let response = material(tint(8),n,normalize(-p),-p.z,max(matte,pixelSize(-p.z)/1.4));
+  let factor = select(0.57,1.0,front || f.quality.w>0);
+  let color = response*factor;
+  if (a<1) {
+    push(vec2u(v.pos.xy), -p.z, color, a);
+    discard;
+  }
+  return Hit(clip.z/clip.w,vec4f(color,1),vec4f(n,-p.z));
+}
+
 @vertex fn samplePoint(@builtin(vertex_index) i:u32,@location(0) p:vec3f,@location(1) n:vec3f) -> Vertex {
   let offset = corner(i);
   let pos = eye(p);

@@ -216,6 +216,63 @@ test.describe('the 3D viewer', () => {
     await expect(page.getByText('Heavy atoms at their van der Waals radii.', { exact: false })).toHaveCount(0);
   });
 
+  test('leaving the viewer releases the WebGL box and the indexed surface before returning the context', async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'gpu', { value: undefined });
+      const prototype = WebGL2RenderingContext.prototype;
+      const { createBuffer, deleteBuffer } = prototype;
+      const buffers = new Set<WebGLBuffer>();
+      (window as unknown as { __viewerBuffers: Set<WebGLBuffer> }).__viewerBuffers = buffers;
+      prototype.createBuffer = function () {
+        const buffer = createBuffer.call(this);
+        if (buffer && this.canvas instanceof HTMLCanvasElement && this.canvas.closest('[data-viewer-stage]')) buffers.add(buffer);
+        return buffer;
+      };
+      prototype.deleteBuffer = function (buffer) {
+        if (buffer) buffers.delete(buffer);
+        deleteBuffer.call(this, buffer);
+      };
+    });
+    await openMolecule(page);
+    const allocated = () => page.evaluate(() => (window as unknown as { __viewerBuffers: Set<WebGLBuffer> }).__viewerBuffers.size);
+    await expect(stage(page)).toHaveAttribute('data-renderer', 'webgl2');
+    await page.getByRole('button', { name: 'Surface', exact: true }).click();
+    await page.getByRole('radio', { name: 'Probe surface' }).click();
+    await expect(page.locator('[data-probe-grid]')).toBeVisible({ timeout: 30_000 });
+    expect(await allocated()).toBeGreaterThan(8);
+    await page.getByRole('link', { name: 'Results', exact: true }).first().click();
+    await expect(stage(page)).toHaveCount(0);
+    await expect.poll(allocated).toBe(0);
+  });
+
+  test('the probe surface loads locally, stays idle and returns to the same pocket @forced-colors @light @motion', async ({ page }) => {
+    const workers: string[] = [];
+    page.on('worker', worker => workers.push(worker.url()));
+    await openMolecule(page);
+    await page.getByRole('button', { name: 'Surface', exact: true }).click();
+    await page.getByRole('radio', { name: 'Probe surface' }).click();
+    const status = page.locator('[data-probe-grid]');
+    await expect(status).toContainText('1.4 Å probe', { timeout: 30_000 });
+    await expect(status).toHaveAttribute('data-probe-grid', '0.64');
+    expect(workers.some(url => new URL(url).origin === new URL(page.url()).origin && url.includes('probe.worker'))).toBe(true);
+    await stage(page).scrollIntoViewIfNeeded();
+    const last = await settle(page);
+    expect((await inkOf(page)).colours).toBeGreaterThan(2);
+    await page.waitForTimeout(800);
+    expect(Number(await stage(page).getAttribute('data-frame'))).toBe(last);
+    await expectNoSeriousAxeViolations(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    const buttons = page.getByRole('radiogroup', { name: 'Receptor surface' });
+    await buttons.scrollIntoViewIfNeeded();
+    for (const option of await buttons.getByRole('radio').all()) {
+      await expect(option).toBeInViewport({ ratio: 1 });
+      expect(await option.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+    }
+    await page.getByRole('radio', { name: 'Contact dots' }).click();
+    await expect(status).toHaveCount(0);
+    await expect(page.getByText('Protein backbone', { exact: true })).toBeVisible();
+  });
+
   test('under reduced motion a camera move is a cut: one frame, not a glide @motion', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await openPocket(page);

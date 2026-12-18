@@ -3,13 +3,13 @@
 // it draws them. All state it holds can be rebuilt from the CPU data, which is how a lost context is restored.
 import { readRendererInfo } from './info';
 import { ContactDepth } from './contact';
-import { sweep, FRAME_FLOATS } from './sweep';
+import { sweep } from './sweep';
+import type { ProbeLayer } from '../probe-layer';
 import type { Mat4 } from '../math';
 import { SLOT, slotColor, type Palette } from '../palette';
-import { CYLINDER_FLOATS, SPHERE_FLOATS, type PartData } from '../scene';
-import type { RGB } from '../color';
+import { CYLINDER_FLOATS, type PartData } from '../scene';
 import type { Vec3 } from '../types';
-import { BACKDROP_FRAG, BACKDROP_VERT, CONTACT_FRAG, CYLINDER_FRAG, CYLINDER_VERT, DOT_FRAG, DOT_VERT, FACE_FRAG, FACE_VERT, SPHERE_FRAG, SPHERE_VERT, SWEEP_VERT } from './shaders';
+import { BACKDROP_FRAG, BACKDROP_VERT, CONTACT_FRAG, CYLINDER_FRAG, CYLINDER_VERT, DOT_FRAG, DOT_VERT, FACE_FRAG, FACE_VERT, FRAME_UNIFORMS, HEADER, SHADING, SPHERE_FRAG, SPHERE_VERT, SWEEP_VERT } from './shaders';
 
 const SIDES = 24;
 const LITE_SIDES = 16;
@@ -21,17 +21,23 @@ interface Program {
   u: Uniforms;
 }
 
+interface Mesh {
+  points: WebGLBuffer | null;
+  indices: WebGLBuffer | null;
+  count: number;
+}
+
+interface Batch {
+  vao: WebGLVertexArrayObject | null;
+  buffer: WebGLBuffer | null;
+  count: number;
+}
+
 interface GpuPart {
   continuous: boolean;
-  sphereVao: WebGLVertexArrayObject | null;
-  sphereBuf: WebGLBuffer | null;
-  sphereCount: number;
-  cylinderVao: WebGLVertexArrayObject | null;
-  cylinderBuf: WebGLBuffer | null;
-  cylinderCount: number;
-  tubeVao: WebGLVertexArrayObject | null;
-  tubeBuf: WebGLBuffer | null;
-  tubeCount: number;
+  spheres: Batch | null;
+  bonds: Batch | null;
+  tubes: Batch | null;
 }
 
 export interface BoxFrame {
@@ -112,274 +118,206 @@ function compile(gl: WebGL2RenderingContext, vertex: string, fragment: string, n
 
 export class Renderer {
   readonly msaa: boolean;
-  private readonly depth: ContactDepth | null;
-  private readonly contact: Program | null;
-  private readonly gl: WebGL2RenderingContext;
-  private readonly sphere: Program;
-  private readonly cylinder: Program;
-  private readonly backbone: Program;
-  private readonly face: Program;
-  private readonly dot: Program;
-  private readonly backdrop: Program;
-  private readonly quad: WebGLBuffer | null;
-  private readonly cylinderMesh: WebGLBuffer | null;
-  private readonly cylinderIndices: WebGLBuffer | null;
-  private readonly cylinderIndexCount: number;
-  private readonly liteMesh: WebGLBuffer | null;
-  private readonly liteIndices: WebGLBuffer | null;
-  private readonly liteIndexCount: number;
-  private readonly cubeVao: WebGLVertexArrayObject | null;
-  private readonly cubeIndexCount: number;
-  private readonly emptyVao: WebGLVertexArrayObject | null;
-  private readonly edgeVao: WebGLVertexArrayObject | null;
-  private readonly edgeBuf: WebGLBuffer | null;
-  private readonly parts = new Map<string, GpuPart>();
-  private dotVao: WebGLVertexArrayObject | null = null;
-  private dotBuf: WebGLBuffer | null = null;
-  private dotCapacity = 0;
-  private dotCount = 0;
-  private dotMirror: Float32Array = new Float32Array(0);
-  private readonly pointRange: [number, number];
+  readonly #depth: ContactDepth | null;
+  readonly #contact: Program | null;
+  readonly #gl: WebGL2RenderingContext;
+  readonly #sphere: Program;
+  readonly #cylinder: Program;
+  readonly #backbone: Program;
+  readonly #boxFace: Program;
+  readonly #dot: Program;
+  readonly #backdrop: Program;
+  readonly #quad: WebGLBuffer | null;
+  readonly #bonds: Mesh;
+  readonly #tubes: Mesh;
+  readonly #buffers: (WebGLBuffer | null)[] = [];
+  readonly #cubeVao: WebGLVertexArrayObject | null;
+  readonly #cubeIndexCount: number;
+  readonly #emptyVao: WebGLVertexArrayObject | null;
+  readonly #edges: Batch;
+  readonly #parts = new Map<string, GpuPart>();
+  #probeProgram?: Program;
+  #probe?: ReturnType<ProbeLayer['upload']>;
+  #dotVao: WebGLVertexArrayObject | null = null;
+  #dotBuf: WebGLBuffer | null = null;
+  #dotCount = 0;
+  #dotMirror: Float32Array = new Float32Array(0);
+  readonly #pointRange: [number, number];
 
   constructor(gl: WebGL2RenderingContext) {
-    this.gl = gl;
+    this.#gl = gl;
     this.msaa = (gl.getParameter(gl.SAMPLES) as number) > 0;
-    this.depth = gl.getParameter(gl.STENCIL_BITS) === 8 && gl.getParameter(gl.DEPTH_BITS) === 24 && !readRendererInfo(gl).software ? new ContactDepth(gl) : null;
-    this.contact = this.depth ? compile(gl, BACKDROP_VERT, CONTACT_FRAG, ['uProj', 'uViewport', 'uDepth', 'uPairs']) : null;
+    this.#depth = gl.getParameter(gl.STENCIL_BITS) === 8 && gl.getParameter(gl.DEPTH_BITS) === 24 && !readRendererInfo(gl).software ? new ContactDepth(gl) : null;
+    this.#contact = this.#depth ? compile(gl, BACKDROP_VERT, CONTACT_FRAG, ['uProj', 'uViewport', 'uDepth', 'uPairs', 'uGridFloor']) : null;
     const range = gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE) as Float32Array;
-    this.pointRange = [range[0] ?? 1, range[1] ?? 1];
+    this.#pointRange = [range[0] ?? 1, range[1] ?? 1];
     const shared = [...FRAME_NAMES, ...SHADING_NAMES];
-    this.sphere = compile(gl, SPHERE_VERT, SPHERE_FRAG, shared);
-    this.cylinder = compile(gl, CYLINDER_VERT, CYLINDER_FRAG, [...shared, 'uPixelRadius', 'uUnlit', 'uOpacity']);
-    this.backbone = compile(gl, SWEEP_VERT, CYLINDER_FRAG, [...shared, 'uUnlit', 'uOpacity']);
-    this.face = compile(gl, FACE_VERT, FACE_FRAG, [...FRAME_NAMES, 'uCenter', 'uHalf', 'uColor', 'uFaceAlpha']);
-    this.dot = compile(gl, DOT_VERT, DOT_FRAG, [...shared, 'uPointSize', 'uDotColor']);
-    this.backdrop = compile(gl, BACKDROP_VERT, BACKDROP_FRAG, ['uViewport', 'uBg', 'uGridMinor', 'uGridMajor', 'uGridPx', 'uVignette']);
+    this.#sphere = compile(gl, SPHERE_VERT, SPHERE_FRAG, shared);
+    this.#cylinder = compile(gl, CYLINDER_VERT, CYLINDER_FRAG, [...shared, 'uPixelRadius', 'uUnlit', 'uOpacity']);
+    this.#backbone = compile(gl, SWEEP_VERT, CYLINDER_FRAG, [...shared, 'uUnlit', 'uOpacity']);
+    this.#boxFace = compile(gl, FACE_VERT, FACE_FRAG, [...FRAME_NAMES, 'uCenter', 'uHalf', 'uColor', 'uFaceAlpha']);
+    this.#dot = compile(gl, DOT_VERT, DOT_FRAG, [...shared, 'uPointSize', 'uDotColor']);
+    this.#backdrop = compile(gl, BACKDROP_VERT, BACKDROP_FRAG, ['uViewport', 'uBg', 'uGridMinor', 'uGridMajor', 'uGridPx', 'uVignette']);
 
-    this.quad = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.quad);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
-
-    // One cylinder mesh: four rings (A end, A mid, B mid, B end) so the colour switches sharply at the middle of a bond.
-    const rings: [number, number][] = [[0, 0], [0.5, 0], [0.5, 1], [1, 1]];
-    const mesh = new Float32Array(rings.length * SIDES * 4);
-    rings.forEach(([t, side], ring) => {
-      for (let i = 0; i < SIDES; i += 1) {
-        const a = (i / SIDES) * Math.PI * 2;
-        mesh.set([Math.cos(a), Math.sin(a), t, side], (ring * SIDES + i) * 4);
+    // Keep ownership of every static allocation, including the box buffers.
+    const store = (data: Float32Array | Uint16Array) => {
+      const target = data instanceof Uint16Array ? gl.ELEMENT_ARRAY_BUFFER : gl.ARRAY_BUFFER;
+      const buffer = gl.createBuffer();
+      this.#buffers.push(buffer);
+      gl.bindBuffer(target, buffer);
+      gl.bufferData(target, data, gl.STATIC_DRAW);
+      return buffer;
+    };
+    this.#quad = store(new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]));
+    // A bond has two half-cylinders so the colour changes sharply at the
+    // midpoint. A backbone segment uses one unsplit pair of lighter rings.
+    function rings(sides: number, halves: number): Mesh {
+      const vertices = new Float32Array(halves * 2 * sides * 4);
+      const indices: number[] = [];
+      for (let half = 0; half < halves; ++half) {
+        const first = 2 * sides * half;
+        for (let i = 0; i < sides; ++i) {
+          const angle = i / sides * Math.PI * 2;
+          const x = Math.cos(angle), y = Math.sin(angle);
+          const a = first + i, b = first + (i + 1) % sides;
+          vertices.set([x, y, half / halves, half], 4 * a);
+          vertices.set([x, y, (half + 1) / halves, halves === 1 ? 1 : half], 4 * (a + sides));
+          indices.push(a, a + sides, b, b, a + sides, b + sides);
+        }
       }
-    });
-    const indices: number[] = [];
-    for (const [r0, r1] of [[0, 1], [2, 3]] as const) {
-      for (let i = 0; i < SIDES; i += 1) {
-        const j = (i + 1) % SIDES;
-        const a = r0 * SIDES + i;
-        const b = r0 * SIDES + j;
-        const c = r1 * SIDES + i;
-        const d = r1 * SIDES + j;
-        indices.push(a, c, b, b, c, d);
-      }
+      return { points: store(vertices), indices: store(new Uint16Array(indices)), count: indices.length };
     }
-    this.cylinderIndexCount = indices.length;
-    this.cylinderMesh = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.cylinderMesh);
-    gl.bufferData(gl.ARRAY_BUFFER, mesh, gl.STATIC_DRAW);
-    this.cylinderIndices = gl.createBuffer();
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.cylinderIndices);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(indices), gl.STATIC_DRAW);
-
-    // The backbone tube has thousands of segments of one colour: a lighter mesh, two rings of eight, no colour split.
-    const lite = new Float32Array(2 * LITE_SIDES * 4);
-    for (let ring = 0; ring < 2; ring += 1) {
-      for (let i = 0; i < LITE_SIDES; i += 1) {
-        const a = (i / LITE_SIDES) * Math.PI * 2;
-        lite.set([Math.cos(a), Math.sin(a), ring, ring], (ring * LITE_SIDES + i) * 4);
-      }
-    }
-    const liteIdx: number[] = [];
-    for (let i = 0; i < LITE_SIDES; i += 1) {
-      const j = (i + 1) % LITE_SIDES;
-      liteIdx.push(i, LITE_SIDES + i, j, j, LITE_SIDES + i, LITE_SIDES + j);
-    }
-    this.liteIndexCount = liteIdx.length;
-    this.liteMesh = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.liteMesh);
-    gl.bufferData(gl.ARRAY_BUFFER, lite, gl.STATIC_DRAW);
-    this.liteIndices = gl.createBuffer();
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.liteIndices);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(liteIdx), gl.STATIC_DRAW);
+    this.#bonds = rings(SIDES, 2);
+    this.#tubes = rings(LITE_SIDES, 1);
 
     // The box faces: a unit cube scaled by the box's half sizes in the vertex shader.
     const cube = new Float32Array([-1, -1, -1, 1, -1, -1, -1, 1, -1, 1, 1, -1, -1, -1, 1, 1, -1, 1, -1, 1, 1, 1, 1, 1]);
     const cubeIndices = new Uint16Array([0, 1, 3, 0, 3, 2, 4, 5, 7, 4, 7, 6, 0, 1, 5, 0, 5, 4, 2, 3, 7, 2, 7, 6, 0, 2, 6, 0, 6, 4, 1, 3, 7, 1, 7, 5]);
-    this.cubeIndexCount = cubeIndices.length;
-    this.cubeVao = gl.createVertexArray();
-    gl.bindVertexArray(this.cubeVao);
-    const cubeBuf = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, cubeBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, cube, gl.STATIC_DRAW);
+    this.#cubeIndexCount = cubeIndices.length;
+    this.#cubeVao = gl.createVertexArray();
+    gl.bindVertexArray(this.#cubeVao);
+    store(cube);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
-    const cubeIdx = gl.createBuffer();
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, cubeIdx);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, cubeIndices, gl.STATIC_DRAW);
+    store(cubeIndices);
 
-    this.emptyVao = gl.createVertexArray();
-    this.edgeBuf = gl.createBuffer();
-    this.edgeVao = this.makeCylinderVao(this.edgeBuf, new Float32Array(12 * CYLINDER_FLOATS), true);
+    this.#emptyVao = gl.createVertexArray();
+    this.#edges = this.#batch(new Float32Array(12 * CYLINDER_FLOATS), [3, 3, 4], this.#bonds, true);
     gl.bindVertexArray(null);
   }
 
-  private makeCylinderVao(buffer: WebGLBuffer | null, data: Float32Array, dynamic: boolean, lite = false): WebGLVertexArrayObject | null {
-    const gl = this.gl;
-    const vao = gl.createVertexArray();
+  // The quad, bond and sweep differ only in their base mesh and the layout
+  // of one instance. A single upload path keeps attribute strides and offsets
+  // tied to that layout. There is no per-frame allocation here.
+  #batch(data: Float32Array, widths: number[], mesh?: Mesh, dynamic = false): Batch {
+    const gl = this.#gl;
+    const vao = gl.createVertexArray(), buffer = gl.createBuffer();
     gl.bindVertexArray(vao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, lite ? this.liteMesh : this.cylinderMesh);
+    gl.bindBuffer(gl.ARRAY_BUFFER, mesh ? mesh.points : this.#quad);
     gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, lite ? this.liteIndices : this.cylinderIndices);
+    gl.vertexAttribPointer(0, mesh ? 4 : 2, gl.FLOAT, false, 0, 0);
+    if (mesh) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.indices);
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     gl.bufferData(gl.ARRAY_BUFFER, data, dynamic ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
-    const stride = CYLINDER_FLOATS * 4;
-    gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, stride, 0);
-    gl.vertexAttribDivisor(1, 1);
-    gl.enableVertexAttribArray(2);
-    gl.vertexAttribPointer(2, 3, gl.FLOAT, false, stride, 12);
-    gl.vertexAttribDivisor(2, 1);
-    gl.enableVertexAttribArray(3);
-    gl.vertexAttribPointer(3, 4, gl.FLOAT, false, stride, 24);
-    gl.vertexAttribDivisor(3, 1);
-    return vao;
-  }
-
-  private makeSweepVao(buffer: WebGLBuffer, data: Float32Array): WebGLVertexArrayObject | null {
-    const gl = this.gl;
-    const vao = gl.createVertexArray();
-    gl.bindVertexArray(vao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.liteMesh);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.liteIndices);
-    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
-    for (let i = 0; i < 6; i++) {
+    const stride = widths.reduce((a, b) => a + b, 0);
+    let offset = 0;
+    for (let i = 0; i < widths.length; ++i) {
+      const width = widths[i]!;
       gl.enableVertexAttribArray(i + 1);
-      gl.vertexAttribPointer(i + 1, 4, gl.FLOAT, false, FRAME_FLOATS * 8, i * 16);
+      gl.vertexAttribPointer(i + 1, width, gl.FLOAT, false, 4 * stride, offset);
       gl.vertexAttribDivisor(i + 1, 1);
+      offset += width * 4;
     }
-    return vao;
+    return { vao, buffer, count: data.length / stride };
   }
 
-  private makeSphereVao(buffer: WebGLBuffer | null, data: Float32Array): WebGLVertexArrayObject | null {
-    const gl = this.gl;
-    const vao = gl.createVertexArray();
-    gl.bindVertexArray(vao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.quad);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
-    const stride = SPHERE_FLOATS * 4;
-    gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, stride, 0);
-    gl.vertexAttribDivisor(1, 1);
-    gl.enableVertexAttribArray(2);
-    gl.vertexAttribPointer(2, 2, gl.FLOAT, false, stride, 16);
-    gl.vertexAttribDivisor(2, 1);
-    return vao;
+  #release(part: GpuPart): void {
+    for (const batch of [part.spheres, part.bonds, part.tubes]) {
+      if (!batch) continue;
+      this.#gl.deleteVertexArray(batch.vao);
+      this.#gl.deleteBuffer(batch.buffer);
+    }
   }
 
-  private release(part: GpuPart): void {
-    const gl = this.gl;
-    gl.deleteVertexArray(part.sphereVao);
-    gl.deleteBuffer(part.sphereBuf);
-    gl.deleteVertexArray(part.cylinderVao);
-    gl.deleteBuffer(part.cylinderBuf);
-    gl.deleteVertexArray(part.tubeVao);
-    gl.deleteBuffer(part.tubeBuf);
-  }
-
-  /** Uploads (or replaces, or with null removes) a scene part. */
+  /** Uploads or replaces a scene part. Passing null removes it. */
   setPart(id: string, data: PartData | null): void {
-    const existing = this.parts.get(id);
+    const existing = this.#parts.get(id);
     if (existing) {
-      this.release(existing);
-      this.parts.delete(id);
+      this.#release(existing);
+      this.#parts.delete(id);
     }
     if (!data) return;
-    const gl = this.gl;
     const { spheres, segments } = sweep(data);
     const continuous = segments !== data.tube;
-    const sphereBuf = spheres.length ? gl.createBuffer() : null;
-    const cylinderBuf = data.cylinderCount ? gl.createBuffer() : null;
-    const tubeBuf = data.tubeCount ? gl.createBuffer() : null;
-    this.parts.set(id, {
+    this.#parts.set(id, {
       continuous,
-      sphereBuf,
-      sphereVao: sphereBuf ? this.makeSphereVao(sphereBuf, spheres) : null,
-      sphereCount: spheres.length / SPHERE_FLOATS,
-      cylinderBuf,
-      cylinderVao: cylinderBuf ? this.makeCylinderVao(cylinderBuf, data.cylinders, false) : null,
-      cylinderCount: data.cylinderCount,
-      tubeBuf,
-      tubeVao: tubeBuf && (continuous ? this.makeSweepVao(tubeBuf, segments) : this.makeCylinderVao(tubeBuf, segments, false, true)),
-      tubeCount: data.tubeCount,
+      spheres: spheres.length ? this.#batch(spheres, [4, 2]) : null,
+      bonds: data.cylinderCount ? this.#batch(data.cylinders, [3, 3, 4], this.#bonds) : null,
+      tubes: data.tubeCount ? this.#batch(segments, continuous ? [4, 4, 4, 4, 4, 4] : [3, 3, 4], this.#tubes) : null,
     });
-    gl.bindVertexArray(null);
+    this.#gl.bindVertexArray(null);
+  }
+
+  setProbe(mesh: ProbeLayer | null) {
+    const gl = this.#gl;
+    if (this.#probe) {
+      gl.deleteVertexArray(this.#probe.vao);
+      gl.deleteBuffer(this.#probe.points);
+      gl.deleteBuffer(this.#probe.indices);
+      this.#probe = undefined;
+    }
+    if (!mesh) return;
+    this.#probeProgram ??= compile(gl, HEADER + FRAME_UNIFORMS + mesh.vertex(SLOT.DOT), HEADER + FRAME_UNIFORMS + SHADING + mesh.fragment, [...FRAME_NAMES, ...SHADING_NAMES, 'uForced']);
+    this.#probe = mesh.upload(gl);
   }
 
   /** Replaces the dot surface with these dots (x, y, z, nx, ny, nz each); an empty array clears it. */
   setDots(points: Float32Array): void {
-    this.dotMirror = points;
-    this.dotCount = points.length / DOT_FLOATS;
-    this.uploadDots(true);
+    this.#dotMirror = points;
+    this.#dotCount = points.length / DOT_FLOATS;
+    this.#uploadDots();
   }
 
   /** Adds dots to the surface (the slices of a surface computed over several frames). */
   appendDots(points: Float32Array): void {
     if (points.length === 0) return;
-    const before = this.dotCount;
-    this.dotCount += points.length / DOT_FLOATS;
-    const grew = this.dotCount > this.dotCapacity;
+    const before = this.#dotCount;
+    this.#dotCount += points.length / DOT_FLOATS;
+    const grew = this.#dotCount * DOT_FLOATS > this.#dotMirror.length;
     if (grew) {
-      const next = new Float32Array(Math.max(4096, Math.ceil(this.dotCount * 1.5)) * DOT_FLOATS);
-      next.set(this.dotMirror.subarray(0, before * DOT_FLOATS));
-      this.dotMirror = next;
+      const next = new Float32Array(Math.max(4096, Math.ceil(this.#dotCount * 1.5)) * DOT_FLOATS);
+      next.set(this.#dotMirror.subarray(0, before * DOT_FLOATS));
+      this.#dotMirror = next;
     }
-    this.dotMirror.set(points, before * DOT_FLOATS);
-    if (grew) this.uploadDots(true);
+    this.#dotMirror.set(points, before * DOT_FLOATS);
+    if (grew) this.#uploadDots();
     else {
-      const gl = this.gl;
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.dotBuf);
+      const gl = this.#gl;
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.#dotBuf);
       gl.bufferSubData(gl.ARRAY_BUFFER, before * DOT_FLOATS * 4, points);
     }
   }
 
-  private uploadDots(reallocate: boolean): void {
-    const gl = this.gl;
-    if (!this.dotBuf) this.dotBuf = gl.createBuffer();
-    if (!this.dotVao) {
-      this.dotVao = gl.createVertexArray();
-      gl.bindVertexArray(this.dotVao);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.dotBuf);
+  #uploadDots(): void {
+    const gl = this.#gl;
+    if (!this.#dotBuf) this.#dotBuf = gl.createBuffer();
+    if (!this.#dotVao) {
+      this.#dotVao = gl.createVertexArray();
+      gl.bindVertexArray(this.#dotVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.#dotBuf);
       gl.enableVertexAttribArray(0);
       gl.vertexAttribPointer(0, 3, gl.FLOAT, false, DOT_FLOATS * 4, 0);
       gl.enableVertexAttribArray(1);
       gl.vertexAttribPointer(1, 3, gl.FLOAT, false, DOT_FLOATS * 4, 12);
       gl.bindVertexArray(null);
     }
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.dotBuf);
-    if (reallocate) {
-      // Leave room to grow, so a surface computed in slices does not reallocate on every slice.
-      this.dotCapacity = this.dotMirror.length / DOT_FLOATS;
-      gl.bufferData(gl.ARRAY_BUFFER, this.dotCapacity * DOT_FLOATS * 4, gl.DYNAMIC_DRAW);
-      if (this.dotMirror.length > 0) gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.dotMirror);
-    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.#dotBuf);
+    // The CPU mirror already includes the spare capacity for the next slices.
+    gl.bufferData(gl.ARRAY_BUFFER, this.#dotMirror, gl.DYNAMIC_DRAW);
   }
 
-  private setFrame(p: Program, frame: Frame, shaded: boolean, aa = this.msaa, veil = false): void {
-    const gl = this.gl;
+  #setFrame(p: Program, frame: Frame, shaded: boolean, aa = this.msaa, veil = false): void {
+    const gl = this.#gl;
     gl.useProgram(p.program);
     gl.uniformMatrix4fv(p.u.uView!, false, frame.view);
     gl.uniformMatrix4fv(p.u.uProj!, false, frame.proj);
@@ -388,8 +326,8 @@ export class Renderer {
     gl.uniform1fv(p.u.uLayerAlpha!, frame.layerAlpha);
     if (!shaded) return;
     gl.uniform1f(p.u.uVeil!, veil ? 1 : 0);
-    gl.uniform3f(p.u.uBg!, frame.palette.bg[0], frame.palette.bg[1], frame.palette.bg[2]);
-    gl.uniform3f(p.u.uRimColor!, frame.palette.ink[0], frame.palette.ink[1], frame.palette.ink[2]);
+    gl.uniform3fv(p.u.uBg!, frame.palette.bg);
+    gl.uniform3fv(p.u.uRimColor!, frame.palette.ink);
     gl.uniform1f(p.u.uRim!, frame.palette.rim);
     gl.uniform1f(p.u.uAmbient!, frame.palette.ambient);
     gl.uniform2f(p.u.uFog!, frame.fogNear, frame.fogFar);
@@ -400,7 +338,7 @@ export class Renderer {
   }
 
   draw(frame: Frame, target: DrawTarget = {}): void {
-    const gl = this.gl;
+    const gl = this.#gl;
     const aa = target.aa ?? this.msaa;
     const { bg } = frame.palette;
     gl.viewport(0, 0, frame.width, frame.height);
@@ -417,16 +355,16 @@ export class Renderer {
     gl.disable(gl.DEPTH_TEST);
     gl.depthMask(false);
     if (target.backdrop !== false) {
-      gl.useProgram(this.backdrop.program);
-      gl.uniform2f(this.backdrop.u.uViewport!, frame.width, frame.height);
-      gl.uniform3f(this.backdrop.u.uBg!, bg[0], bg[1], bg[2]);
+      gl.useProgram(this.#backdrop.program);
+      gl.uniform2f(this.#backdrop.u.uViewport!, frame.width, frame.height);
+      gl.uniform3fv(this.#backdrop.u.uBg!, bg);
       const minor = frame.palette.forced ? bg : slotColor(frame.palette, SLOT.GRID);
       const major = frame.palette.forced ? bg : slotColor(frame.palette, SLOT.GRID_MAJOR);
-      gl.uniform3f(this.backdrop.u.uGridMinor!, minor[0], minor[1], minor[2]);
-      gl.uniform3f(this.backdrop.u.uGridMajor!, major[0], major[1], major[2]);
-      gl.uniform1f(this.backdrop.u.uGridPx!, 32 * frame.dpr);
-      gl.uniform1f(this.backdrop.u.uVignette!, frame.palette.dark ? 0.24 : 0.05);
-      gl.bindVertexArray(this.emptyVao);
+      gl.uniform3fv(this.#backdrop.u.uGridMinor!, minor);
+      gl.uniform3fv(this.#backdrop.u.uGridMajor!, major);
+      gl.uniform1f(this.#backdrop.u.uGridPx!, 32 * frame.dpr);
+      gl.uniform1f(this.#backdrop.u.uVignette!, frame.palette.dark ? 0.24 : 0.05);
+      gl.bindVertexArray(this.#emptyVao);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
 
@@ -434,42 +372,52 @@ export class Renderer {
     gl.depthFunc(gl.LEQUAL);
     gl.depthMask(true);
 
-    this.drawGeometry(frame, target, aa, false);
+    this.#drawGeometry(frame, target, aa, false);
     gl.depthMask(false);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    if (!frame.palette.forced && this.contact && this.depth?.resolve(frame.width, frame.height, target.framebuffer ?? null)) {
+    if (!frame.palette.forced && this.#contact && this.#depth?.resolve(frame.width, frame.height, target.framebuffer ?? null)) {
       gl.disable(gl.DEPTH_TEST);
-      const { program, u } = this.contact;
+      const { program, u } = this.#contact;
       gl.useProgram(program);
       gl.uniform1i(u.uDepth!, 0);
+      gl.uniform1f(u.uGridFloor!, (this.#probe?.spacing ?? 0) * 0.65);
       gl.uniform1i(u.uPairs!, target.refined ? 24 : 8);
       gl.uniform2f(u.uViewport!, frame.width, frame.height);
       gl.uniformMatrix4fv(u.uProj!, false, frame.proj);
-      gl.bindVertexArray(this.emptyVao);
+      gl.bindVertexArray(this.#emptyVao);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       gl.bindTexture(gl.TEXTURE_2D, null);
       gl.enable(gl.DEPTH_TEST);
     }
-    this.drawGeometry(frame, target, aa, true);
+    this.#drawGeometry(frame, target, aa, true);
     gl.disable(gl.BLEND);
     gl.depthMask(true);
-    if (frame.box) this.drawBox(frame, frame.box);
+    if (frame.box) this.#drawBox(frame, frame.box);
     gl.bindVertexArray(null);
   }
 
-  private drawGeometry(frame: Frame, target: DrawTarget, aa: boolean, veil: boolean): void {
-    const gl = this.gl;
+  #drawGeometry(frame: Frame, target: DrawTarget, aa: boolean, veil: boolean): void {
+    const gl = this.#gl;
     // Atoms and end caps: ray-cast spheres, with smooth edges from alpha-to-coverage when the context is multisampled.
-    this.setFrame(this.sphere, frame, true, aa, veil);
+    this.#setFrame(this.#sphere, frame, true, aa, veil);
     if (aa && !veil) gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE);
-    for (const [id, part] of this.parts) {
+    for (const [id, part] of this.#parts) {
       if (target.hide?.includes(id)) continue;
-      if (!part.sphereVao || part.sphereCount === 0) continue;
-      gl.bindVertexArray(part.sphereVao);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, part.sphereCount);
+      if (!part.spheres?.vao) continue;
+      gl.bindVertexArray(part.spheres.vao);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, part.spheres.count);
     }
     gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
+
+    if (this.#probe && this.#probeProgram && !target.hide?.includes('probe')) {
+      this.#setFrame(this.#probeProgram, frame, true, aa, veil);
+      gl.uniform1i(this.#probeProgram.u.uForced!, Number(frame.palette.forced));
+      gl.frontFace(gl.CCW);
+      gl.bindVertexArray(this.#probe.vao);
+      gl.drawElements(gl.TRIANGLES, this.#probe.count, gl.UNSIGNED_INT, 0);
+      gl.disable(gl.CULL_FACE);
+    }
 
     // The ring indices wind clockwise on the outside. Draw only the visible skin
     // in the translucent pass so its rear wall does not double the opacity.
@@ -477,76 +425,74 @@ export class Renderer {
       gl.enable(gl.CULL_FACE);
       gl.frontFace(gl.CW);
     }
-    this.setFrame(this.backbone, frame, true, aa, veil);
-    gl.uniform1f(this.backbone.u.uOpacity!, 1);
-    gl.uniform1f(this.backbone.u.uUnlit!, 0);
-    for (const [id, part] of this.parts) {
-      if (!part.continuous || target.hide?.includes(id)) continue;
-      gl.bindVertexArray(part.tubeVao);
-      gl.drawElementsInstanced(gl.TRIANGLES, this.liteIndexCount, gl.UNSIGNED_SHORT, 0, part.tubeCount);
+    this.#setFrame(this.#backbone, frame, true, aa, veil);
+    gl.uniform1f(this.#backbone.u.uOpacity!, 1);
+    gl.uniform1f(this.#backbone.u.uUnlit!, 0);
+    for (const [id, part] of this.#parts) {
+      if (!part.continuous || !part.tubes?.vao || target.hide?.includes(id)) continue;
+      gl.bindVertexArray(part.tubes.vao);
+      gl.drawElementsInstanced(gl.TRIANGLES, this.#tubes.count, gl.UNSIGNED_SHORT, 0, part.tubes.count);
     }
 
-    this.setFrame(this.cylinder, frame, true, aa, veil);
-    gl.uniform1f(this.cylinder.u.uPixelRadius!, 0);
-    gl.uniform1f(this.cylinder.u.uUnlit!, 0);
-    gl.uniform1f(this.cylinder.u.uOpacity!, 1);
-    for (const [id, part] of this.parts) {
+    this.#setFrame(this.#cylinder, frame, true, aa, veil);
+    gl.uniform1f(this.#cylinder.u.uPixelRadius!, 0);
+    gl.uniform1f(this.#cylinder.u.uUnlit!, 0);
+    gl.uniform1f(this.#cylinder.u.uOpacity!, 1);
+    for (const [id, part] of this.#parts) {
       if (target.hide?.includes(id)) continue;
-      if (part.cylinderVao && part.cylinderCount > 0) {
-        gl.bindVertexArray(part.cylinderVao);
-        gl.drawElementsInstanced(gl.TRIANGLES, this.cylinderIndexCount, gl.UNSIGNED_SHORT, 0, part.cylinderCount);
+      if (part.bonds?.vao) {
+        gl.bindVertexArray(part.bonds.vao);
+        gl.drawElementsInstanced(gl.TRIANGLES, this.#bonds.count, gl.UNSIGNED_SHORT, 0, part.bonds.count);
       }
-      if (!part.continuous && part.tubeVao && part.tubeCount > 0) {
-        gl.bindVertexArray(part.tubeVao);
-        gl.drawElementsInstanced(gl.TRIANGLES, this.liteIndexCount, gl.UNSIGNED_SHORT, 0, part.tubeCount);
+      if (!part.continuous && part.tubes?.vao) {
+        gl.bindVertexArray(part.tubes.vao);
+        gl.drawElementsInstanced(gl.TRIANGLES, this.#tubes.count, gl.UNSIGNED_SHORT, 0, part.tubes.count);
       }
     }
 
     gl.disable(gl.CULL_FACE);
     gl.frontFace(gl.CCW);
-    if (this.dotCount > 0 && this.dotVao) {
+    if (this.#dotCount > 0 && this.#dotVao) {
       if (aa && !veil) gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE);
-      this.setFrame(this.dot, frame, true, aa, veil);
-      const size = Math.min(this.pointRange[1], Math.max(this.pointRange[0], frame.dotPx));
-      gl.uniform1f(this.dot.u.uPointSize!, size);
-      const c: RGB = slotColor(frame.palette, SLOT.DOT);
-      gl.uniform3f(this.dot.u.uDotColor!, c[0], c[1], c[2]);
-      gl.bindVertexArray(this.dotVao);
-      gl.drawArrays(gl.POINTS, 0, this.dotCount);
+      this.#setFrame(this.#dot, frame, true, aa, veil);
+      const size = Math.min(this.#pointRange[1], Math.max(this.#pointRange[0], frame.dotPx));
+      gl.uniform1f(this.#dot.u.uPointSize!, size);
+      gl.uniform3fv(this.#dot.u.uDotColor!, slotColor(frame.palette, SLOT.DOT));
+      gl.bindVertexArray(this.#dotVao);
+      gl.drawArrays(gl.POINTS, 0, this.#dotCount);
       gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
     }
-
   }
 
-  private drawBox(frame: Frame, box: BoxFrame): void {
-    const gl = this.gl;
+  #drawBox(frame: Frame, box: BoxFrame): void {
+    const gl = this.#gl;
     const colour = slotColor(frame.palette, SLOT.BOX);
     gl.depthMask(false);
     gl.enable(gl.BLEND);
 
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    this.setFrame(this.face, frame, false);
-    gl.uniform3f(this.face.u.uCenter!, box.center[0], box.center[1], box.center[2]);
-    gl.uniform3f(this.face.u.uHalf!, box.half[0], box.half[1], box.half[2]);
-    gl.uniform3f(this.face.u.uColor!, colour[0], colour[1], colour[2]);
-    gl.uniform1f(this.face.u.uFaceAlpha!, box.faceAlpha);
-    gl.bindVertexArray(this.cubeVao);
-    gl.drawElements(gl.TRIANGLES, this.cubeIndexCount, gl.UNSIGNED_SHORT, 0);
+    this.#setFrame(this.#boxFace, frame, false);
+    gl.uniform3fv(this.#boxFace.u.uCenter!, box.center);
+    gl.uniform3fv(this.#boxFace.u.uHalf!, box.half);
+    gl.uniform3fv(this.#boxFace.u.uColor!, colour);
+    gl.uniform1f(this.#boxFace.u.uFaceAlpha!, box.faceAlpha);
+    gl.bindVertexArray(this.#cubeVao);
+    gl.drawElements(gl.TRIANGLES, this.#cubeIndexCount, gl.UNSIGNED_SHORT, 0);
 
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    this.setFrame(this.cylinder, frame, true);
-    gl.uniform1f(this.cylinder.u.uPixelRadius!, box.edgePx * frame.dpr);
-    gl.uniform1f(this.cylinder.u.uUnlit!, 1);
-    gl.bindVertexArray(this.edgeVao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.edgeBuf);
+    this.#setFrame(this.#cylinder, frame, true);
+    gl.uniform1f(this.#cylinder.u.uPixelRadius!, box.edgePx * frame.dpr);
+    gl.uniform1f(this.#cylinder.u.uUnlit!, 1);
+    gl.bindVertexArray(this.#edges.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.#edges.buffer);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, box.edges);
     // Where the edge passes behind an atom it is drawn faintly, so the box is never lost behind the protein.
     gl.depthFunc(gl.GREATER);
-    gl.uniform1f(this.cylinder.u.uOpacity!, box.edgeAlpha * 0.3);
-    gl.drawElementsInstanced(gl.TRIANGLES, this.cylinderIndexCount, gl.UNSIGNED_SHORT, 0, 12);
+    gl.uniform1f(this.#cylinder.u.uOpacity!, box.edgeAlpha * 0.3);
+    gl.drawElementsInstanced(gl.TRIANGLES, this.#bonds.count, gl.UNSIGNED_SHORT, 0, 12);
     gl.depthFunc(gl.LEQUAL);
-    gl.uniform1f(this.cylinder.u.uOpacity!, box.edgeAlpha);
-    gl.drawElementsInstanced(gl.TRIANGLES, this.cylinderIndexCount, gl.UNSIGNED_SHORT, 0, 12);
+    gl.uniform1f(this.#cylinder.u.uOpacity!, box.edgeAlpha);
+    gl.drawElementsInstanced(gl.TRIANGLES, this.#bonds.count, gl.UNSIGNED_SHORT, 0, 12);
 
     gl.disable(gl.BLEND);
     gl.depthMask(true);
@@ -558,7 +504,7 @@ export class Renderer {
    * (4 is the most asked for, and fewer when the GPU offers fewer).
    */
   renderToPixels(frame: Frame, target: DrawTarget = {}): Uint8Array {
-    const gl = this.gl;
+    const gl = this.#gl;
     const { width, height } = frame;
     const samples = Math.min(4, gl.getParameter(gl.MAX_SAMPLES) as number);
     const color = gl.createRenderbuffer();
@@ -605,33 +551,26 @@ export class Renderer {
 
   /** The largest render target the GPU will make along one edge. */
   get maxTargetSize(): number {
-    return Math.min(this.gl.getParameter(this.gl.MAX_RENDERBUFFER_SIZE) as number, this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE) as number);
+    return Math.min(this.#gl.getParameter(this.#gl.MAX_RENDERBUFFER_SIZE) as number, this.#gl.getParameter(this.#gl.MAX_TEXTURE_SIZE) as number);
   }
 
   /** Frees every GPU object. The context itself belongs to the caller. */
   dispose(): void {
-    const gl = this.gl;
-    for (const part of this.parts.values()) this.release(part);
-    this.parts.clear();
-    this.depth?.dispose();
-    if (this.contact) gl.deleteProgram(this.contact.program);
-    gl.deleteProgram(this.sphere.program);
-    gl.deleteProgram(this.cylinder.program);
-    gl.deleteProgram(this.backbone.program);
-    gl.deleteProgram(this.face.program);
-    gl.deleteProgram(this.dot.program);
-    gl.deleteProgram(this.backdrop.program);
-    gl.deleteBuffer(this.quad);
-    gl.deleteBuffer(this.cylinderMesh);
-    gl.deleteBuffer(this.cylinderIndices);
-    gl.deleteBuffer(this.liteMesh);
-    gl.deleteBuffer(this.liteIndices);
-    gl.deleteBuffer(this.edgeBuf);
-    gl.deleteBuffer(this.dotBuf);
-    gl.deleteVertexArray(this.cubeVao);
-    gl.deleteVertexArray(this.emptyVao);
-    gl.deleteVertexArray(this.edgeVao);
-    gl.deleteVertexArray(this.dotVao);
+    const gl = this.#gl;
+    for (const part of this.#parts.values()) this.#release(part);
+    this.#parts.clear();
+    this.#depth?.dispose();
+    for (const p of [this.#contact, this.#sphere, this.#cylinder, this.#backbone, this.#probeProgram, this.#boxFace, this.#dot, this.#backdrop]) {
+      if (p) gl.deleteProgram(p.program);
+    }
+    this.setProbe(null);
+    for (const buffer of this.#buffers) gl.deleteBuffer(buffer);
+    gl.deleteBuffer(this.#edges.buffer);
+    gl.deleteBuffer(this.#dotBuf);
+    gl.deleteVertexArray(this.#cubeVao);
+    gl.deleteVertexArray(this.#emptyVao);
+    gl.deleteVertexArray(this.#edges.vao);
+    gl.deleteVertexArray(this.#dotVao);
   }
 }
 

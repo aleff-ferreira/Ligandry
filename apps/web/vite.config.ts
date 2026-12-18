@@ -70,14 +70,17 @@ function compactShaders(): Plugin {
     load(id) {
       const path = id.split('?')[0]!;
       const wgsl = path.endsWith('.wgsl') && id.endsWith('?raw');
-      if (!wgsl && !path.endsWith('/viewer/gl/shaders.ts')) return;
+      if (!wgsl && !path.endsWith('/viewer/gl/shaders.ts') && !path.endsWith('/viewer/probe-layer.ts')) return;
       const text = readFileSync(path, 'utf8').replace(/[ \t]*\/\/[^\n]*/g, '').replace(/^\s+/gm, '');
       if (wgsl) {
         const code = text.replace(/\s+/g, ' ').replace(/ *([{}(),:;]) */g, '$1');
         return 'export default ' + JSON.stringify(code);
       }
-      // Preserve the #version directive and template substitution boundaries.
-      return text.replace(/ *([,;()]) */g, '$1');
+      // Only the GLSL literals. Leave newlines (especially #version) and
+      // signed operators alone so adjacent unary signs never become -- or ++.
+      return text.replace(/`[^`]*`/g, (shader) =>
+        shader.replace(/ *([,;(){}=:*<>/?&|]) */g, '$1'),
+      );
     },
   };
 }

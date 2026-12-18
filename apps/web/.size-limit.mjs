@@ -6,6 +6,12 @@ const shell = readFileSync(resolve(root, 'index.html'), 'utf8');
 const assets = [...shell.matchAll(/(?:src|href)="\/?(assets\/[^"]+\.(?:js|css))"/g)].map((m) => m[1]);
 const shellFiles = (extension) => assets.filter((p) => p.endsWith(extension)).map((p) => resolve(root, p));
 export default [
+  {
+    name: 'Probe surface worker and graphics layer, on demand',
+    path: [resolve(root, 'assets/probe.worker-*.js'), resolve(root, 'assets/probe-layer-*.js')],
+    limit: '7 KB',
+    gzip: true,
+  },
   { name: 'WebGPU optics and shaders, lazy', path: resolve(root, 'assets/spectrometer-*.js'), limit: '12 KB', gzip: true },
   { name: 'Shell JavaScript loaded on first paint', path: shellFiles('.js'), limit: '260 KB', gzip: true },
   { name: 'Shell CSS', path: shellFiles('.css'), limit: '40 KB', gzip: true },

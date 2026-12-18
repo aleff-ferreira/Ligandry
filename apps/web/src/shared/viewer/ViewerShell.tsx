@@ -16,7 +16,7 @@ import { RAMP_STEPS } from './ramp';
 import { parseStructure, type Structure } from './structure';
 import { SNAPSHOT_FILE } from './snapshot';
 import { countRoles, rolesKey, type RoleCounts } from './roles';
-import type { BoxHandleId, RendererInfo, SceneInfo, SnapshotVariant, StageInput, StageLifecycle, ViewerBox, ViewerColorBy, ViewerPoseOverlay } from './types';
+import type { BoxHandleId, RendererInfo, SceneInfo, SnapshotVariant, StageInput, StageLifecycle, SurfaceProgress, ViewerBox, ViewerColorBy, ViewerPoseOverlay } from './types';
 import { ViewerStage, type ViewerStageHandle } from './ViewerStage';
 
 export type { BoxHandleId, ViewerBox, ViewerPoseOverlay } from './types';
@@ -224,9 +224,19 @@ function RoleKey({ counts }: { counts: RoleCounts }) {
 /** The stops of the ramp the backbone is drawn with, as the hard steps the stage uses: what the legend shows is what is drawn. */
 const RAMP_GRADIENT = `linear-gradient(to right, ${Array.from({ length: RAMP_STEPS }, (_, k) => `var(--viewer-ramp-${k}) ${(k / RAMP_STEPS) * 100}% ${((k + 1) / RAMP_STEPS) * 100}%`).join(', ')})`;
 
-function Legend({ info, hasBox, poses, envelope, colorBy }: { envelope: boolean; info: SceneInfo | null; hasBox: boolean; poses: ViewerPoseOverlay[]; colorBy: ViewerColorBy | null }) {
+function Legend({ info, hasBox, poses, envelope, probe, colorBy }: { envelope: boolean; probe: boolean; info: SceneInfo | null; hasBox: boolean; poses: ViewerPoseOverlay[]; colorBy: ViewerColorBy | null }) {
   const items: { key: string; node: ReactNode }[] = [];
-  if (info && info.chains > 0 && colorBy) {
+  if (probe) {
+    items.push({
+      key: 'probe',
+      node: (
+        <>
+          <span className="block size-2.5 rounded-pill bg-[var(--viewer-probe,var(--ink-3))] forced-color-adjust-none" aria-hidden="true" />
+          {copy('ui.viewer.probe')}
+        </>
+      ),
+    });
+  } else if (info && info.chains > 0 && colorBy) {
     items.push({
       key: 'ramp',
       node: (
@@ -251,7 +261,7 @@ function Legend({ info, hasBox, poses, envelope, colorBy }: { envelope: boolean;
       ),
     });
   }
-  if (info && info.cofactors.length > 0) {
+  if (!probe && info && info.cofactors.length > 0) {
     items.push({
       key: 'cofactor',
       node: (
@@ -357,6 +367,7 @@ export function ViewerShell({
   const [info, setInfo] = useState<SceneInfo | null>(null);
   const [renderer, setRenderer] = useState<RendererInfo | null>(null);
   const [surfaceKind, setSurfaceKind] = useState('dots');
+  const [surfaceResult, setSurfaceResult] = useState<SurfaceProgress>({ state: 'idle', fraction: 0 });
   const [surfaceOn, setSurfaceOn] = useState(viewValue === 'surface');
   const [rolesOn, setRolesOn] = useState(rolesInitiallyOn);
   const stageRef = useRef<ViewerStageHandle>(null);
@@ -456,7 +467,7 @@ export function ViewerShell({
   const boxKey = box ? `${box.center.join(',')}|${box.size.join(',')}` : '';
   const editable = Boolean(onBoxChange);
   const stageInput = useMemo<Omit<StageInput, 'measure'>>(
-    () => ({ structureText: structureText ?? null, poses, box: box ?? null, editable, cube, surface: surfaceOn, envelope: surfaceOn && surfaceKind === 'vdw', activeHandle, showRoles, colorBy }),
+    () => ({ structureText: structureText ?? null, poses, box: box ?? null, editable, cube, surface: surfaceOn, envelope: surfaceOn && surfaceKind === 'vdw', probe: surfaceOn && surfaceKind === 'probe', activeHandle, showRoles, colorBy }),
     // The ramp is judged by its numbers, not by the object: the page may hand over a new one at every render.
     [structureText, posesKey, boxKey, editable, cube, surfaceOn, surfaceKind, activeHandle, showRoles, colorBy?.min, colorBy?.max, colorBy?.label, colorBy?.unit],
   );
@@ -478,7 +489,9 @@ export function ViewerShell({
     stageWasShown.current = showStage;
   }, [showStage]);
   const envelope = surfaceOn && surfaceKind === 'vdw';
-  const caption = describeScene(info, { chains: file.stats.chains.length, atoms: file.count }, envelope, colorBy);
+  const probe = surfaceOn && surfaceKind === 'probe';
+  const probeSpacing = probe && surfaceResult.state === 'done' ? surfaceResult.spacing : undefined;
+  const caption = describeScene(info, { chains: file.stats.chains.length, atoms: file.count }, envelope, probeSpacing ? null : colorBy);
   const focusable = Boolean(box) || poses.length > 0;
   // The stage was asked for and did not start (the renderer's chunk did not load, the context could not be made): that is not the
   // browser lacking WebGL 2, and the person can try again. Without WebGL 2 at all the view says so and keeps its text summary.
@@ -507,6 +520,7 @@ export function ViewerShell({
               onHandleSelect={setActiveHandle}
               onLifecycle={setLifecycle}
               onInfo={setInfo}
+              onSurfaceResult={setSurfaceResult}
               onAnnounce={announce}
               onSurfaceToggle={() => setSurfaceOn((on) => !on)}
               onSnapshot={(blob: Blob | null, variant: SnapshotVariant) => {
@@ -523,7 +537,7 @@ export function ViewerShell({
             <div className="flex h-52 items-center justify-center p-4 text-sm text-ink-3">{copy('ui.viewer.empty')}</div>
           )}
           <div className="space-y-1.5 border-t border-line px-3 py-2">
-            <Legend info={info} envelope={envelope} hasBox={Boolean(box)} poses={poses} colorBy={colorBy} />
+            <Legend info={info} envelope={envelope} probe={Boolean(probeSpacing)} hasBox={Boolean(box)} poses={poses} colorBy={colorBy} />
             <p id={summaryId} className="text-xs text-ink-3" data-viewer-summary="">
               {caption}
             </p>
@@ -633,7 +647,12 @@ export function ViewerShell({
             size="sm"
             value={surfaceKind}
             onChange={setSurfaceKind}
-            options={[{ value: 'dots', label: copy('ui.viewer.contact_dots') }, { value: 'vdw', label: copy('ui.viewer.vdw') }]}
+            className="min-w-0 max-w-full [&_[role=radiogroup]]:max-w-full [&_[role=radio]]:h-auto [&_[role=radio]]:min-h-7 [&_[role=radio]]:px-2 [&_[role=radio]]:py-1"
+            options={[
+              { value: 'dots', label: copy('ui.viewer.contact_dots') },
+              { value: 'vdw', label: copy('ui.viewer.vdw') },
+              { value: 'probe', label: copy('ui.viewer.probe') },
+            ]}
           />
         ) : null}
         {viewOptions && viewValue !== undefined && onViewChange ? (
@@ -641,6 +660,11 @@ export function ViewerShell({
         ) : null}
       </div>
 
+      {probe && structureText && (probeSpacing || surfaceResult.state === 'unavailable') ? (
+        <p role="status" className="text-xs text-ink-2" data-probe-grid={probeSpacing}>
+          {probeSpacing ? copy('ui.viewer.probe_note', { spacing: formatDecimal(probeSpacing, 2) }) : copy('ui.viewer.probe_unavailable')}
+        </p>
+      ) : null}
       {surfaceOn && structureText && surfaceKind === 'vdw' ? <p className="text-xs text-ink-2">{copy('ui.viewer.vdw_note')}</p> : null}
       {box && onBoxChange ? (
         <div className="space-y-2 border-t border-line pt-3" data-box-nudge="">

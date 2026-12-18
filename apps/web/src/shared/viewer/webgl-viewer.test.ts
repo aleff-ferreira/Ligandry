@@ -14,6 +14,7 @@ const gpu = vi.hoisted(() => ({
   failImage: false,
   /** The renderer cannot be made (a shader that does not compile, a driver that refuses): its constructor throws, as the real one does. */
   failConstruct: false,
+  failProbe: false,
 }));
 
 vi.mock('./gl/renderer', () => ({
@@ -26,6 +27,10 @@ vi.mock('./gl/renderer', () => ({
       gpu.log.push(`${id}:${data ? 'set' : 'null'}`);
       if (data) gpu.parts.set(id, data);
       else gpu.parts.delete(id);
+    }
+    setProbe(mesh: unknown): void {
+      if (mesh && gpu.failProbe) throw new Error('Mesh allocation failed');
+      this.setPart('probe', mesh);
     }
     setDots(): void {}
     appendDots(): void {}
@@ -137,6 +142,7 @@ beforeEach(() => {
   gpu.log.length = 0;
   gpu.failImage = false;
   gpu.failConstruct = false;
+  gpu.failProbe = false;
   contexts.created = 0;
   contexts.released = 0;
   vi.useFakeTimers();
@@ -388,5 +394,115 @@ describe('a prepared receptor, whose ions are ATOM records (F218)', () => {
     const info = hooks.onInfo.mock.calls.at(-1)![0] as { cofactors: string[] };
     expect(info.cofactors).toEqual(['ZN']);
     expect(gpu.parts.has('receptor')).toBe(true);
+  });
+});
+
+describe('probe surface lifetime', () => {
+  class WorkerDouble {
+    static requests: WorkerDouble[] = [];
+    onmessage?: (message: { data: object }) => void;
+    onerror?: () => void;
+    terminate = vi.fn();
+    postMessage = vi.fn();
+    constructor() {
+      WorkerDouble.requests.push(this);
+    }
+  }
+
+  const projection = { surface: true, probe: true };
+  const mesh = { vertices: Float32Array.of(0, 0, 1, 0, 0, 1), indices: Uint32Array.of(0, 1, 2), spacing: 0.4 };
+
+  beforeEach(() => {
+    WorkerDouble.requests = [];
+    vi.stubGlobal('Worker', WorkerDouble);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('cancels a previous receptor, keeps one task across pose changes and ignores late responses', async () => {
+    const { viewer, hooks } = makeStage();
+    viewer.update(input([], projection));
+    const old = WorkerDouble.requests[0]!;
+    const submitted = old.postMessage.mock.calls[0]!;
+    expect(submitted).toHaveLength(1);
+    expect(Object.keys(submitted[0]).sort()).toEqual(['xyz', 'z']);
+    expect(submitted[0].xyz.length).toBe(3 * submitted[0].z.length);
+    old.onmessage?.({ data: { fraction: 0.38 } });
+    expect(hooks.onSurface).toHaveBeenLastCalledWith({ state: 'working', fraction: 0.38 });
+    viewer.update(input([{ id: OPAQUE_ID, label: 'rank 1', structureText: LIGAND }], projection));
+    expect(WorkerDouble.requests).toHaveLength(1);
+    viewer.update(input([], { ...projection, structureText: LIGAND_ELSEWHERE }));
+    expect(old.terminate).toHaveBeenCalledOnce();
+    expect(WorkerDouble.requests).toHaveLength(2);
+    old.onmessage?.({ data: { mesh } });
+    old.onerror?.();
+    expect(gpu.parts.has('probe')).toBe(false);
+    expect(hooks.onSurface).toHaveBeenLastCalledWith({ state: 'working', fraction: 0 });
+    await WorkerDouble.requests[1]!.onmessage?.({ data: { mesh } });
+    expect(gpu.parts.get('probe')).toMatchObject(mesh);
+    expect(hooks.onSurface).toHaveBeenLastCalledWith({ state: 'done', fraction: 1, spacing: 0.4 });
+    viewer.update(input([], { surface: true, envelope: true }));
+    expect(gpu.parts.has('probe')).toBe(false);
+    expect(gpu.parts.has('envelope')).toBe(true);
+    viewer.dispose();
+  });
+
+  it('retains the mesh across context loss and restores it without another construction', async () => {
+    const { viewer, canvas } = makeStage();
+    viewer.update(input([], projection));
+    canvas.dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
+    await WorkerDouble.requests[0]!.onmessage?.({ data: { mesh } });
+    expect(gpu.parts.has('probe')).toBe(false);
+    canvas.dispatchEvent(new Event('webglcontextrestored'));
+    expect(gpu.parts.get('probe')).toMatchObject(mesh);
+    expect(WorkerDouble.requests).toHaveLength(1);
+    viewer.dispose();
+  });
+
+  it('restores the receptor if the new context cannot allocate the probe', async () => {
+    const { viewer, canvas, hooks } = makeStage();
+    viewer.update(input([], projection));
+    canvas.dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
+    await WorkerDouble.requests[0]!.onmessage?.({ data: { mesh } });
+    gpu.failProbe = true;
+    canvas.dispatchEvent(new Event('webglcontextrestored'));
+    expect(hooks.onLifecycle).toHaveBeenLastCalledWith('ready');
+    expect(hooks.onSurface).toHaveBeenLastCalledWith({ state: 'unavailable', fraction: 0 });
+    expect(gpu.parts.has('receptor')).toBe(true);
+    expect(gpu.parts.has('probe')).toBe(false);
+    viewer.dispose();
+  });
+
+  it('does not label the backbone as a finished probe when the worker is blocked or exceeds its budget', () => {
+    const { viewer, hooks } = makeStage();
+    viewer.update(input([], projection));
+    WorkerDouble.requests[0]!.onmessage?.({ data: { mesh: null } });
+    expect(hooks.onSurface).toHaveBeenLastCalledWith({ state: 'unavailable', fraction: 0 });
+    viewer.update(input([]));
+    viewer.update(input([], projection));
+    WorkerDouble.requests[1]!.onerror?.();
+    expect(hooks.onSurface).toHaveBeenLastCalledWith({ state: 'unavailable', fraction: 0 });
+    expect(gpu.parts.has('probe')).toBe(false);
+    expect(gpu.parts.has('receptor')).toBe(true);
+    viewer.update(input([]));
+    vi.stubGlobal('Worker', undefined);
+    viewer.update(input([], projection));
+    expect(hooks.onSurface).toHaveBeenLastCalledWith({ state: 'unavailable', fraction: 0 });
+    viewer.dispose();
+  });
+
+  it('cancels on toggle and disposal, and a late completion never hides the live structure', () => {
+    const { viewer, hooks } = makeStage();
+    viewer.update(input([], projection));
+    viewer.update(input([]));
+    expect(WorkerDouble.requests[0]!.terminate).toHaveBeenCalledOnce();
+    WorkerDouble.requests[0]!.onmessage?.({ data: { mesh } });
+    expect(hooks.onSurface).toHaveBeenLastCalledWith({ state: 'idle', fraction: 0 });
+    viewer.update(input([], projection));
+    viewer.dispose();
+    hooks.onSurface.mockClear();
+    WorkerDouble.requests[1]!.onmessage?.({ data: { mesh } });
+    expect(WorkerDouble.requests[1]!.terminate).toHaveBeenCalledOnce();
+    expect(hooks.onSurface).not.toHaveBeenCalled();
+    expect(gpu.parts.has('probe')).toBe(false);
   });
 });
