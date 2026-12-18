@@ -118,6 +118,9 @@ function compile(gl: WebGL2RenderingContext, vertex: string, fragment: string, n
 
 export class Renderer {
   readonly msaa: boolean;
+  /** Told how long the GPU took over a frame in motion drawn on the canvas, and how many pixels the frame had. */
+  onCost?: (ms: number, pixels: number) => void;
+  #timing: WebGLSync | null = null;
   readonly #depth: ContactDepth | null;
   readonly #contact: Program | null;
   readonly #gl: WebGL2RenderingContext;
@@ -339,6 +342,7 @@ export class Renderer {
 
   draw(frame: Frame, target: DrawTarget = {}): void {
     const gl = this.#gl;
+    const begun = performance.now();
     const aa = target.aa ?? this.msaa;
     const { bg } = frame.palette;
     gl.viewport(0, 0, frame.width, frame.height);
@@ -395,6 +399,29 @@ export class Renderer {
     gl.depthMask(true);
     if (frame.box) this.#drawBox(frame, frame.box);
     gl.bindVertexArray(null);
+    if (this.onCost && !this.#timing && !target.refined && target.framebuffer === undefined) this.#time(begun, frame.width * frame.height);
+  }
+
+  // A fence after the frame's commands, looked at every three milliseconds until the GPU has passed it. One frame is
+  // timed at a time, so a GPU that is behind is asked for nothing more.
+  #time(begun: number, pixels: number): void {
+    const gl = this.#gl;
+    const sync = (this.#timing = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0));
+    if (!sync) return;
+    gl.flush();
+    const look = (): void => {
+      if (this.#timing !== sync) return;
+      const ms = performance.now() - begun;
+      if (gl.isContextLost()) this.#timing = null;
+      else if (gl.getSyncParameter(sync, gl.SYNC_STATUS) !== gl.SIGNALED && ms < 1000) setTimeout(look, 3);
+      else {
+        this.#timing = null;
+        gl.deleteSync(sync);
+        // The GPU passed the fence at some moment since the look before this one: the middle of that time is reported.
+        this.onCost?.(ms - 1.5, pixels);
+      }
+    };
+    setTimeout(look, 3);
   }
 
   #drawGeometry(frame: Frame, target: DrawTarget, aa: boolean, veil: boolean): void {
@@ -557,6 +584,8 @@ export class Renderer {
   /** Frees every GPU object. The context itself belongs to the caller. */
   dispose(): void {
     const gl = this.#gl;
+    gl.deleteSync(this.#timing);
+    this.#timing = null;
     for (const part of this.#parts.values()) this.#release(part);
     this.#parts.clear();
     this.#depth?.dispose();

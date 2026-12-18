@@ -159,3 +159,38 @@ fn display(c: vec4f) -> vec4f {
 @fragment fn finish(@builtin(position) p:vec4f) -> @location(0) vec4f {
   return display(textureLoad(lit,vec2i(p.xy),0));
 }
+
+// A frame in motion reaches the display in the queue submission that drew
+// it. The fragment counts are judged here, on the GPU: a pass that outgrew
+// its storage shows the picture already on screen instead, whole. Every
+// frame writes the display and the copy kept for the frame after it.
+@group(2) @binding(0) var kept: texture_2d<f32>;
+@group(2) @binding(1) var bilinear: sampler;
+@group(2) @binding(2) var draft: texture_2d<f32>;
+@group(2) @binding(3) var<storage,read> tally: array<u32>;
+struct Shown { @location(0) canvas: vec4f, @location(1) keep: vec4f }
+fn previous(p: vec4f) -> vec4f {
+  return textureSampleLevel(kept,bilinear,p.xy/f.pixels.xy,0);
+}
+@fragment fn direct(@builtin(position) p:vec4f) -> Shown {
+  var c: vec4f;
+  if (atomicLoad(&lists.count)>arrayLength(&nodes)) { c = previous(p); }
+  else { c = display(resolveAt(vec2u(p.xy))); }
+  return Shown(c,c);
+}
+// A view resolved in tiles is whole only if every tile was. The first word
+// of the tally is the capacity; one count for each tile follows it.
+struct Verdict { @builtin(position) pos: vec4f, @location(0) @interpolate(flat) whole: u32 }
+@vertex fn judge(@builtin(vertex_index) i:u32) -> Verdict {
+  var whole = 1u;
+  for (var k=1u; k<arrayLength(&tally); k++) {
+    if (tally[k]>tally[0]) { whole = 0u; }
+  }
+  return Verdict(vec4f(corner(i),0,1),whole);
+}
+@fragment fn gate(v:Verdict) -> Shown {
+  var c: vec4f;
+  if (v.whole==0u) { c = previous(v.pos); }
+  else { c = textureLoad(draft,vec2i(v.pos.xy),0); }
+  return Shown(c,c);
+}

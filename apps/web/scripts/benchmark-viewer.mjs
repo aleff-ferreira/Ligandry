@@ -126,9 +126,10 @@ try {
             times.push(null);
             if (watermark === id) throttled++;
             else outstanding.push(geometry.ready.then(() => {
-              // This is time to canvas submission. A direct swap chain can
-              // still have work in flight after this callback.
-              if (geometry.presented === id) times[i] = performance.now() - start;
+              // A direct swap chain is written by the submission that draws the frame, inside this animation
+              // frame: this is the time until the GPU had finished it. Copy mode: until it was on the canvas,
+              // unless a newer frame got there first.
+              if (info.presentation === 'direct' ? geometry.presented >= id : geometry.presented === id) times[i] = performance.now() - start;
             }));
             if (lost) throw Error('Device lost during streaming measurement');
             continue;
@@ -174,7 +175,7 @@ try {
     }
     geometry.dispose();
     return { info, quality: refined ? 'settled' : 'interactive', view: probe ? 'probe' : 'backbone', browser: navigator.userAgent, samples, preference, renderer: webgpu ? 'webgpu' : 'webgl2',
-      mode: stream ? 'animation-frame to canvas submission' : webgpu ? (paced ? 'animation-frame with GPU completion' : 'GPU completion') :
+      mode: stream ? 'animation-frame to GPU completion, frames not awaited' : webgpu ? (paced ? 'animation-frame with GPU completion' : 'GPU completion') :
         (paced ? 'animation-frame (CPU submit)' : 'synchronized readback'), rows };
   }, { pdb, webgpu, samples, stream, probe: process.env.LIGANDRY_PROBE === '1', paced: stream || process.env.LIGANDRY_PACED === '1',
     refined: process.env.LIGANDRY_REFINED === '1', fullHD: process.env.LIGANDRY_TR_1080P === '1',

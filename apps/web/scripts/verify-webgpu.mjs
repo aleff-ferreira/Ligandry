@@ -1,5 +1,6 @@
 // GPU integration check, run with Vite on localhost. Uses test primitives only.
 // --enable-unsafe-webgpu is confined to this disposable Chromium process.
+// LIGANDRY_PRESENTATION=copy checks the path of a display that cannot take the device's swapchain.
 import { chromium } from 'playwright';
 const hardware = process.env.LIGANDRY_ANGLE === 'vulkan';
 const headless = process.env.LIGANDRY_HEADED !== '1';
@@ -21,7 +22,12 @@ try {
   await page.goto(fixture.href);
   // Let the empty document paint before creating the first GPU context.
   await page.evaluate(() => new Promise(done => globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(done))));
-  const report = await page.evaluate(async hardware => {
+  const report = await page.evaluate(async ([hardware, copy]) => {
+    if (copy) {
+      // What such a display looks like to the page: a canvas with no WebGPU context to give.
+      const getContext = globalThis.HTMLCanvasElement.prototype.getContext;
+      globalThis.HTMLCanvasElement.prototype.getContext = function (type, ...rest) { return type === 'webgpu' ? null : getContext.call(this, type, ...rest); };
+    }
     const { openBench } = await import('/src/shared/viewer/gpu/spectrometer.ts');
     const { buildPalette } = await import('/src/shared/viewer/palette.ts');
     const { makeFrame } = await import('/src/shared/viewer/gl/frame.ts');
@@ -105,10 +111,148 @@ try {
       delete context[method];
       if (lost) throw Error('Unexpected WebGPU error');
       if (publications !== 1 || renderer.target.grid <= 1) throw Error('Dense frame published ' + publications + ' times');
-      const readback = globalThis.document.createElement('canvas').getContext('2d');
+      const readback = globalThis.document.createElement('canvas').getContext('2d', { willReadFrequently: true });
       readback.drawImage(renderer.surface, 0, 0);
       const visible = Array.from(readback.getImageData(32, 32, 1, 1).data);
       check(visible, reference(ids));
+      // A view in motion is drawn and shown by one submission, inside its animation frame: nothing comes back from
+      // the GPU in between. So the GPU itself must hold back a picture whose fragments did not fit. The screen keeps
+      // the last whole picture and the view is drawn again in smaller tiles.
+      const motion = { shown: 0 };
+      const screen = () => {
+        const { width: w, height: h } = renderer.surface;
+        readback.clearRect(0, 0, 300, 150);
+        readback.drawImage(renderer.surface, 0, 0);
+        return { w, h, data: readback.getImageData(0, 0, w, h).data };
+      };
+      const middle = shot => Array.from(shot.data.slice(4 * (shot.w * (shot.h >> 1) + (shot.w >> 1)), 4 * (shot.w * (shot.h >> 1) + (shot.w >> 1)) + 4));
+      const same = (a, b) => a.w === b.w && a.h === b.h && a.data.every((byte, i) => byte === b.data[i]);
+      context[method] = (...args) => { motion.shown++; return publish(...args); };
+      scene(short);
+      renderer.draw(frame);
+      // Read in the task that drew it: this is what the single submission put on the canvas.
+      const moving = direct ? screen() : null;
+      await renderer.ready;
+      const sparse = screen();
+      check(middle(sparse), reference(short));
+      if (direct && !same(moving, sparse)) throw Error('A frame in motion was not shown by the submission that drew it');
+      if (motion.shown !== 1) throw Error('A frame in motion was shown ' + motion.shown + ' times');
+      // Sixteen layers over most of the view do not fit the storage undivided.
+      scene(ids, -1, 9);
+      renderer.target.grid = 1;
+      motion.shown = 0;
+      renderer.draw(frame);
+      if (direct && !same(screen(), sparse)) throw Error('An incomplete frame in motion reached the screen');
+      await renderer.ready;
+      const crowded = screen();
+      check(middle(crowded), reference(ids));
+      motion.grid = renderer.target.grid;
+      if (motion.grid <= 1 || motion.shown !== (direct ? 2 : 1)) throw Error('Dense frame in motion: ' + JSON.stringify(motion));
+      // Divided, the next frame is whole in the submission that draws it, and the same picture.
+      renderer.draw(frame);
+      if (direct && !same(screen(), crowded)) throw Error('A divided frame in motion was not shown at once');
+      await renderer.ready;
+      if (!same(screen(), crowded)) throw Error('A frame in motion depends on the frame before it');
+      // Twice the layers overflow the tiles that held sixteen. The verdict over all tiles holds the picture back again.
+      const twice = ids.flatMap(i => [i, i + 16]);
+      for (const i of ids) renderer.setPart(String(i + 16), {
+        spheres: new Float32Array([0, 0, 7.5 - i, 9, 16 + (i + 16) % 3, layer(i + 16)]), tube: new Float32Array(), cylinders: new Float32Array(),
+      });
+      motion.shown = 0;
+      renderer.draw(frame);
+      if (direct && !same(screen(), crowded)) throw Error('An incomplete divided frame in motion reached the screen');
+      await renderer.ready;
+      const doubled = screen();
+      check(middle(doubled), reference(twice));
+      motion.finer = renderer.target.grid;
+      if (motion.finer <= motion.grid || motion.shown !== (direct ? 2 : 1)) throw Error('Doubled frame in motion: ' + JSON.stringify(motion));
+      // A view in motion may be drawn with fewer pixels than the picture on screen. Held back, it shows that picture at
+      // its own size. The division carries over to the new size, so only a forced one overflows here.
+      const small = makeFrame({ camera: { target: [0, 0, 0], distance: 30, yaw: 0, pitch: 0 },
+        bounds: { center: [0, 0, 0], radius: 18 }, focusRadius: 12, layerAlpha, width: 49, height: 49,
+        viewport: { width: 49, height: 49 }, ratio: 1, palette, box: null, dragging: false });
+      renderer.draw(small);
+      const carried = renderer.target.grid;
+      await renderer.ready;
+      const reduced = screen();
+      check(middle(reduced), reference(twice));
+      if (carried !== motion.finer || reduced.w !== 49 || reduced.h !== 49) throw Error('A smaller frame in motion: ' + JSON.stringify({ carried, w: reduced.w, h: reduced.h }));
+      if (direct) {
+        renderer.draw(frame);
+        await renderer.ready;
+        renderer.draw(small);
+        await renderer.ready;
+        renderer.target.grid = 1;
+        scene(short);
+        for (const i of ids) renderer.setPart(String(i + 16), null);
+        renderer.draw(small);
+        await renderer.ready;
+        const before = screen();
+        check(middle(before), reference(short));
+        // The sparse picture is on screen at 49 pixels. A crowded frame at 65, undivided, is held back: the canvas
+        // takes the new size and shows the sparse picture, enlarged.
+        scene(ids, -1, 9);
+        renderer.draw(frame);
+        const enlarged = screen();
+        await renderer.ready;
+        if (enlarged.w !== 65 || middle(enlarged).some((v, i) => Math.abs(v - middle(before)[i]) > 2)) throw Error('Held picture at a new size: ' + JSON.stringify(middle(enlarged)));
+        check(middle(screen()), reference(ids));
+      }
+      for (const i of ids) renderer.setPart(String(i + 16), null);
+      // A window being resized asks for a settled picture in every frame, and each is handed to the GPU ray by ray.
+      // The one in flight is finished, the newest follows it, and the ones between are never begun.
+      scene(short);
+      const turned = yaw => makeFrame({ camera: { target: [0, 0, 0], distance: 30, yaw, pitch: 0 },
+        bounds: { center: [0, 0, 0], radius: 18 }, focusRadius: 12, layerAlpha, width, height,
+        viewport: { width, height }, ratio: 1, palette, box: null, dragging: false });
+      renderer.draw(turned(0), { refined: true });
+      await renderer.ready;
+      motion.shown = 0;
+      const began = renderer.sequence;
+      renderer.draw(turned(.1), { refined: true });
+      // Its first ray is with the GPU once the microtasks of this task have run.
+      for (let i = 0; i < 4 && renderer.sequence === began; i++) await Promise.resolve();
+      if (renderer.sequence !== began + 1) throw Error('The settled picture did not begin');
+      for (const yaw of [.2, .3, .4]) renderer.draw(turned(yaw), { refined: true });
+      await renderer.ready;
+      const newest = screen();
+      motion.settled = motion.shown;
+      if (motion.settled !== 2 || renderer.sequence !== began + 2) throw Error('Four settled pictures in a row: ' + JSON.stringify({ shown: motion.settled, begun: renderer.sequence - began }));
+      renderer.draw(turned(.4), { refined: true });
+      await renderer.ready;
+      if (!same(screen(), newest)) throw Error('The newest settled picture is not the one left on screen');
+      // The image of the view "as shown" is drawn off screen with the screen's backdrop. It is the settled picture
+      // byte for byte, and it does not depend on what the canvas holds when it is asked for.
+      const upright = pixels => {
+        const data = new Uint8Array(pixels.length);
+        for (let y = 0; y < height; y++) data.set(pixels.subarray(4 * width * (height - 1 - y), 4 * width * (height - y)), 4 * width * y);
+        return { w: width, h: height, data };
+      };
+      const view = { ...turned(.4), palette: buildPalette(() => null, false) };
+      renderer.draw(view, { refined: true });
+      await renderer.ready;
+      const settled = screen();
+      renderer.draw({ ...view, width: 33, height: 33 });
+      await renderer.ready;
+      if (screen().w !== 33) throw Error('The frame in motion did not reach the canvas');
+      if (!same(upright(await renderer.renderToPixels(view, { backdrop: true })), settled)) throw Error('The image as shown is not the settled picture');
+      motion.backdrop = !same(upright(await renderer.renderToPixels(view)), settled);
+      // An image asked for while a settled picture is on its way, with another waiting behind it, ends neither: the
+      // screen is left with the newest one.
+      renderer.draw(turned(.5), { refined: true });
+      const first = renderer.sequence;
+      for (let i = 0; i < 4 && renderer.sequence === first; i++) await Promise.resolve();
+      const image = renderer.renderToPixels(turned(.6));
+      renderer.draw(turned(.7), { refined: true });
+      await image;
+      await renderer.ready;
+      const left = screen();
+      renderer.draw(turned(.7), { refined: true });
+      await renderer.ready;
+      if (!same(screen(), left)) throw Error('An image ended the settled picture that waited behind another');
+      delete context[method];
+      delete motion.shown;
+      if (lost) throw Error('Unexpected WebGPU error in motion');
       // The lit reference has an opaque depth discontinuity through the
       // centre. A tiled resolve must see the same neighbour normals and
       // shadows as the full frame. Compare every channel on an odd viewport.
@@ -158,12 +302,12 @@ try {
       const info = renderer.device.adapterInfo;
       const summary = { vendor: info.vendor, architecture: info.architecture, presentation: renderer.surface.dataset.presentation,
         layers: ids.length, differentBytes, actual: centre(forward), expected: reference(ids), occluded, transparent: centre(png),
-        dense: centre(dense), denseGrid, denseDifferentBytes, seamBytes, publications, visible, edgePixels, maxEdgeError, historyIndependent: true };
+        dense: centre(dense), denseGrid, denseDifferentBytes, seamBytes, publications, visible, motion, edgePixels, maxEdgeError, historyIndependent: true };
       renderer.device.destroy();
       for (let i = 0; i < 50 && !lost; i++) await new Promise(resolve => setTimeout(resolve, 20));
       if (lost !== 1) throw Error('Device loss did not trigger exactly one recovery');
       return { ...summary, deviceLossCallbacks: lost };
     } finally { renderer.dispose(); }
-  }, hardware);
+  }, [hardware, process.env.LIGANDRY_PRESENTATION === 'copy']);
   console.log(JSON.stringify(report, null, 2));
 } finally { await browser.close(); }

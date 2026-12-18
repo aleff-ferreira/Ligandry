@@ -25,6 +25,8 @@ const geometryFormat = 'rgba32float';
 const maxGrid = 8;
 const samples = 4;
 const countsBytes = samples * maxGrid * maxGrid * Uint32Array.BYTES_PER_ELEMENT;
+// The capacity, then the fragment count of each tile of a frame in motion (`tally` in resolve.wgsl).
+const tallyBytes = (1 + maxGrid * maxGrid) * Uint32Array.BYTES_PER_ELEMENT;
 type Rect = { x: number; y: number; width: number; height: number };
 
 function tiles(width: number, height: number, grid: number): Rect[] {
@@ -68,30 +70,36 @@ async function compile(d: GPUDevice, format: GPUTextureFormat) {
       depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
     });
   }));
-  const resolveLayout = d.createPipelineLayout({ bindGroupLayouts: [scene, gbuffer] });
-  const fullscreen = (entryPoint: string, target: GPUColorTargetState) => d.createRenderPipelineAsync({
-    label: entryPoint, layout: resolveLayout, primitive,
-    vertex: { module, entryPoint: 'screen' },
-    fragment: { module, entryPoint, targets: [target] },
+  // What a frame in motion shows: the picture kept from the frame before, a sampler for it, the draft of a view
+  // resolved in tiles, and the fragment count of each tile (read where the verdict is made, once a vertex).
+  const shown = d.createBindGroupLayout({ entries: [
+    { binding: 0, visibility: fragment, texture: {} },
+    { binding: 1, visibility: fragment, sampler: {} },
+    { binding: 2, visibility: fragment, texture: {} },
+    { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+  ] });
+  const fullscreen = (entryPoint: string, targets: GPUColorTargetState[], vertex = 'screen', groups = [scene, gbuffer]) => d.createRenderPipelineAsync({
+    label: entryPoint, layout: d.createPipelineLayout({ bindGroupLayouts: groups }), primitive,
+    vertex: { module, entryPoint: vertex },
+    fragment: { module, entryPoint, targets },
   });
   const sum = { srcFactor: 'one', dstFactor: 'one' } as const;
-  const [composite, integrate, finish] = await Promise.all([
-    fullscreen('resolve', { format }),
-    fullscreen('resolve', { format: litFormat, blend: { color: sum, alpha: sum } }),
-    fullscreen('finish', { format }),
+  const both = [{ format }, { format }];
+  const [composite, integrate, finish, direct, gate] = await Promise.all([
+    fullscreen('resolve', [{ format }]),
+    fullscreen('resolve', [{ format: litFormat, blend: { color: sum, alpha: sum } }]),
+    fullscreen('finish', [{ format }]),
+    fullscreen('direct', both, 'screen', [scene, gbuffer, shown]),
+    fullscreen('gate', both, 'judge', [scene, gbuffer, shown]),
   ]);
-  return { scene, gbuffer, gather, composite, integrate, finish };
+  return { scene, gbuffer, shown, gather, composite, integrate, finish, direct, gate };
 }
 
 type Optics = Awaited<ReturnType<typeof compile>>;
 
-function targets(d: GPUDevice, pipes: Optics, pixels: number, width: number, height: number) {
-  const texture = (format: GPUTextureFormat) => d.createTexture({
-    size: [width, height], format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
-  });
-  const color = texture(litFormat);
-  const geometry = texture(geometryFormat);
-  const depth = texture('depth32float');
+// The storage every frame shares, sized for the settled picture: the numbers of each ray, the head of each
+// pixel's list and the nodes the lists are made of.
+function shelves(d: GPUDevice, pipes: Optics, pixels: number) {
   const make = (size: number, usage: number) => d.createBuffer({ size, usage });
   const uniforms = Array.from({ length: samples }, () => make(uniformBytes, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST));
   const lists = make((pixels + 1) * 4, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC);
@@ -99,9 +107,24 @@ function targets(d: GPUDevice, pipes: Optics, pixels: number, width: number, hei
   // 256 KiB, and replay crowded tiles before publishing a frame.
   const slots = Math.min(Math.max(16_384, pixels * 3), Math.floor(d.limits.maxStorageBufferBindingSize / 16));
   const pool = make(slots * 16, GPUBufferUsage.STORAGE);
+  const tally = make(tallyBytes, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
+  d.queue.writeBuffer(tally, 0, new Uint32Array([slots]));
   const scene = uniforms.map(u => d.createBindGroup({ layout: pipes.scene,
     entries: [u, lists, pool].map((buffer, binding) => ({ binding, resource: { buffer } })),
   }));
+  return { pixels, lists, tally, scene, uniforms, slots,
+    destroy() { for (const buffer of [lists, pool, tally, ...uniforms]) buffer.destroy(); } };
+}
+
+// The pictures one frame is gathered into, at the frame's own size: a view in motion that is drawn with fewer
+// pixels clears and stores fewer too. `grid` is how finely a frame of this size is divided to fit the nodes.
+function targets(d: GPUDevice, pipes: Optics, width: number, height: number) {
+  const texture = (format: GPUTextureFormat) => d.createTexture({
+    size: [width, height], format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+  });
+  const color = texture(litFormat);
+  const geometry = texture(geometryFormat);
+  const depth = texture('depth32float');
   const view = [color, geometry, depth].map(t => t.createView());
   const read = (source: GPUTextureView) => d.createBindGroup({ layout: pipes.gbuffer,
     entries: [{ binding: 0, resource: source }, { binding: 1, resource: view[1]! }],
@@ -109,7 +132,7 @@ function targets(d: GPUDevice, pipes: Optics, pixels: number, width: number, hei
   const textures = read(view[0]!);
   let total: { texture: GPUTexture; view: GPUTextureView; textures: GPUBindGroup } | undefined;
   return {
-    width, height, view, lists, scene, textures, uniforms, slots, grid: 1,
+    width, height, view, textures, grid: 1,
     accumulation() {
       if (!total) {
         const target = texture(litFormat);
@@ -120,7 +143,7 @@ function targets(d: GPUDevice, pipes: Optics, pixels: number, width: number, hei
     },
     destroy() {
       total?.texture.destroy();
-      for (const object of [color, geometry, depth, lists, pool, ...uniforms]) object.destroy();
+      for (const object of [color, geometry, depth]) object.destroy();
     },
   };
 }
@@ -141,8 +164,14 @@ function uniforms(frame: Frame, backdrop: number, refined: boolean) {
 
 export class Spectrometer {
   readonly maxTargetSize: number;
+  /** Told how long the GPU took over a frame in motion, and how many pixels the frame had. */
+  onCost?: (ms: number, pixels: number) => void;
   private readonly parts = new Map<string, Batch[]>();
-  private target?: ReturnType<typeof targets>;
+  private store?: ReturnType<typeof shelves>;
+  // The pictures of the settled frame, and those of a view in motion.
+  private readonly sets: (ReturnType<typeof targets> | undefined)[] = [];
+  /** The set the last frame used (scripts/verify-webgpu.mjs reads its size and sets its grid). */
+  target?: ReturnType<typeof targets>;
   private edges?: Batch;
   private dead = false;
   private readonly spare: GPUBuffer[] = [];
@@ -151,9 +180,16 @@ export class Spectrometer {
   private sequence = 0;
   private presented = 0;
   private pending = 0;
+  private flying = 0;
+  // Every picture asked for, and the settled picture in flight (or the last one).
+  private asked = 0;
+  private turn: Promise<unknown> = Promise.resolve();
   private spareImages: GPUBuffer[] = [];
   private presentation?: GPUTexture;
   private readonly surfaces: GPUTexture[] = [];
+  // The picture the canvas shows now, held on the device. A frame that outgrows its storage shows it again.
+  private kept?: GPUTexture;
+  private readonly bilinear: GPUSampler;
   ready: Promise<void> = Promise.resolve();
 
   constructor(
@@ -161,6 +197,7 @@ export class Spectrometer {
     private pipes: Optics, private format: GPUTextureFormat, private fallback: () => void,
   ) {
     this.maxTargetSize = Math.min(device.limits.maxTextureDimension2D, 4096);
+    this.bilinear = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
     void device.lost.then(() => this.fail());
     device.addEventListener('uncapturederror', () => this.fail());
   }
@@ -225,25 +262,61 @@ export class Spectrometer {
     this.parts.set('dots', dots);
   }
 
-  private async render(frame: Frame, out: GPUTexture, opts: DrawTarget & { transparent?: boolean }, exportImage: boolean,
-                 transfer?: { buffer: GPUBuffer; bytesPerRow: number }) {
+  // A picture in the canvas's own format that stays on the device: the draft of a view, or the picture kept.
+  private image(width: number, height: number) {
+    const at = this.surfaces.findIndex(image => image.width === width && image.height === height);
+    return at < 0 ? this.device.createTexture({ format: this.format, size: [width, height],
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC | GPUTextureUsage.TEXTURE_BINDING }) : this.surfaces.splice(at, 1)[0]!;
+  }
+
+  private release(image?: GPUTexture) {
+    if (!image) return;
+    if (this.dead) return image.destroy();
+    // The newest sizes stay. A size the view has left goes first.
+    this.surfaces.push(image);
+    if (this.surfaces.length > 3) this.surfaces.shift()!.destroy();
+  }
+
+  private counters() {
+    return this.spare.pop() ?? this.device.createBuffer({ size: countsBytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+  }
+
+  private recycle(read: GPUBuffer) {
+    read.unmap();
+    if (this.dead || this.spare.length >= 4) read.destroy();
+    else this.spare.push(read);
+  }
+
+  // Sizes the working set for a frame, uploads its numbers and says how its passes are encoded.
+  private begin(frame: Frame, opts: DrawTarget & { transparent?: boolean }, exportImage: boolean) {
     const { width, height, box } = frame;
     const d = this.device;
-    const limit = d.limits.maxTextureDimension2D;
     const refined = !!opts.refined;
     const pixels = width * height;
-    if ((pixels + 1) * 4 > d.limits.maxStorageBufferBindingSize || Math.max(width, height) > limit) throw Error('Frame exceeds WebGPU limits');
-    if (!this.target || this.target.width < width || this.target.height < height || this.target.width * this.target.height > 6 * pixels) {
-      this.target?.destroy();
-      this.target = targets(d, this.pipes, pixels, width, height);
+    if ((pixels + 1) * 4 > d.limits.maxStorageBufferBindingSize || Math.max(width, height) > d.limits.maxTextureDimension2D) throw Error('Frame exceeds WebGPU limits');
+    // A view in motion may be drawn with fewer pixels than the settled picture. It borrows the settled
+    // storage: only a settled frame gives storage back, as the first one after a larger export does.
+    let s = this.store;
+    if (!s || s.pixels < pixels || (refined && s.pixels > 2 * pixels)) {
+      s?.destroy();
+      s = this.store = shelves(d, this.pipes, pixels);
     }
-    const t = this.target;
+    const kind = Number(!refined);
+    let t = this.sets[kind];
+    if (!t || t.width !== width || t.height !== height) {
+      // A view that changes size keeps the division that fitted its fragments: it is the same scene.
+      const grid = t?.grid ?? 1;
+      t?.destroy();
+      t = this.sets[kind] = targets(d, this.pipes, width, height);
+      t.grid = grid;
+    }
+    this.target = t;
     const total = refined ? t.accumulation() : null;
     const count = total ? samples : 1;
-    const data = uniforms(frame, opts.transparent ? -1 : Number(!exportImage), refined);
+    const data = uniforms(frame, opts.transparent ? -1 : Number(!exportImage || !!opts.backdrop), refined);
     for (let i = 0; i < count; i++) {
       data[35] = total ? i + 1 : 0;
-      d.queue.writeBuffer(t.uniforms[i]!, 0, data);
+      d.queue.writeBuffer(s.uniforms[i]!, 0, data);
     }
     const revision = ++this.revision;
     if (box) {
@@ -251,6 +324,7 @@ export class Spectrometer {
       else d.queue.writeBuffer(this.edges.buffer, 0, box.edges.buffer, box.edges.byteOffset, box.edges.byteLength);
     }
     const full = { x: 0, y: 0, width, height };
+    const bytes = (1 + pixels) * 4;
     const gather = (encoder: GPUCommandEncoder, tile: Rect, clear: boolean, scene: GPUBindGroup) => {
       const pass = encoder.beginRenderPass({
         colorAttachments: t.view.slice(0, 2).map(view => ({ view, loadOp: clear ? 'clear' : 'load', storeOp: 'store' })),
@@ -275,47 +349,65 @@ export class Spectrometer {
       }
       pass.end();
     };
+    // One ray: every tile is gathered, then resolved into `view`. `note` files the tile's fragment count.
+    const ray = (encoder: GPUCommandEncoder, sample: number, areas: Rect[], view: GPUTextureView, pipeline: GPURenderPipeline, note: (index: number) => void) => {
+      const scene = s.scene[sample]!;
+      if (areas.length > 1) {
+        // Establish all opaque neighbours before resolving across tile edges.
+        encoder.clearBuffer(s.lists, 0, bytes);
+        gather(encoder, full, true, scene);
+      }
+      for (const [i, area] of areas.entries()) {
+        encoder.clearBuffer(s.lists, 0, i === 0 ? bytes : 4);
+        gather(encoder, area, areas.length === 1, scene);
+        const index = sample * areas.length + i;
+        const blend = encoder.beginRenderPass({ colorAttachments: [{ view, loadOp: index === 0 ? 'clear' : 'load', storeOp: 'store' }] });
+        blend.setScissorRect(area.x, area.y, area.width, area.height);
+        blend.setPipeline(pipeline);
+        blend.setBindGroup(0, scene);
+        blend.setBindGroup(1, t.textures);
+        blend.draw(4);
+        blend.end();
+        note(index);
+      }
+    };
+    return { s, t, total, count, revision, full, bytes, gather, ray };
+  }
+
+  private async render(frame: Frame, out: GPUTexture, opts: DrawTarget & { transparent?: boolean }, exportImage: boolean,
+                 transfer?: { buffer: GPUBuffer; bytesPerRow: number }) {
+    const { width, height } = frame;
+    const d = this.device;
+    const { s, t, total, count, revision, full, ray } = this.begin(frame, opts, exportImage);
     // A texture transfer already crosses the GPU/CPU boundary. Map its
     // counters and padded image together, in the same queue submission.
-    const read = transfer?.buffer ?? this.spare.pop() ?? d.createBuffer({ size: countsBytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const read = transfer?.buffer ?? this.counters();
     const end = transfer ? transfer.bytesPerRow * height : 0;
     let grid = t.grid;
     try {
       for (;;) {
-        const encoder = d.createCommandEncoder();
+        let encoder = d.createCommandEncoder();
         const areas = grid === 1 ? [full] : tiles(width, height, grid);
-        const bytes = (1 + pixels) * 4;
         const view = out.createView();
         // Each ray sees its own full depth field and sorted fragments. Reuse
         // the working set and accumulate only resolved, premultiplied light.
         // All passes belong to this frame. No prior camera or pose is sampled.
         for (let sample = 0; sample < count; sample++) {
-          const scene = t.scene[sample]!;
-          if (grid > 1) {
-            // Establish all opaque neighbours before resolving across tile edges.
-            encoder.clearBuffer(t.lists, 0, bytes);
-            gather(encoder, full, true, scene);
-          }
-          for (const [i, area] of areas.entries()) {
-            encoder.clearBuffer(t.lists, 0, i === 0 ? bytes : 4);
-            gather(encoder, area, grid === 1, scene);
-            const index = sample * areas.length + i;
-            const blend = encoder.beginRenderPass({ colorAttachments: [
-              { view: total?.view ?? view, loadOp: index === 0 ? 'clear' : 'load', storeOp: 'store' },
-            ] });
-            blend.setScissorRect(area.x, area.y, area.width, area.height);
-            blend.setPipeline(total ? this.pipes.integrate : this.pipes.composite);
-            blend.setBindGroup(0, scene);
-            blend.setBindGroup(1, t.textures);
-            blend.draw(4);
-            blend.end();
-            encoder.copyBufferToBuffer(t.lists, 0, read, end + 4 * index, 4);
+          ray(encoder, sample, areas, total?.view ?? view, total ? this.pipes.integrate : this.pipes.composite,
+            index => encoder.copyBufferToBuffer(s.lists, 0, read, end + 4 * index, 4));
+          // The settled picture on screen is not urgent. The GPU is handed one ray at a time, so a view
+          // that starts to move again waits for one ray at most, and the rays left are not drawn.
+          if (!exportImage && sample < count - 1) {
+            d.queue.submit([encoder.finish()]);
+            await d.queue.onSubmittedWorkDone();
+            if (revision !== this.revision || this.dead) return false;
+            encoder = d.createCommandEncoder();
           }
         }
         if (total) {
           const finish = encoder.beginRenderPass({ colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store' }] });
           finish.setPipeline(this.pipes.finish);
-          finish.setBindGroup(0, t.scene[0]!);
+          finish.setBindGroup(0, s.scene[0]!);
           finish.setBindGroup(1, total.textures);
           finish.draw(4);
           finish.end();
@@ -325,12 +417,12 @@ export class Spectrometer {
         await read.mapAsync(GPUMapMode.READ);
         const counts = new Uint32Array(read.getMappedRange(end, 4 * areas.length * count));
         const peak = Math.max(...counts);
-        if (peak <= t.slots) {
-          if (grid > 1 && revision === this.revision && counts.reduce((a, b) => a + b, 0) < 0.7 * t.slots) t.grid = 1;
+        if (peak <= s.slots) {
+          if (grid > 1 && revision === this.revision && counts.reduce((a, b) => a + b, 0) < 0.7 * s.slots) t.grid = 1;
           return true;
         }
         if (grid >= maxGrid) throw Error('Transparency storage exhausted');
-        grid = t.grid = Math.min(maxGrid, grid * Math.ceil(Math.sqrt(peak / t.slots)));
+        grid = t.grid = Math.min(maxGrid, grid * Math.ceil(Math.sqrt(peak / s.slots)));
         if (revision !== this.revision || this.dead) {
           if (exportImage) throw Error('View changed during transparency export');
           return false;
@@ -338,39 +430,111 @@ export class Spectrometer {
         read.unmap();
       }
     } finally {
-      if (!transfer) {
-        read.unmap();
-        if (this.dead || this.spare.length >= 4) read.destroy();
-        else this.spare.push(read);
-      }
+      if (!transfer) this.recycle(read);
     }
   }
 
-  // A swapchain texture can become visible while mapAsync is pending.
-  // Check the fragment counters first. Keep images on the device, and
-  // acquire the swapchain only for the single, complete result.
-  private async direct(ctx: GPUCanvasContext, frame: Frame, opts: DrawTarget) {
-    if (this.pending >= 3 && !opts.refined) return false;
+  // A frame in motion is drawn and shown by one queue submission, inside its animation frame: nothing waits
+  // for the CPU to read a counter back. The GPU itself judges the fragment counts (`direct` and `gate` in
+  // resolve.wgsl) and shows either the whole new picture or the one already on screen, so an incomplete pass
+  // still never becomes visible. The counts are read afterwards, to size the tiles of the frames that follow
+  // and to draw this view again when it was the one held back.
+  private show(ctx: GPUCanvasContext, frame: Frame, opts: DrawTarget, again = 0): Promise<boolean> | undefined {
+    // Two frames the GPU has not finished are enough to wait for: the next animation frame brings a newer view.
+    if (this.flying >= 2 && !again) return;
+    const start = performance.now();
+    const { width, height } = frame;
+    const d = this.device;
+    const { s, t, revision, full, bytes, gather, ray } = this.begin(frame, opts, false);
+    const id = again || ++this.sequence;
+    const grid = t.grid;
+    const areas = grid === 1 ? [full] : tiles(width, height, grid);
+    const read = this.counters();
+    const next = this.image(width, height);
+    const kept = this.kept ?? this.image(1, 1);
+    const draft = areas.length > 1 ? this.image(width, height) : undefined;
+    const encoder = d.createCommandEncoder();
+    if (draft) {
+      encoder.clearBuffer(s.tally, 4);
+      ray(encoder, 0, areas, draft.createView(), this.pipes.composite, index => {
+        encoder.copyBufferToBuffer(s.lists, 0, read, 4 * index, 4);
+        encoder.copyBufferToBuffer(s.lists, 0, s.tally, 4 * index + 4, 4);
+      });
+    } else {
+      encoder.clearBuffer(s.lists, 0, bytes);
+      gather(encoder, full, true, s.scene[0]!);
+    }
+    // The canvas takes the size of a picture in the task that fills it, so it never shows an empty buffer.
+    if (this.surface.width !== width) this.surface.width = width;
+    if (this.surface.height !== height) this.surface.height = height;
+    const pass = encoder.beginRenderPass({ colorAttachments: [ctx.getCurrentTexture(), next].map(texture => ({
+      view: texture.createView(), loadOp: 'clear' as const, storeOp: 'store' as const })) });
+    pass.setPipeline(draft ? this.pipes.gate : this.pipes.direct);
+    pass.setBindGroup(0, s.scene[0]!);
+    pass.setBindGroup(1, t.textures);
+    pass.setBindGroup(2, d.createBindGroup({ layout: this.pipes.shown, entries: [
+      { binding: 0, resource: kept.createView() }, { binding: 1, resource: this.bilinear },
+      { binding: 2, resource: (draft ?? kept).createView() }, { binding: 3, resource: { buffer: s.tally } },
+    ] }));
+    pass.draw(4);
+    pass.end();
+    if (!draft) encoder.copyBufferToBuffer(s.lists, 0, read, 0, 4);
+    d.queue.submit([encoder.finish()]);
+    this.presented = id;
+    this.release(kept);
+    this.release(draft);
+    this.kept = next;
+    this.flying++;
+    return (async () => {
+      let peak = 0, sum = 0;
+      try {
+        await read.mapAsync(GPUMapMode.READ);
+        for (const fragments of new Uint32Array(read.getMappedRange(0, 4 * areas.length))) {
+          peak = Math.max(peak, fragments);
+          sum += fragments;
+        }
+      } finally {
+        this.flying--;
+        this.recycle(read);
+      }
+      if (this.dead) return false;
+      this.onCost?.(performance.now() - start, width * height);
+      if (peak <= s.slots) {
+        if (grid > 1 && revision === this.revision && sum < 0.7 * s.slots) t.grid = 1;
+        return true;
+      }
+      if (grid >= maxGrid) throw Error('Transparency storage exhausted');
+      t.grid = Math.max(t.grid, Math.min(maxGrid, grid * Math.ceil(Math.sqrt(peak / s.slots))));
+      // The screen kept its last whole picture. Unless a newer view is on its way, this one is drawn again in smaller tiles.
+      return revision === this.revision && !!await this.show(ctx, frame, opts, id);
+    })();
+  }
+
+  // A settled picture takes four rays and is in no hurry. Its fragment counters are read before it is
+  // shown, and the swapchain is acquired only for the single, complete result, which also becomes the
+  // picture kept for the frames that follow.
+  private async settle(ctx: GPUCanvasContext, frame: Frame, opts: DrawTarget) {
     const id = ++this.sequence;
     const { width, height } = frame;
     const d = this.device;
-    let image = this.surfaces.pop();
-    if (image && (image.width !== width || image.height !== height)) { image.destroy(); image = undefined; }
-    image ??= d.createTexture({ format: this.format, size: [width, height],
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+    const image = this.image(width, height);
+    let shown = false;
     this.pending++;
     try {
       if (!await this.render(frame, image, opts, false)) return false;
-      if (this.dead || id <= this.presented || width !== this.surface.width || height !== this.surface.height) return false;
+      if (this.dead || id <= this.presented) return false;
+      if (this.surface.width !== width) this.surface.width = width;
+      if (this.surface.height !== height) this.surface.height = height;
       const encoder = d.createCommandEncoder();
       encoder.copyTextureToTexture({ texture: image }, { texture: ctx.getCurrentTexture() }, [width, height]);
       d.queue.submit([encoder.finish()]);
       this.presented = id;
-      return true;
+      this.release(this.kept);
+      this.kept = image;
+      return shown = true;
     } finally {
       this.pending--;
-      if (!this.dead && this.surfaces.length < 3) this.surfaces.push(image);
-      else image.destroy();
+      if (!shown) this.release(image);
     }
   }
 
@@ -379,7 +543,6 @@ export class Spectrometer {
   // there. Copy asynchronously, with back pressure and monotonically ordered
   // presentation. Ordinary displays never pay for a full-frame readback.
   private async present(ctx: CanvasRenderingContext2D, frame: Frame, opts: DrawTarget) {
-    if (this.pending >= 3 && !opts.refined) return false;
     const id = ++this.sequence;
     const { width, height } = frame;
     const d = this.device;
@@ -394,10 +557,15 @@ export class Spectrometer {
     let read = this.spareImages.pop();
     if (read && read.size !== size) { read.destroy(); read = undefined; }
     read ??= d.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const start = performance.now();
     this.pending++;
     try {
       if (!await this.render(frame, this.presentation, opts, false, { buffer: read, bytesPerRow })) return false;
-      if (!this.dead && id > this.presented && width === this.surface.width && height === this.surface.height) {
+      if (!opts.refined) this.onCost?.(performance.now() - start, width * height);
+      if (!this.dead && id > this.presented) {
+        // The canvas takes the size of a picture in the task that fills it, so it never shows an empty buffer.
+        if (this.surface.width !== width) this.surface.width = width;
+        if (this.surface.height !== height) this.surface.height = height;
         const pixels = new Uint8ClampedArray(read.getMappedRange(0, size - countsBytes));
         ctx.putImageData(new ImageData(pixels, bytesPerRow / 4, height), 0, 0, 0, 0, width, height);
         this.presented = id;
@@ -412,18 +580,31 @@ export class Spectrometer {
     }
   }
 
-  draw(frame: Frame, opts: DrawTarget = {}) {
-    if (this.dead) return;
+  /** False when a frame in motion was not begun, because the GPU still holds the frames before it. */
+  draw(frame: Frame, opts: DrawTarget = {}): boolean {
+    if (this.dead) return true;
     try {
-      if (this.surface.width !== frame.width) this.surface.width = frame.width;
-      if (this.surface.height !== frame.height) this.surface.height = frame.height;
-      this.ready = ('getCurrentTexture' in this.context
-        ? this.direct(this.context, frame, opts)
-        : this.present(this.context, frame, opts)).then(shown => { if (shown && !this.dead) this.surface.style.visibility = 'visible'; }, () => this.fail());
+      const ctx = this.context;
+      const ask = ++this.asked;
+      const paint = () => 'getCurrentTexture' in ctx ? opts.refined ? this.settle(ctx, frame, opts) : this.show(ctx, frame, opts)
+        : this.pending < 3 || opts.refined ? this.present(ctx, frame, opts) : undefined;
+      // A settled picture is handed to the GPU ray by ray, and a newer picture ends it. A window being resized asks
+      // for one in every frame: so that one of them is ever finished, the newest waits for the one in flight, and
+      // the ones between are never begun. A view in motion does not wait.
+      const shown = opts.refined ? this.turn.then(async () => ask === this.asked && !this.dead && !!await paint()) : paint();
+      if (opts.refined) this.turn = shown!.catch(() => {});
+      if (!shown) return false;
+      this.ready = shown.then(whole => { if (whole && !this.dead) this.surface.style.visibility = 'visible'; }, () => this.fail());
     } catch { this.fail(); }
+    return true;
   }
 
+  /** `backdrop` keeps the graticule the screen has, so the image is the settled picture as it is shown. */
   async renderToPixels(frame: Frame, opts: DrawTarget & { transparent?: boolean } = {}) {
+    // A settled picture on its way to the screen is handed over ray by ray. Let it finish with the working set, and
+    // the one that may wait behind it: this picture would end it, and nothing would ask for it again.
+    for (let turn; turn !== this.turn;) await (turn = this.turn);
+    await this.ready;
     const { width, height } = frame;
     const d = this.device;
     const out = d.createTexture({ format: this.format, size: [width, height], usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
@@ -449,9 +630,11 @@ export class Spectrometer {
     this.surface.remove();
     if ('unconfigure' in this.context) this.context.unconfigure();
     this.presentation?.destroy();
+    this.kept?.destroy();
     for (const image of this.surfaces) image.destroy();
     for (const image of this.spareImages) image.destroy();
-    this.target?.destroy();
+    this.store?.destroy();
+    for (const set of this.sets) set?.destroy();
     this.edges?.buffer.destroy();
     for (const buffer of this.spare) buffer.destroy();
     for (const key of this.parts.keys()) this.clear(key);

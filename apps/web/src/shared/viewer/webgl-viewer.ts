@@ -36,6 +36,7 @@ import { Renderer, type Frame } from './gl/renderer';
 import { MEASURE_ATOMS, candidateOrder, measurementOf, stepIndex, type Candidate, type HeteroPicks } from './measure';
 import { vdistance, vdot, vlength } from './math';
 import { niceScaleBar, TRIAD_RADIUS } from './overlay';
+import { pacers, type Pacer } from './pacing';
 import { buildPalette, ENGINE_SLOT, SLOT, slotColor, type Palette } from './palette';
 import { RAMP_STEPS } from './ramp';
 import { poseNames } from './poseNames';
@@ -116,9 +117,16 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
   const gl: WebGL2RenderingContext = context;
   type Backend = Renderer | Spectrometer;
   let renderer: Backend | null;
+  // What this GPU draws in time is learned from the frames it draws anyway, for each way of drawing (pacing.ts).
+  let pace = pacers.webgl2;
+  const timed = <B extends Backend>(backend: B, by: Pacer): B => {
+    pace = by;
+    backend.onCost = (ms, pixels) => by.sample(ms, pixels);
+    return backend;
+  };
   host.dataset.renderer = 'webgl2';
   try {
-    renderer = new Renderer(gl);
+    renderer = timed(new Renderer(gl), pacers.webgl2);
   } catch (error) {
     // No viewer is made, so nothing will dispose this context. The stage that failed is taken out of the page and Try again makes a new canvas, so the
     // context has no use left: it goes back to the browser (which keeps about sixteen) instead of waiting for the collector (N010).
@@ -283,6 +291,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     if (disposed || lost || !renderer) return;
     const dt = Math.min(0.05, Math.max(0.001, (now - (lastTime || now - 16)) / 1000));
     lastTime = now;
+    pace.beat(now);
     let moving = false;
     if (pendingFrame && viewport.width > 8 && viewport.height > 8) {
       const wanted = pendingFrame;
@@ -326,17 +335,30 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
 
   const hiddenParts = () => envelope ? ['receptor', 'pocket'] : probe ? ['receptor'] : [];
 
+  let drawnScale = 1;
   function drawNow(refined = true): void {
     if (!renderer || lost) return;
     // Some embedded browsers only expose a new density on the next draw.
     dpr = displayRatio(viewport.width, viewport.height);
-    const width = Math.max(1, Math.round(viewport.width * dpr));
-    const height = Math.max(1, Math.round(viewport.height * dpr));
-    if (canvas.width !== width || canvas.height !== height) {
-      canvas.width = width;
-      canvas.height = height;
+    // At rest the view holds every pixel. In motion it holds as many as this GPU draws in time, and never fewer than
+    // 0.6 of a CSS pixel along an edge: the picture is the same one, drawn smaller and shown at the same size.
+    const scale = refined ? 1 : pace.scale(viewport.width * viewport.height * dpr * dpr, Math.max(0.3, Math.min(0.6, 0.6 / dpr)));
+    if (scale !== drawnScale) host.dataset.scale = String(Math.round(100 * (drawnScale = scale)) / 100);
+    const ratio = dpr * scale;
+    const width = Math.max(1, Math.round(viewport.width * ratio));
+    const height = Math.max(1, Math.round(viewport.height * ratio));
+    if (!('surface' in renderer)) {
+      if (canvas.width !== width || canvas.height !== height) {
+        canvas.width = width;
+        canvas.height = height;
+      }
+    } else if (canvas.width > 1 && renderer.surface.style.visibility === 'visible') {
+      // The WebGPU canvas covers this one now. Its last WebGL picture has done its work: give the buffers back.
+      canvas.width = canvas.height = 1;
     }
-    renderer.draw(buildFrame(width, height, dpr, palette, drag !== null), { refined, hide: hiddenParts() });
+    // A frame in motion that the GPU had no room for is asked for again in the next animation frame. A drag that stops
+    // on such a frame would leave the picture one step behind its labels.
+    if (renderer.draw(buildFrame(width, height, ratio, palette, drag !== null), { refined, hide: hiddenParts() }) === false) request();
     frames += 1;
     host.dataset.frame = String(frames);
     updateOverlays();
@@ -391,7 +413,8 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
   }
 
   /**
-   * An image of the view. `theme` is the canvas as it is. The others are drawn again off screen: `white` on white with the
+   * An image of the view. `theme` is the settled picture as it is shown: the WebGL canvas itself, or on WebGPU the same
+   * picture drawn again off screen. The others are always drawn again off screen: `white` on white with the
    * light theme's colours; `publication` the same at twice the pixels (within what a file and a GPU should hold), without the
    * halos of a measurement, and with a scale bar in the picture; `transparent` in the page's own colours, cut out by drawing
    * it over white and over black and keeping the difference. None of them has any of the page's controls: the canvas holds
@@ -400,21 +423,24 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
   async function renderImage(variant: SnapshotVariant): Promise<Blob | null> {
     if (lost || disposed || !renderer) return null;
     const toBlob = (c: HTMLCanvasElement) => new Promise<Blob | null>((resolve) => c.toBlob((blob) => resolve(blob), 'image/png'));
-    if (variant === 'theme') {
-      drawNow();
-      if ('surface' in renderer && renderer.surface.dataset.presentation === 'copy') await renderer.ready;
-      return toBlob('surface' in renderer ? renderer.surface : canvas);
-    }
     const gpu = renderer;
+    const screen = variant === 'theme';
+    if (screen) {
+      drawNow();
+      // The WebGL canvas holds the settled picture as soon as it is asked for. The WebGPU canvas is given it a moment
+      // later, and not at all while the view moves: the same picture is drawn off screen there, as the other images are.
+      if (!('surface' in gpu)) return toBlob(canvas);
+    }
     const longest = Math.max(viewport.width, viewport.height);
     const ratio = variant === 'publication' ? publicationRatio(viewport.width, viewport.height, gpu.maxTargetSize) : Math.min(dpr, gpu.maxTargetSize / longest);
     const width = Math.max(1, Math.round(viewport.width * ratio));
     const height = Math.max(1, Math.round(viewport.height * ratio));
-    const base = variant === 'transparent' ? palette : printPalette();
+    const base = variant === 'transparent' || screen ? palette : printPalette();
     const hide = hiddenParts();
     if (variant === 'publication') hide.push('selection');
     const draw = async (bg: RGB) => flipRows(await gpu.renderToPixels(buildFrame(width, height, ratio, withBackground(base, bg), false), { hide }), width, height);
-    const pixels = variant !== 'transparent' ? withFullAlpha(await draw(WHITE)) :
+    const pixels = screen ? withFullAlpha(flipRows(await gpu.renderToPixels(buildFrame(width, height, ratio, base, false), { hide, backdrop: true }), width, height)) :
+      variant !== 'transparent' ? withFullAlpha(await draw(WHITE)) :
       'surface' in gpu ? flipRows(await gpu.renderToPixels(buildFrame(width, height, ratio, base, false), { hide, transparent: true }), width, height) :
         matteOverWhiteAndBlack(...await Promise.all([draw(WHITE), draw(BLACK)]));
     const out = doc.createElement('canvas');
@@ -1264,7 +1290,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
   const onContextRestored = (): void => {
     if (renderer && 'surface' in renderer) return;
     try {
-      renderer = new Renderer(gl);
+      renderer = timed(new Renderer(gl), pacers.webgl2);
     } catch {
       hooks.onLifecycle('failed');
       return;
@@ -1472,13 +1498,15 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
       renderer.dispose();
       renderer = null;
       onContextRestored();
+      // The WebGL canvas gave its buffers back while the WebGPU one covered it. Fill it before it is seen.
+      drawNow();
     };
     void import('./gpu/spectrometer').then(m => m.openBench(canvas, fallback)).then(next => {
       if (!next) return;
       if (disposed || lost || !renderer) return next.dispose();
       try { replay(next); } catch { next.dispose(); return; }
       renderer.dispose();
-      renderer = next;
+      renderer = timed(next, pacers.webgpu);
       canvas.after(next.surface);
       host.dataset.renderer = 'webgpu';
       hooks.onRenderer?.({ renderer: 'WebGPU', vendor: '', software: false });
