@@ -1284,9 +1284,7 @@ def structure(target_id: str, view: Optional[Literal["original", "cleaned", "pre
 
 def _without_paths(text: str) -> str:
     """A tool's own words with this computer's folders replaced, so no server path leaves the API (11.1 rule 3)."""
-    for folder, name in ((targets.root(), "<data>/targets"), (get_home(), "<prefix>"), (Path.home(), "~")):
-        text = text.replace(str(folder), name)
-    return text
+    return targets._without_paths(text, get_home())
 
 
 def _convert_cif(doc: Dict[str, Any], src: Path) -> bytes:
@@ -1300,7 +1298,7 @@ def _convert_cif(doc: Dict[str, Any], src: Path) -> bytes:
     out = src.with_suffix(".cif")
     proc = subprocess.run([str(python), str(targets.WORKER), "convert", str(src), str(out)], capture_output=True, text=True, timeout=300)
     if proc.returncode != 0 or not out.is_file():
-        raise api_error(500, "E_INTERNAL", "Converting the structure failed.", raw=_without_paths(proc.stderr[-300:]))
+        raise api_error(500, "E_INTERNAL", "Converting the structure failed.", raw=_without_paths(proc.stderr or "")[-300:])
     return out.read_bytes()
 
 
@@ -1816,14 +1814,14 @@ def _resolve_redock_inputs(doc: Dict[str, Any], hetero_key: Optional[str], refer
                     422,
                     "REDOCK-UNREADABLE",
                     "This receptor structure could not be read for cognate redocking.",
-                    cause=_without_paths(str(exc)[:300]),
+                    cause=_without_paths(str(exc))[:300],
                 ) from exc
             if proc.returncode != 0 or not proc.stdout.strip():
                 raise targets.TargetError(
                     422,
                     "REDOCK-UNREADABLE",
                     "This receptor structure could not be read for cognate redocking.",
-                    cause=_without_paths((proc.stderr or "").strip()[-300:]) or "The structure analysis worker failed.",
+                    cause=_without_paths((proc.stderr or "").strip())[-300:] or "The structure analysis worker failed.",
                 )
             try:
                 out = json.loads(proc.stdout.splitlines()[-1])
@@ -1839,7 +1837,7 @@ def _resolve_redock_inputs(doc: Dict[str, Any], hetero_key: Optional[str], refer
                     422,
                     "REDOCK-UNREADABLE",
                     "This receptor structure could not be read for cognate redocking.",
-                    cause=_without_paths(reason[:300]),
+                    cause=_without_paths(reason)[:300],
                 )
             extracted_text = extracted_pdb.read_text(errors="replace")
             emap = ra.IdMap((out.get("changes") or {}).get("id_map"))

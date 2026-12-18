@@ -1134,6 +1134,17 @@ def test_mmcif_is_made_from_what_has_residues_and_a_failing_conversion_leaks_no_
     assert "<data>/targets/" in r.json()["raw"] and "<prefix>/envs" in r.json()["raw"] and "~/secret" in r.json()["raw"]
     assert str(tmp_path) not in r.text and str(Path.home()) not in r.text                                       # the tool's words, minus every folder
 
+    # A long installation path can straddle the start of the returned tail.
+    # The suffix alone no longer matches a root, so scrub before truncation.
+    private_home = tmp_path.joinpath(*(["private-home-directory"] * 21))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: private_home))
+    Failed.stderr = "x" * 500 + f"\nFailed at {private_home}/secret"
+    r = client.get(f"/api/receptors/{tid}/structure", params={"view": "prepared", "format": "cif"})
+    assert r.status_code == 500 and len(r.json()["raw"]) <= 300
+    assert "private-home-directory" not in r.text and r.json()["raw"].endswith("Failed at ~/secret")
+    failure = targets._clean_failure("", None, Failed.stderr, None, "Failed")
+    assert len(failure.cause) <= 400 and failure.cause.endswith("Failed at ~/secret")
+
 
 def test_the_prepared_structure_converts_to_mmcif_with_the_real_worker(home):
     """The documented `chemical/x-mmcif` answer for every view, made by the real gemmi worker of ~/.ligandry (read-only; only with `LIGANDRY_TEST_REAL=1`)."""

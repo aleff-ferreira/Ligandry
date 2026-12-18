@@ -638,7 +638,10 @@ def gunzip(data: bytes) -> bytes:
 
 
 def _without_paths(text: str, prefix: Optional[Path] = None) -> str:
-    for folder, name in ((root(), "<data>/targets"), (prefix or get_home(), "<prefix>"), (Path.home(), "~")):
+    # Process complete paths before taking a diagnostic excerpt. Otherwise
+    # even a short error can expose the suffix of a long workspace path.
+    folders = ((root(), "<data>/targets"), (prefix or get_home(), "<prefix>"), (Path.home(), "~"))
+    for folder, name in sorted(folders, key=lambda item: len(str(item[0])), reverse=True):
         text = text.replace(str(folder), name)
     return text
 
@@ -663,7 +666,8 @@ def _clean_failure(reason: str, code: Optional[str], stderr: str, prefix: Option
     if code == ra.ChainLimit.code:
         return TargetError(422, code, "This structure has more kept chains than the PDB format has letters for.", cause=reason,
                            effect="Nothing was changed.")
-    return TargetError(500, "E_CLEAN_FAILED", what, cause=_without_paths(reason or (stderr or "").strip()[-400:], prefix))
+    cause = _without_paths(reason, prefix) if reason else _without_paths((stderr or "").strip(), prefix)[-400:]
+    return TargetError(500, "E_CLEAN_FAILED", what, cause=cause)
 
 
 def _run_cleaner(doc: Dict[str, Any], choices: Dict[str, Any], out: Path, atoms_out: Optional[Path], prefix: Optional[Path],
@@ -683,7 +687,7 @@ def _run_cleaner(doc: Dict[str, Any], choices: Dict[str, Any], out: Path, atoms_
             cmd = [str(python), str(WORKER), "clean", str(original), str(choices_file), str(tmp_out)] + ([str(tmp_atoms)] if tmp_atoms else [])
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
             if proc.returncode != 0 or not proc.stdout.strip():
-                raise TargetError(500, "E_CLEAN_FAILED", what, cause=_without_paths((proc.stderr or "").strip()[-400:], prefix))
+                raise TargetError(500, "E_CLEAN_FAILED", what, cause=_without_paths((proc.stderr or "").strip(), prefix)[-400:])
             try:
                 payload = json.loads(proc.stdout.splitlines()[-1])
             except ValueError:
@@ -1262,7 +1266,7 @@ def materialize_variant(
                 shutil.copy2(built, pdbqt_out)
             except (PrepError, OSError) as exc:
                 raise TargetError(500, "E_PREPARE_FAILED", "Preparing the receptor variant failed.",
-                                  cause=_without_paths(str(exc)[-400:], prefix),
+                                  cause=_without_paths(str(exc), prefix)[-400:],
                                   effect="No prepared receptor was stored for this variant.") from exc
             meta = {**meta, "ph": ph, "histidines_applied": his_applied, "histidines_unmatched": his_unmatched,
                     "metal_warnings": metal_warnings}
