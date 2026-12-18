@@ -206,7 +206,13 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
 
   // ---- camera -----------------------------------------------------------------------------------------------------
   let viewport: Viewport = { width: Math.max(1, host.clientWidth), height: Math.max(1, host.clientHeight) };
-  let dpr = Math.min(win.devicePixelRatio || 1, 2);
+  // Fill a high-density phone at native resolution. Limit the extra work to
+  // a full HD buffer, keeping the existing 2x ceiling on larger canvases.
+  const displayRatio = (width: number, height: number) => {
+    const budget = Math.min(4, 4096 / Math.max(width, height), Math.sqrt((1920 * 1080) / (width * height)));
+    return Math.min(win.devicePixelRatio || 1, Math.max(2, budget));
+  };
+  let dpr = displayRatio(viewport.width, viewport.height);
   const rig = new CameraRig({ target: [0, 0, 0], yaw: 0.55, pitch: 0.32, distance: 60 });
   let framed = false;
   let pendingFrame: { which: 'pocket' | 'protein'; resetAngles: boolean } | null = { which: 'protein', resetAngles: true };
@@ -322,6 +328,8 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
 
   function drawNow(refined = true): void {
     if (!renderer || lost) return;
+    // Some embedded browsers only expose a new density on the next draw.
+    dpr = displayRatio(viewport.width, viewport.height);
     const width = Math.max(1, Math.round(viewport.width * dpr));
     const height = Math.max(1, Math.round(viewport.height * dpr));
     if (canvas.width !== width || canvas.height !== height) {
@@ -1274,12 +1282,22 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
   const resize = (): void => {
     const width = Math.max(1, host.clientWidth);
     const height = Math.max(1, host.clientHeight);
-    dpr = Math.min(win.devicePixelRatio || 1, 2);
-    if (width === viewport.width && height === viewport.height) return;
+    if (width === viewport.width && height === viewport.height && displayRatio(width, height) === dpr) return;
     viewport = { width, height };
     request();
   };
 
+  // Moving between displays can leave the CSS box untouched. Re-arm for
+  // the new density even if the buffer was already at its budget.
+  const density = () => win.matchMedia(`(resolution: ${win.devicePixelRatio || 1}dppx)`);
+  let densityQuery = density();
+  const changeDensity = (): void => {
+    densityQuery.removeEventListener('change', changeDensity);
+    densityQuery = density();
+    densityQuery.addEventListener('change', changeDensity);
+    resize();
+  };
+  densityQuery.addEventListener('change', changeDensity);
   const resizeObserver = new ResizeObserver(resize);
   resizeObserver.observe(host);
   const intersection = new IntersectionObserver((entries) => {
@@ -1410,6 +1428,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
       if (raf) win.cancelAnimationFrame(raf);
       if (hoverFrame) win.cancelAnimationFrame(hoverFrame);
       if (holdTimer) win.clearTimeout(holdTimer);
+      densityQuery.removeEventListener('change', changeDensity);
       resizeObserver.disconnect();
       intersection.disconnect();
       mutationObserver.disconnect();

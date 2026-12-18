@@ -96,6 +96,35 @@ async function sizeX(page: Page): Promise<number> {
   return Number.parseFloat((await page.getByLabel('Size X').inputValue()).replace(',', '.'));
 }
 
+test.describe('the 3D viewer on a dense display', () => {
+  const viewport = { width: 393, height: 852 };
+  test.use({ viewport, deviceScaleFactor: 3, reducedMotion: 'reduce' });
+
+  test('the same CSS viewport follows the display scale, including a change without a resize event', async ({ page }) => {
+    await signIn(page, '/screens/run-finished/results/benznidazole', SCENARIO);
+    const host = stage(page);
+    await host.scrollIntoViewIfNeeded();
+    await ready(page);
+    const device = await page.context().newCDPSession(page);
+    const pixels = () => host.evaluate(el => {
+      const canvas = el.querySelector('canvas')!;
+      return [canvas.width, canvas.height];
+    });
+    const [width, height] = await host.evaluate(el => [el.clientWidth, el.clientHeight] as const);
+    expect(width * height * 9).toBeLessThan(1920 * 1080);
+    expect(await pixels()).toEqual([width * 3, height * 3]);
+    for (const deviceScaleFactor of [1.5, 3]) {
+      await device.send('Emulation.setDeviceMetricsOverride', { ...viewport, deviceScaleFactor, mobile: false });
+      // The emulation protocol can change the scale silently. The next ordinary draw must still see it.
+      await host.press('ArrowRight');
+      await expect.poll(pixels).toEqual([Math.round(width * deviceScaleFactor), Math.round(height * deviceScaleFactor)]);
+    }
+    const rested = await settle(page, 450);
+    await page.waitForTimeout(300);
+    expect(Number(await host.getAttribute('data-frame'))).toBe(rested);
+  });
+});
+
 test.describe('the 3D viewer', () => {
   test('AC-NEW.POCKET-02: the canvas draws the protein and the box, a handle drags and the numbers follow, Undo takes it back', async ({ page }) => {
     await openPocket(page);
