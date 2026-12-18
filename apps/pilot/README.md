@@ -6,6 +6,12 @@ The teaching target is the first biotin pocket of the biological tetramer in [PD
 
 Each submission uses Ligandry's preparation, grid builder, AutoDock-GPU adapter and result parser. It runs ten searches per molecule, reads the best completed pose, and saves scores, coordinates, seed, grid, engine version, device and input digests. CSV contains the ranking, PDBQT the best pose for each molecule, and JSON the full pilot record. The viewer draws heavy atoms and infers bonds by distance. Scores are model estimates in kcal/mol.
 
+## Public entry and reference diagram
+
+Sign-in, registration and the teaching example follow the device's light or dark preference. The small SVG projection preserves the reference frame, displays a scale in ångströms and rotates the view with a drag or the two arrow buttons. The diagram uses heavy atoms and inferred connections. These lines do not establish bond orders or interactions. The diagram sorts vector objects by depth. For precise per-sample visibility, open the [full WebGPU viewer](../../docs/WEBGPU.md).
+
+The access pages have no dependency on the private application bundle. From `apps/web`, run `npm run gen:tokens` to regenerate both palettes and the small, decorative Home contour asset. Check the generated files with `node --experimental-strip-types scripts/pilot-theme.mjs --check`. The public templates append a content digest to their stylesheet, icon and script URLs. Keep the checkout immutable for the life of the gateway. On a new release, verify the URLs in the sign-in HTML and compare their bytes to `apps/pilot/pilot/static`.
+
 ## Full workbench
 
 [Open the full workbench](https://ligandry.amazoniaworks.com/). Sign in or register with the same Ligandry account. The workbench is in English. The account page and the short example support English and Portuguese. If you enter through the institutional domain, the dedicated host asks for its own sign-in.

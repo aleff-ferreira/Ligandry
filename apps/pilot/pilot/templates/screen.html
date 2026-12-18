@@ -2,7 +2,7 @@
 {% block title %}{{ i18n.screen_title }} · Ligandry{% endblock %}
 {% block head %}
   {% if pending %}<meta http-equiv="refresh" content="4">{% endif %}
-  <script defer src="/ligandry/static/viewer.js"></script>
+  <script defer src="{{ pilot_assets.viewer }}"></script>
 {% endblock %}
 {% block content %}
   <a class="back" href="{% url 'home' %}">{{ i18n.screen_back }}</a>

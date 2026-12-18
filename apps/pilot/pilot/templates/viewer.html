@@ -3,9 +3,9 @@
   <svg viewBox="0 0 480 300"
        role="img"
        aria-label="{{ i18n.viewer_svg_aria }}">
-    <g class="drawing">
-    </g>
+    <g class="reticle" aria-hidden="true"><path d="M 9 23 V 9 H 23 M 471 277 V 291 H 457"/></g>
+    <g class="drawing"></g>
   </svg>
-  <figcaption><span class="view-label">{% if view_models %}{{ view_models.0.label }}{% else %}{{ i18n.viewer_default_label }}{% endif %}</span><div class="rotations" hidden><button type="button" data-turn="-1" aria-label="{{ i18n.viewer_turn_left }}">←</button><button type="button" data-turn="1" aria-label="{{ i18n.viewer_turn_right }}">→</button></div></figcaption>
+  <figcaption><span class="legend"><span class="view-label" role="status">{% if view_models %}{{ view_models.0.label }}{% else %}{{ i18n.viewer_default_label }}{% endif %}</span><small data-inference hidden>{{ i18n.viewer_bonds }}</small></span><div class="rotations" hidden><button type="button" data-turn="-1" aria-label="{{ i18n.viewer_turn_left }}">←</button><button type="button" data-turn="1" aria-label="{{ i18n.viewer_turn_right }}">→</button></div></figcaption>
   <noscript>{{ i18n.viewer_noscript }}</noscript>
 </figure>

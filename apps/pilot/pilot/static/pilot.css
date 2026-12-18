@@ -10,19 +10,33 @@
   font-weight: 200 800;
   font-display: swap;
 }
+@font-face {
+  font-family: "Ligandry Mono";
+  src: url("fonts/mono-ligandry-regular.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
 :root {
-  color-scheme: dark;
-  --bg: #10171b;
-  --panel: #192328;
-  --ink: #eff3ec;
-  --muted: #afbfbd;
-  --line: #36464b;
-  --accent: #b5e9cb;
-  --earth: #deb984;
+  --bg: var(--bg-canvas);
+  --panel: var(--bg-1);
+  --ink: var(--ink-1);
+  --muted: var(--ink-2);
+  --line: var(--line-2);
+  --accent: var(--ink-1);
+  --earth: var(--warn-text);
+  --relief: color-mix(in srgb, var(--bg-inset) 84%, transparent);
+  --edge: color-mix(in srgb, var(--ink-1) 12%, transparent);
+  --surface: linear-gradient(116deg, var(--sheen), transparent 31%, transparent 74%, color-mix(in srgb, var(--bg-3) 22%, transparent));
   font:
     16px/1.55 Inter,
     system-ui,
     sans-serif;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --relief: color-mix(in srgb, var(--ink-1) 16%, transparent);
+    --edge: var(--sheen);
+  }
 }
 * {
   box-sizing: border-box;
@@ -37,7 +51,8 @@ a {
   text-underline-offset: 4px;
 }
 a:hover {
-  color: #e6f7df;
+  color: var(--ink-2);
+  text-decoration-thickness: 2px;
 }
 button,
 input,
@@ -54,7 +69,7 @@ button {
   cursor: pointer;
 }
 :focus-visible {
-  outline: 3px solid #efc886;
+  outline: 2px solid var(--focus);
   outline-offset: 3px;
 }
 [hidden] {
@@ -66,7 +81,15 @@ button {
 }
 .top {
   border-bottom: 1px solid var(--line);
-  background: #111b20;
+  position: relative;
+  background: var(--bg-1);
+}
+.top::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 1px;
+  background: var(--spectrum);
 }
 .nav {
   min-height: 72px;
@@ -81,9 +104,8 @@ button {
   align-items: center;
   gap: 10px;
   color: var(--ink);
-  font-size: 23px;
-  letter-spacing: -0.04em;
-  font-weight: 620;
+  font: 500 25px/1 Newsreader, Georgia, serif;
+  letter-spacing: -0.025em;
   text-decoration: none;
 }
 .studio {
@@ -107,8 +129,9 @@ button {
   align-items: center;
   gap: 5px;
   background: transparent;
-  border: 1px solid var(--line);
-  border-radius: 5px;
+  border: 1px solid var(--line-input);
+  border-radius: 6px;
+  min-height: 32px;
   color: var(--muted);
   padding: 5px 9px;
   font-size: 12.5px;
@@ -123,7 +146,7 @@ button {
 .lang-switch button[aria-pressed="true"] {
   background: var(--accent);
   border-color: var(--accent);
-  color: #10211c;
+  color: var(--bg-canvas);
   font-weight: 650;
 }
 .account {
@@ -237,15 +260,16 @@ input:not([type="checkbox"]),
 select {
   display: block;
   width: 100%;
-  border: 1px solid #53686d;
+  border: 1px solid var(--line-input);
   border-radius: 5px;
-  background: #10191d;
+  background: var(--bg-inset);
   color: var(--ink);
   padding: 10px 12px;
   min-height: 44px;
 }
 input::placeholder {
-  color: #98a9a9;
+  color: var(--ink-3);
+  opacity: 1;
 }
 input[type="number"] {
   max-width: 16em;
@@ -254,17 +278,18 @@ input[type="number"] {
   border: 0;
   border-radius: 5px;
   background: var(--accent);
-  color: #122720;
+  color: var(--bg-canvas);
   font-weight: 650;
   min-height: 44px;
   padding: 11px 19px;
 }
 .primary:hover {
-  background: #cff1d8;
+  background: var(--ink-2);
+  color: var(--bg-canvas);
 }
 .primary:disabled {
-  background: #546662;
-  color: #e6ece7;
+  background: var(--bg-3);
+  color: var(--ink-3);
   cursor: default;
 }
 .access .primary {
@@ -280,7 +305,7 @@ input[type="number"] {
 }
 .errorlist {
   padding-left: 20px;
-  color: #ffc9b1;
+  color: var(--crit-text);
 }
 .page-heading {
   display: flex;
@@ -311,7 +336,7 @@ input[type="number"] {
   background: var(--earth);
 }
 .signal.online:before {
-  background: var(--accent);
+  background: var(--ok);
 }
 fieldset {
   border: 0;
@@ -347,7 +372,7 @@ input[type="checkbox"] {
   border: 1px solid var(--line);
   border-radius: 8px;
   overflow: hidden;
-  background: #101b21;
+  background: var(--bg-1);
   color: var(--muted);
 }
 .viewer-top,
@@ -360,13 +385,12 @@ input[type="checkbox"] {
   font-size: 13px;
 }
 .viewer-top {
-  border-bottom: 1px solid #293a40;
+  border-bottom: 1px solid var(--line-2);
 }
 .viewer-top span:last-child {
-  color: var(--earth);
-  font:
-    12px ui-monospace,
-    monospace;
+  color: var(--ink-2);
+  font: 12px "Ligandry Mono", monospace;
+  white-space: nowrap;
   letter-spacing: 0.07em;
 }
 .viewer svg {
@@ -374,11 +398,12 @@ input[type="checkbox"] {
   height: auto;
   display: block;
   touch-action: pan-y;
-  background-image: radial-gradient(#35444a 0.7px, transparent 0.8px);
-  background-size: 19px 19px;
+  user-select: none;
+  cursor: grab;
+  background-color: var(--bg-inset);
 }
 .viewer figcaption {
-  border-top: 1px solid #293a40;
+  border-top: 1px solid var(--line-2);
   min-height: 54px;
   color: var(--ink);
 }
@@ -390,7 +415,8 @@ input[type="checkbox"] {
   font-size: 18px;
   line-height: 1;
   padding: 5px 9px;
-  min-height: 30px;
+  min-width: 36px;
+  min-height: 36px;
 }
 .viewer noscript {
   padding: 10px;
@@ -518,6 +544,7 @@ footer a {
     display: contents;
   }
   .intro h1 {
+    font-size: clamp(34px, 10vw, 40px);
     margin: 0;
   }
   .intro > p {
@@ -566,3 +593,204 @@ footer a {
 .full-bench div {flex:1 1 26rem}
 .full-bench p {margin:0;max-width:86ch}
 .full-bench a {text-align:center;text-decoration:none}
+
+/* Match the workbench graticule and reticle at the entrance. Keep the
+   decorative contours out of the molecular projection and label column. */
+body {
+  position: relative;
+  isolation: isolate;
+}
+body::before {
+  content: "";
+  pointer-events: none;
+  position: absolute;
+  z-index: -1;
+  inset: 0 0 auto;
+  height: min(100%, 620px);
+  background-image:
+    linear-gradient(var(--grid-major) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid-major) 1px, transparent 1px),
+    linear-gradient(var(--grid-minor) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid-minor) 1px, transparent 1px);
+  background-size: 160px 160px, 160px 160px, 32px 32px, 32px 32px;
+  background-position: -1px -1px;
+  mask-image: linear-gradient(to bottom, black 12%, transparent);
+}
+.access {
+  position: relative;
+  isolation: isolate;
+}
+.access::before {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  z-index: -1;
+  inset: 1px 1px auto auto;
+  width: 64%;
+  aspect-ratio: 300/185;
+  border-top-right-radius: 9px;
+  background: linear-gradient(to bottom left, var(--ink-3), transparent 68%);
+  mask: url("contours.svg") center / contain no-repeat;
+  opacity: 0.26;
+}
+.viewer svg:active {
+  cursor: grabbing;
+}
+.viewer .legend {
+  display: grid;
+  gap: 1px;
+}
+.viewer .legend small {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.viewer figcaption {
+  padding-block: 10px;
+}
+.view-label {
+  font-size: 14px;
+  font-weight: 550;
+}
+.viewer .reticle,
+.viewer .distance {
+  fill: none;
+  stroke: var(--ink-3);
+  stroke-width: 1;
+  pointer-events: none;
+}
+.viewer .distance text {
+  fill: var(--ink-2);
+  stroke: none;
+  font: 12px "Ligandry Mono", monospace;
+}
+.viewer .reticle {
+  opacity: 0.75;
+}
+.viewer[aria-busy="true"] svg {
+  cursor: progress;
+}
+.panel,
+.access-grid > *,
+.bench-grid > *,
+fieldset {
+  min-width: 0;
+}
+h1,
+h2,
+dd,
+.jobs,
+fieldset label,
+.errorlist,
+.helptext,
+.view-label {
+  overflow-wrap: anywhere;
+}
+fieldset {
+  max-width: 100%;
+}
+table {
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+td:nth-child(2) {
+  font-family: "Ligandry Mono", monospace;
+}
+@media (hover: none), (max-width: 760px) {
+  .rotations button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .lang-switch button, .text-button {
+    min-height: 38px;
+  }
+}
+@media screen and (forced-colors: none) and (prefers-contrast: no-preference) {
+  .top {
+    background-image: linear-gradient(to bottom, var(--sheen), transparent 66%);
+    box-shadow: 0 2px 6px -3px var(--relief);
+  }
+  .panel, .viewer {
+    background-image: var(--surface), linear-gradient(var(--bg-2), transparent 8rem);
+    box-shadow: inset 0 1px var(--edge), inset 1px 0 var(--sheen), inset 0 -1px var(--relief),
+      0 2px 3px -1px var(--relief), var(--shadow-panel);
+  }
+  .viewer svg {
+    background-image:
+      radial-gradient(ellipse at 50% 27%, transparent 20%, var(--relief) 112%),
+      radial-gradient(var(--grid-major) 0.9px, transparent 1.25px),
+      radial-gradient(ellipse at top, var(--bg-2), transparent 80%);
+    background-size: cover, 19px 19px, cover;
+    background-position: center;
+  }
+  .viewer svg,
+  input:not([type="checkbox"]),
+  select {
+    box-shadow: inset 0 2px 4px -2px var(--relief), inset 0 9px 19px -14px var(--relief), 0 1px var(--sheen);
+  }
+  button:enabled, a.primary {
+    background-image: linear-gradient(to bottom, var(--sheen), transparent 55%, var(--edge));
+    box-shadow: inset 0 1px var(--edge), 0 2px 4px -2px var(--relief);
+  }
+  .primary:enabled, a.primary, .lang-switch button[aria-pressed="true"] {
+    background-image: linear-gradient(to bottom, color-mix(in srgb, var(--bg-1) 9%, transparent),
+      transparent 60%, color-mix(in srgb, var(--bg-inset) 6%, transparent));
+    box-shadow: inset 0 1px var(--edge), 0 1px 2px var(--relief), 0 4px 6px -4px var(--relief);
+  }
+  button:enabled:active, a.primary:active {
+    box-shadow: inset 0 2px 3px -1px var(--relief), 0 1px var(--sheen);
+  }
+  tr:hover, .jobs li:hover {
+    background-color: var(--hover);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  button, a.primary {
+    transition: background-color var(--dur-2) var(--ease-out), color var(--dur-2) var(--ease-out),
+      box-shadow var(--dur-2) var(--ease-out);
+  }
+}
+@media (prefers-contrast: more), (forced-colors: active), print {
+  body::before, .access::before {
+    display: none;
+  }
+}
+@media (max-width: 470px), (min-width: 761px) and (max-width: 960px) {
+  .viewer .distance text {
+    font-size: 17px;
+  }
+}
+@media (forced-colors: active) {
+  .lang-switch button[aria-pressed="true"], .primary, .primary:hover, .primary:disabled {
+    background: ButtonFace;
+    color: ButtonText;
+  }
+  .viewer svg {
+    background: Canvas;
+  }
+  .viewer .distance text {
+    fill: CanvasText;
+  }
+  .drawing .protein {
+    opacity: 1;
+  }
+  .lang-switch button[aria-pressed="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -4px;
+  }
+  .primary {
+    border: 1px solid ButtonText;
+  }
+  .drawing line, .drawing circle, .reticle path, .distance path {
+    stroke: CanvasText;
+  }
+  .drawing circle {
+    fill: Canvas;
+  }
+  .drawing .ligand {
+    stroke: Highlight;
+  }
+  .drawing circle.ligand {
+    fill: Highlight;
+    stroke: CanvasText;
+  }
+}

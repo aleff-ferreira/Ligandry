@@ -28,6 +28,7 @@ TEMPLATES = [
                 "django.template.context_processors.request",
                 "django.contrib.auth.context_processors.auth",
                 "pilot.i18n.i18n_context",
+                "pilot.assets.public_assets",
             ]
         },
     }

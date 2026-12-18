@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}{% if register %}{{ i18n.access_title_register }}{% else %}{{ i18n.access_title_login }}{% endif %} · Ligandry{% endblock %}
-{% block head %}<script defer src="/ligandry/static/viewer.js"></script>{% endblock %}
+{% block head %}<script defer src="{{ pilot_assets.viewer }}"></script>{% endblock %}
 {% block content %}
   <div class="access-grid">
     <section class="intro"><h1>{{ i18n.access_h1 }}</h1><p>{{ i18n.access_lead }}</p>{% if request.GET.next != '/ligandry/workbench/' %}<p><a href="https://ligandry.amazoniaworks.com/ligandry/workbench/">{{ i18n.full_open }} ↗</a></p>{% endif %}{% include "viewer.html" %}</section>
