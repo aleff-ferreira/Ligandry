@@ -3,7 +3,7 @@
 struct Frame {
   view: mat4x4f,
   proj: mat4x4f,
-  pixels: vec4f,    // width, height, CSS ratio, sampling rate per axis
+  pixels: vec4f,    // width, height, CSS ratio, sample index
   cut: vec4f,       // fog near/far, section depth and feather width
   light: vec4f,     // ambient, rim, fog strength, dark
   quality: vec4f,   // dots, engraved backdrop, refined contact sampling, forced colours
@@ -34,14 +34,24 @@ fn push(xy: vec2u, distance: f32, c: vec3f, alpha: f32) {
     nodes[id] = Node(distance, old, pack2x16float(c.rg), pack2x16float(vec2f(c.b,alpha)));
   }
 }
-fn ray(pixel: vec2f) -> vec3f {
-  return vec3f((pixel/f.pixels.xy*2-1)*vec2f(1,-1)/vec2f(f.proj[0].x,f.proj[1].y), -1);
+// A centred ray in motion. At rest, a rotated four-point pattern visits
+// each row and column once. Only the pixel footprint changes between passes.
+fn offsetPx() -> vec2f {
+  let samples = array(vec2f(0),vec2f(-1,-3),vec2f(3,-1),vec2f(1,3),vec2f(-3,1));
+  return samples[u32(f.pixels.w)] * 0.125;
 }
+fn offsetClip() -> vec2f { return offsetPx()*vec2f(2,-2)/f.pixels.xy; }
+fn ray(pixel: vec2f) -> vec3f {
+  return vec3f(((pixel+offsetPx())/f.pixels.xy*2-1)*vec2f(1,-1)/vec2f(f.proj[0].x,f.proj[1].y), -1);
+}
+// Each refined ray integrates a quarter of a pixel. Use the corresponding
+// linear width for silhouette coverage without altering the model radius.
+fn filterWidth() -> f32 { return select(1.0,0.5,f.pixels.w>0); }
 fn pixelSize(z: f32) -> f32 { return 2*z/(f.proj[1].y*f.pixels.y); }
 fn eye(p: vec3f) -> vec3f { return (f.view*vec4f(p,1)).xyz; }
 fn project(p: vec3f) -> vec4f {
   let clip = f.proj*vec4f(p,1);
-  return vec4f(clip.xy, (clip.z+clip.w)*0.5, clip.w);
+  return vec4f(clip.xy-offsetClip()*clip.w, (clip.z+clip.w)*0.5, clip.w);
 }
 fn corner(i: u32) -> vec2f { return vec2f(f32(i&1u), f32(i>>1u))*2-1; }
 fn layerAlpha(id: f32) -> f32 { return f.opacity[u32(id)/4u][u32(id)%4u]; }
@@ -131,7 +141,7 @@ fn bounds(p: vec3f, r: f32, sign: vec2f) -> vec2f {
   let z = max(-p.z,0.001);
   let slope = p.xy/z;
   let extent = r*(1+abs(slope))/max(0.001,z-r);
-  return (slope+sign*extent)*vec2f(f.proj[0].x,f.proj[1].y)+sign*2/f.pixels.xy;
+  return (slope+sign*extent)*vec2f(f.proj[0].x,f.proj[1].y)+sign*2/f.pixels.xy-offsetClip();
 }
 @vertex fn atom(@builtin(vertex_index) i:u32, @location(0) s:vec4f, @location(1) attrs:vec2f) -> Vertex {
   let p = eye(s.xyz);
@@ -144,7 +154,7 @@ fn bounds(p: vec3f, r: f32, sign: vec2f) -> vec2f {
   let r = v.a.w;
   let offset = dot(c,rd)*rd-c;
   let disc = r*r-dot(offset,offset);
-  let width = pixelSize(-c.z);
+  let width = pixelSize(-c.z)*filterWidth();
   let cover = saturate(0.5+disc/(2*r*width));
   let norm = offset-rd*sqrt(max(0,disc));
   return hit(v.pos.xy,c+norm,norm,u32(v.attrs.x),v.attrs.y,cover,width/r);
@@ -183,7 +193,7 @@ fn bounds(p: vec3f, r: f32, sign: vec2f) -> vec2f {
   let p = rd*select(near,capHit,plane);
   let h = dot(p-a,t);
   let radial = p-a-t*h;
-  let width = pixelSize(-p.z);
+  let width = pixelSize(-p.z)*filterWidth();
   let sd = select(disc,r*r-dot(radial,radial),plane);
   var cover = saturate(0.5+sd/(2*r*width));
   if (!plane) { cover *= saturate(0.5+min(h,len-h)/width); }
@@ -245,13 +255,13 @@ fn bounds(p: vec3f, r: f32, sign: vec2f) -> vec2f {
 @vertex fn samplePoint(@builtin(vertex_index) i:u32,@location(0) p:vec3f,@location(1) n:vec3f) -> Vertex {
   let offset = corner(i);
   let pos = eye(p);
-  let extent = (f.quality.x+1)*0.5;
+  let extent = (f.quality.x+filterWidth())*0.5;
   let q = pos+vec3f(offset*extent*pixelSize(-pos.z),0);
   return Vertex(project(q),vec4f(q,1),(f.view*vec4f(n,0)),vec4f(offset*extent,0,0));
 }
 @fragment fn disc(v:Vertex) -> Hit {
   if (v.b.z < -0.05) { discard; }
-  return hit(v.pos.xy,v.a.xyz,v.b.xyz,8u,0,saturate(0.5*(f.quality.x+1)-length(v.attrs.xy)),0.35);
+  return hit(v.pos.xy,v.a.xyz,v.b.xyz,8u,0,saturate(0.5+(0.5*f.quality.x-length(v.attrs.xy))/filterWidth()),0.35);
 }
 @vertex fn screen(@builtin(vertex_index) i:u32) -> @builtin(position) vec4f {
   return vec4f(corner(i),0,1);

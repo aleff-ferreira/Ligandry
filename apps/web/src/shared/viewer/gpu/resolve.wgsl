@@ -3,7 +3,7 @@
 
 fn grid(p: vec2f, step: f32) -> f32 {
   let d = abs(fract(p/step-0.5)-0.5)*step;
-  return 1-smoothstep(0,f.pixels.w,min(d.x,d.y));
+  return 1-smoothstep(0,1,min(d.x,d.y));
 }
 fn backdrop(pos: vec2f) -> vec3f {
   let base = tint(0);
@@ -34,7 +34,7 @@ fn shadow(origin:vec3f, n:vec3f, px:f32) -> f32 {
     let p = start+l*distance;
     let uv = (vec2f(f.proj[0].x,-f.proj[1].y)/(-p.z)*p.xy+1)*0.5;
     let footprint = side.xy*vec2f(1,-1)*(0.10*distance/px);
-    let pixel = uv*f.pixels.xy;
+    let pixel = uv*f.pixels.xy-offsetPx();
     for (var j=0; j<3; j++) {
       let tap = pixel+footprint*(f32(j)-1);
       if (any(tap<vec2f(0)) || any(tap>=f.pixels.xy)) { continue; }
@@ -109,7 +109,7 @@ fn resolveAt(xy: vec2u) -> vec4f {
     opaque = g.w;
     color = textureLoad(lit,coord,0).rgb*contact(coord,pos,g);
   } else {
-    color = backdrop(pos);
+    color = backdrop(pos+offsetPx());
   }
   let head = atomicLoad(&lists.heads[address(xy)]);
   var last = vec4u(0);
@@ -145,15 +145,17 @@ fn resolveAt(xy: vec2u) -> vec4f {
   if (f.quality.y<0 && g.w==0) { return vec4f(sum,1-transmission); }
   return vec4f(sum+transmission*color,1);
 }
-@fragment fn resolve(@builtin(position) p:vec4f) -> @location(0) vec4f {
-  // An incomplete list is never a scientific image. The CPU checks the
-  // same count and schedules a smaller scissor region before export.
-  if (atomicLoad(&lists.count)>arrayLength(&nodes)) { return vec4f(0); }
-  let rate = u32(f.pixels.w);
-  let xy = vec2u(p.xy)*rate;
-  var c = resolveAt(xy);
-  if (rate==2u) {
-    c = (c+resolveAt(xy+vec2u(1,0))+resolveAt(xy+vec2u(0,1))+resolveAt(xy+vec2u(1,1)))*0.25;
-  }
+// Integrate premultiplied light and coverage before converting to the
+// presentation colour space. An incomplete pass is never published.
+fn display(c: vec4f) -> vec4f {
   return vec4f(srgb(saturate(c.rgb/max(c.a,1e-6))),c.a);
+}
+@fragment fn resolve(@builtin(position) p:vec4f) -> @location(0) vec4f {
+  if (atomicLoad(&lists.count)>arrayLength(&nodes)) { return vec4f(0); }
+  let c = resolveAt(vec2u(p.xy));
+  if (f.pixels.w>0) { return c*0.25; }
+  return display(c);
+}
+@fragment fn finish(@builtin(position) p:vec4f) -> @location(0) vec4f {
+  return display(textureLoad(lit,vec2i(p.xy),0));
 }

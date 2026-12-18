@@ -73,13 +73,16 @@ function compactShaders(): Plugin {
       if (!wgsl && !path.endsWith('/viewer/gl/shaders.ts') && !path.endsWith('/viewer/probe-layer.ts')) return;
       const text = readFileSync(path, 'utf8').replace(/[ \t]*\/\/[^\n]*/g, '').replace(/^\s+/gm, '');
       if (wgsl) {
-        const code = text.replace(/\s+/g, ' ').replace(/ *([{}(),:;]) */g, '$1');
+        const code = text.replace(/\s+/g, ' ').replace(/ *([{}(),:;=*[\]/]) */g, '$1');
         return 'export default ' + JSON.stringify(code);
       }
       // A preprocessor directive (including #version) needs a line of its
-      // own. Only fold ordinary GLSL whitespace. Keep consecutive signs apart.
+      // own. Keep consecutive signs apart and retain the point on floats.
       return text.replace(/`[^`]*`/g, (shader) =>
-        (shader.includes('#') ? shader : shader.replace(/\s+/g, ' ')).replace(/ *([,;(){}=:*<>/?&|]) */g, '$1'),
+        shader.includes('#') ? shader : shader.replace(/\s+/g, ' ')
+          .replace(/ *([,;(){}=:*<>/?&|]) */g, '$1')
+          .replace(/(\w|\)) ([-+]) (?=[\w(])/g, '$1$2')
+          .replace(/\b0\.(?=\d)/g, '.').replace(/(\d+)\.0\b/g, '$1.'),
       );
     },
   };
