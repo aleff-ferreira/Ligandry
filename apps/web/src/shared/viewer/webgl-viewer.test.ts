@@ -4,6 +4,7 @@
 // away) is left to the browser specs in e2e/specs/viewer. Time is faked, so a fade runs in frames this file steps by hand.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { demoLigandPdb, demoReceptorPdb } from './fixtures';
+import { Pacer, pacers } from './pacing';
 import { createGlViewer } from './webgl-viewer';
 import type { GlViewer, StageElements, StageInput, ViewerPoseOverlay } from './types';
 
@@ -15,6 +16,16 @@ const gpu = vi.hoisted(() => ({
   /** The renderer cannot be made (a shader that does not compile, a driver that refuses): its constructor throws, as the real one does. */
   failConstruct: false,
   failProbe: false,
+  /** Every frame the renderer was asked for: its pixels, and whether it was the settled picture. */
+  draws: [] as { width: number; height: number; refined: boolean }[],
+  /** How long the GPU says a frame in motion of so many pixels took (null: it says nothing). */
+  cost: null as null | ((pixels: number) => number),
+  /** What the page gets when it asks for the WebGPU renderer (null: the browser has none). */
+  bench: null as null | ((fallback: () => void) => unknown),
+}));
+
+vi.mock('./gpu/spectrometer', () => ({
+  openBench: (_canvas: HTMLCanvasElement, fallback: () => void) => Promise.resolve(gpu.bench?.(fallback)),
 }));
 
 vi.mock('./gl/renderer', () => ({
@@ -34,7 +45,11 @@ vi.mock('./gl/renderer', () => ({
     }
     setDots(): void {}
     appendDots(): void {}
-    draw(): void {}
+    onCost?: (ms: number, pixels: number) => void;
+    draw(frame: { width: number; height: number }, target: { refined?: boolean } = {}): void {
+      gpu.draws.push({ width: frame.width, height: frame.height, refined: !!target.refined });
+      if (gpu.cost && !target.refined) this.onCost?.(gpu.cost(frame.width * frame.height), frame.width * frame.height);
+    }
     renderToPixels(): Uint8Array {
       if (gpu.failImage) throw new Error('viewer: the image target is not complete');
       return new Uint8Array(0);
@@ -143,6 +158,12 @@ beforeEach(() => {
   gpu.failImage = false;
   gpu.failConstruct = false;
   gpu.failProbe = false;
+  gpu.draws.length = 0;
+  gpu.cost = null;
+  gpu.bench = null;
+  // What one test's GPU could hold says nothing about the next one's.
+  pacers.webgl2 = new Pacer();
+  pacers.webgpu = new Pacer();
   contexts.created = 0;
   contexts.released = 0;
   vi.useFakeTimers();
@@ -197,6 +218,120 @@ describe('moving the viewer between displays', () => {
       expect(canvas.width).toBe(expected);
       viewer.dispose();
     }
+  });
+});
+
+describe('a view in motion on a GPU that is short of time', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  /** Turns the scene with the keyboard for `count` frames: each press sets a goal the camera glides to. */
+  const turn = (host: HTMLElement, count: number): void => {
+    for (let i = 0; i < count; i += 1) {
+      press(host, 'ArrowLeft');
+      frames(16);
+    }
+  };
+
+  it('draws every pixel while the frames are on time, in motion and at rest', () => {
+    const { viewer, host, canvas } = makeStage(800, 600);
+    viewer.update(input([]));
+    frames(400);
+    gpu.cost = () => 6;
+    turn(host, 120);
+    expect(gpu.draws.some((draw) => !draw.refined)).toBe(true);
+    expect(new Set(gpu.draws.map((draw) => `${draw.width}x${draw.height}`))).toEqual(new Set(['800x600']));
+    expect(host.dataset.scale).toBeUndefined();
+    expect([canvas.width, canvas.height]).toEqual([800, 600]);
+  });
+
+  it('draws the frames in motion with fewer pixels once they are late, never under the floor, and the picture at rest in full', () => {
+    const { viewer, host, canvas } = makeStage(800, 600);
+    viewer.update(input([]));
+    frames(400);
+    // Fifty-two milliseconds over the whole view and twenty-one over the fewest pixels allowed: the floor is where it ends.
+    gpu.cost = (pixels) => 4 + pixels / 10_000;
+    turn(host, 60);
+    const moving = gpu.draws.filter((draw) => !draw.refined);
+    expect(moving[0]).toEqual({ width: 800, height: 600, refined: false });
+    // On a display of one device pixel to the CSS pixel the floor is six tenths of each edge.
+    expect(moving.at(-1)).toEqual({ width: 480, height: 360, refined: false });
+    expect(Math.min(...moving.map((draw) => draw.width))).toBe(480);
+    expect(host.dataset.scale).toBe('0.6');
+    expect([canvas.width, canvas.height]).toEqual([480, 360]);
+    // The camera comes to rest: the picture that stays is drawn in full, and the stage says so.
+    frames(3000);
+    expect(gpu.draws.at(-1)).toEqual({ width: 800, height: 600, refined: true });
+    expect(host.dataset.scale).toBe('1');
+    expect([canvas.width, canvas.height]).toEqual([800, 600]);
+  });
+
+  it('keeps a sharper floor where a CSS pixel is many device pixels', () => {
+    vi.stubGlobal('devicePixelRatio', 3);
+    const { viewer, host } = makeStage(325, 256);
+    viewer.update(input([]));
+    frames(400);
+    gpu.cost = (pixels) => 4 + pixels / 4_000;
+    turn(host, 60);
+    // Three tenths of 975 by 768: nine tenths of a CSS pixel along each edge.
+    expect(gpu.draws.filter((draw) => !draw.refined).at(-1)).toEqual({ width: 292, height: 230, refined: false });
+    expect(host.dataset.scale).toBe('0.3');
+  });
+
+  it('gives the WebGL canvas\'s buffers back while WebGPU draws over it, and fills it at once when WebGPU is lost', async () => {
+    vi.stubGlobal('navigator', Object.assign(Object.create(window.navigator) as Navigator, { gpu: {} }));
+    const surface = document.createElement('canvas');
+    surface.dataset.presentation = 'direct';
+    const drawn: { width: number; height: number; refined: boolean }[] = [];
+    let lose = (): void => {};
+    gpu.bench = (fallback) => {
+      lose = fallback;
+      return {
+        surface, maxTargetSize: 4096, ready: Promise.resolve(),
+        setPart(): void {}, setProbe(): void {}, setDots(): void {}, appendDots(): void {},
+        draw(frame: { width: number; height: number }, target: { refined?: boolean } = {}): void {
+          drawn.push({ width: frame.width, height: frame.height, refined: !!target.refined });
+          // The real one shows its canvas with its first whole picture.
+          surface.style.visibility = 'visible';
+        },
+        renderToPixels: () => Promise.resolve(new Uint8Array(0)),
+        dispose(): void { surface.remove(); },
+      };
+    };
+    const { viewer, host, canvas } = makeStage(800, 600);
+    viewer.update(input([]));
+    await vi.advanceTimersByTimeAsync(400);
+    expect(host.dataset.renderer).toBe('webgpu');
+    expect(drawn.at(-1)).toEqual({ width: 800, height: 600, refined: true });
+    // The WebGL picture stays under the first WebGPU one. The frame after that needs it no more.
+    turn(host, 4);
+    expect([canvas.width, canvas.height]).toEqual([1, 1]);
+    expect(drawn.at(-1)).toEqual({ width: 800, height: 600, refined: false });
+    const before = gpu.draws.length;
+    lose();
+    expect(host.dataset.renderer).toBe('webgl2');
+    expect(surface.isConnected).toBe(false);
+    expect([canvas.width, canvas.height]).toEqual([800, 600]);
+    expect(gpu.draws.length).toBe(before + 1);
+    viewer.dispose();
+  });
+});
+
+describe('a GPU whose frames are late whatever their size', () => {
+  it('keeps its pixels: fewer of them were tried and did not help', () => {
+    const { viewer, host } = makeStage(800, 600);
+    viewer.update(input([]));
+    frames(400);
+    gpu.cost = () => 40;
+    for (let i = 0; i < 480; i += 1) {
+      press(host, 'ArrowLeft');
+      frames(16);
+    }
+    const moving = gpu.draws.filter((draw) => !draw.refined);
+    expect(moving.some((draw) => draw.width < 800)).toBe(true);
+    expect(moving.at(-1)).toEqual({ width: 800, height: 600, refined: false });
+    // Frames this long could be another program's, so each judgement takes twelve of them: tried twice in the first
+    // seconds, then left alone for a growing while.
+    expect(moving.filter((draw) => draw.width < 800).length).toBeLessThan(0.1 * moving.length);
   });
 });
 
@@ -376,6 +511,78 @@ describe('a pose that is taken away and shown again while it fades out (F219)', 
     frames(1000);
     expect(gpu.parts.has(KEY)).toBe(false);
     expect(poseCounts(hooks).at(-1)).toBe(0);
+  });
+});
+
+describe('a WebGPU canvas that does not hold the picture asked for', () => {
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+  /** A WebGPU renderer that records what it is asked for. It begins a frame in motion only while `room` is true. */
+  const bench = () => {
+    vi.stubGlobal('navigator', Object.assign(Object.create(window.navigator) as Navigator, { gpu: {} }));
+    const surface = document.createElement('canvas');
+    surface.dataset.presentation = 'direct';
+    const state = { surface, room: true, begun: [] as boolean[], images: [] as Record<string, unknown>[] };
+    gpu.bench = () => ({
+      surface, maxTargetSize: 4096, ready: Promise.resolve(),
+      setPart(): void {}, setProbe(): void {}, setDots(): void {}, appendDots(): void {},
+      draw(_frame: unknown, target: { refined?: boolean } = {}): boolean {
+        surface.style.visibility = 'visible';
+        state.begun.push(!!target.refined || state.room);
+        return state.begun.at(-1)!;
+      },
+      renderToPixels(frame: { width: number; height: number }, target: Record<string, unknown> = {}): Promise<Uint8Array> {
+        state.images.push({ width: frame.width, height: frame.height, ...target });
+        return Promise.resolve(new Uint8Array(frame.width * frame.height * 4));
+      },
+      dispose(): void { surface.remove(); },
+    });
+    return state;
+  };
+
+  it('asks again in the next animation frame for a frame in motion that the GPU had no room for', async () => {
+    const state = bench();
+    const { viewer, host, canvas } = makeStage(800, 600);
+    viewer.update(input([]));
+    await vi.advanceTimersByTimeAsync(400);
+    expect(host.dataset.renderer).toBe('webgpu');
+    // A drag that stops: the pointer goes down, moves one step and is held still.
+    canvas.setPointerCapture = () => undefined;
+    canvas.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1, button: 0, clientX: 100, clientY: 100, bubbles: true }));
+    state.room = false;
+    canvas.dispatchEvent(new PointerEvent('pointermove', { pointerId: 1, clientX: 140, clientY: 100, bubbles: true }));
+    frames(16);
+    expect(state.begun.at(-1)).toBe(false);
+    // Nothing else moves, and the labels are already at the new place: the frame is asked for until there is room.
+    const asked = state.begun.length;
+    frames(48);
+    expect(state.begun.length).toBeGreaterThan(asked);
+    expect(state.begun.at(-1)).toBe(false);
+    state.room = true;
+    frames(32);
+    expect(state.begun.at(-1)).toBe(true);
+    // And once it is drawn, no more: a view at rest asks for nothing.
+    const drawn = state.begun.length;
+    frames(400);
+    expect(state.begun.length).toBe(drawn);
+    viewer.dispose();
+  });
+
+  it('draws the image of the view as shown off screen, with the screen\'s backdrop and at the screen\'s size', async () => {
+    const state = bench();
+    // jsdom has no 2D canvas: the image ends where its pixels would be put into one.
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    const copied = vi.spyOn(state.surface, 'toBlob');
+    const { viewer, host } = makeStage(80, 60);
+    viewer.update(input([]));
+    await vi.advanceTimersByTimeAsync(400);
+    expect(host.dataset.renderer).toBe('webgpu');
+    await viewer.snapshot('theme');
+    // The canvas shows the settled picture a moment after it is asked for, and a frame in motion at other times: it is
+    // never what the file is made from.
+    expect(state.images).toEqual([{ width: 80, height: 60, hide: [], backdrop: true }]);
+    expect(copied).not.toHaveBeenCalled();
+    viewer.dispose();
   });
 });
 

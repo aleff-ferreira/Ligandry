@@ -107,7 +107,9 @@ test.describe('the 3D viewer on a dense display', () => {
     await ready(page);
     const device = await page.context().newCDPSession(page);
     const pixels = () => host.evaluate(el => {
-      const canvas = el.querySelector('canvas')!;
+      // The picture is on the WebGPU canvas once that renderer draws. The WebGL canvas under it is then idle at 1 × 1.
+      const canvases = [...el.querySelectorAll('canvas')];
+      const canvas = canvases.find(c => c.dataset.presentation && c.style.visibility === 'visible') ?? canvases[0]!;
       return [canvas.width, canvas.height];
     });
     const [width, height] = await host.evaluate(el => [el.clientWidth, el.clientHeight] as const);

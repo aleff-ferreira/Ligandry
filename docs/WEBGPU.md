@@ -2,7 +2,7 @@
 
 The viewer keeps the existing camera, scene builder, picking geometry, measurements, palette, SVG labels, focus order and input canvas. WebGL 2 draws the first interactive frame. On supported devices the viewer asynchronously compiles the [WebGPU pipelines](https://www.w3.org/TR/webgpu/), replays the same scene and places an inert drawing surface above that canvas. The stage exposes `data-renderer` and the second canvas exposes `data-presentation`. Look for `webgpu` and either `direct` or `copy`.
 
-A one-pixel colour check detects compositors that cannot present the swap chain. In copy mode a private RGBA texture is transferred asynchronously to a 2D canvas. The transfer queue limits outstanding interactive frames and discards out-of-order completions. This costs extra bandwidth. Direct presentation keeps the pixels on the GPU. The swap chain receives a texture copy only after [mapping the fragment counters](https://www.w3.org/TR/webgpu/#dom-gpubuffer-getmappedrange) confirms a complete image. In copy mode the counters and the padded pixels share one transfer. The application never asks the user to change browser flags.
+A one-pixel colour check detects compositors that cannot present the swap chain. In copy mode a private RGBA texture is transferred asynchronously to a 2D canvas. The transfer queue limits outstanding interactive frames and discards out-of-order completions. This costs extra bandwidth. In copy mode the counters and the padded pixels share one transfer. Direct presentation keeps the pixels on the GPU. A frame in motion is drawn and written to the swap chain by one queue submission, inside its animation frame. The GPU itself judges the fragment counters in that submission. A frame whose storage overflowed shows the picture already on screen, so an incomplete pass never becomes visible. The counters are [mapped](https://www.w3.org/TR/webgpu/#dom-gpubuffer-getmappedrange) afterwards to size the tiles of later frames and to redraw a view that was held back. A settled picture is still checked on the CPU before the swap chain receives its copy. The application never asks the user to change browser flags.
 
 ## Optical model
 
@@ -10,8 +10,24 @@ A one-pixel colour check detects compositors that cannot present the swap chain.
 - The nearest solid sample writes linear colour and a floating-point normal and distance. Translucent fragments are stored in per-sample linked lists, following the [WebGPU A-buffer example](https://webgpu.github.io/webgpu-samples/?sample=a-buffer). Each node holds a 32-bit distance, next index and four half floats.
 - The second pass orders visible fragments front to back by distance with deterministic ties. It accumulates premultiplied radiance and remaining transmission in linear light. Solid geometry terminates visibility. The box edges retain the bench's deliberately dimmed through-object annotation. Transparent PNGs resolve coverage before conversion to straight-alpha sRGB.
 - Short paired depth taps estimate contact darkening and a directional trace softens contact shadows at rest. A local approximation of [indirect light](https://www.iryoku.com/downloads/Practical-Realtime-Strategies-for-Accurate-Indirect-Occlusion.pdf) uses neighbour luminance to preserve the distinction between scientific colour classes. Screen-space visibility can miss hidden or off-screen blockers. These effects never contribute to a contact classification, a score or a distance.
-- During manipulation each pixel receives a centred ray. On settling, the renderer evaluates four rays at offsets (−1, −3), (3, −1), (1, 3) and (−3, 1) in eighths of an output pixel. Each pass has its own opaque depth field and sorted transparent layers. The renderer reuses scratch storage at output resolution, adds premultiplied light and coverage in an RGBA16F texture, then converts the result to sRGB once. This works above the earlier 1.35 megapixel cut-off. No previous camera state or pose enters a sample. No further frames are scheduled while idle.
+- During manipulation each pixel receives a centred ray. On settling, the renderer evaluates four rays at offsets (−1, −3), (3, −1), (1, 3) and (−3, 1) in eighths of an output pixel. Each pass has its own opaque depth field and sorted transparent layers. The renderer reuses scratch storage at output resolution, adds premultiplied light and coverage in an RGBA16F texture, then converts the result to sRGB once. This works above the earlier 1.35 megapixel cut-off. No previous camera state or pose enters a sample. The settled picture is handed to the GPU one ray per submission. A view that starts to move again waits for one ray at most and ends the rest. When several settled pictures are requested in a row, as during a window resize, the newest waits for the one in flight and those between are never begun. Exports remain one submission. No further frames are scheduled while idle.
 - Both renderers follow [changes in display density](https://developer.mozilla.org/en-US/docs/Web/API/Window/devicePixelRatio) even when the CSS size stays fixed. The canvas can use up to 4× on small displays. Resolution above 2× is limited to 2,073,600 pixels and 4,096 pixels on either axis. Larger canvases keep the prior 2× ceiling. A 325 × 256 CSS pixel view on a 3× display now uses 975 × 768 physical pixels.
+
+## Frame pacing
+
+A frame in motion has a fixed budget. The governor's clock starts when the frame is handed to the renderer, after its animation frame has moved the camera, and stops when the GPU has finished it. WebGPU times every frame it begins and WebGL 2 times one frame at a time. The governor adjusts only the number of pixels drawn while the view moves. The settled picture, exports, picking and measurements always use full resolution and the original data.
+
+- The governor learns the display period from the gaps between animation frames. The budget is the longest whole number of periods that still gives sixty frames a second: 16.7 ms at 60 and 120 Hz, 13.9 ms at 144 Hz and 11.1 ms at 90 Hz. On WebGPU the cost of a frame is the time until its counters are mapped, which follows the completion of its queue submission. Copy mode times the whole transfer. WebGL 2 polls a [fence](https://developer.mozilla.org/en-US/docs/Web/API/WebGLRenderingContext/fenceSync) placed after the frame, every 3 ms for up to one second. The budget never exceeds one 60 Hz frame. On a display slower than 60 Hz the governor still aims at 16.7 ms, so a page that is itself slow cannot teach it a longer period.
+- A late frame is one that used more than 85% of the budget. The next frames are drawn with fewer pixels, stretched to the same CSS size, in three cases. At least eleven of the last twelve frames were late. At least four frames were late in each of the last three dozens. Or four of the last twelve were late and the median of the last 36 frames is above 90% of the late threshold (12.75 ms at 60 Hz). The lower bound is 60% of each edge on a 1× display and 30% at 2× and above, which keeps at least 0.6 device pixels per CSS pixel on those displays. Below 1× the bound stays at 60% of each edge. `data-scale` on the stage reports the share of each edge in use.
+- A few late frames in a row do not reduce a view whose usual frame is well within the budget. A GPU that saves power lowers its clock to match its load, so its frames take about the same time at any size. Its clock also dips for a few frames every few seconds. Fewer pixels would not shorten those frames.
+- A frame that took more than two budgets is treated as a stall caused by another program and is not counted, unless at least eleven of the last twelve frames were late. A GPU that is late with every frame therefore gets its first reduction after twelve frames.
+- Pixels return in trial steps once frames are on time. The first four frames of a larger picture are not counted, because a GPU that saves power needs them to raise its clock. If three of the next six frames are late, the step is reverted and the next trial waits longer, from 60 up to 900 frames. A limit learned under a load can therefore outlast it by about 20 seconds of motion.
+- When smaller frames are no faster, the delay does not come from the picture's size. The governor then returns the pixels of that step and looks away for a growing interval, from 120 up to 1,800 frames. If some frames of the view were on time before the first of several steps, all of the steps are returned. A step that made frames at least 15% faster is kept even when they are still late. If most frames of the smaller view are then late and take as long as those of the whole view did, in three runs of late frames in a row, all of the pixels return.
+- At the first weighing after a reduction, one second of motion later at the earliest, the governor compares the median frame time with the median before it. If the median before was above 90% of the late threshold and the smaller view's median is not at least 15% lower, the GPU has slowed down to its load. The pixels return and the view is left alone for 1,800 frames, about 30 seconds of motion.
+- The governor keeps watching a view whose pixels it has returned. If at least eleven of twelve frames at that size are late, the view does need fewer pixels and the reduction is applied again at once. This correction is made once. If the smaller view is again no faster, the frames are late whatever their size. A reduction that twelve late frames have confirmed is not returned because of slow frames that come later, unless eleven of twelve are late again.
+- Three cases remain outside what the governor can tell apart. When another program delays more than about half of all frames, the view looks like one that the GPU cannot draw in time, and the motion resolution may drop without benefit. Stalls shorter than two budgets on a third of the frames look like slow frames of the view's own. The governor then tries fewer pixels, finds no gain and returns them. A GPU that is short of time and also saves power is the hardest case. The rules that leave a dip of the clock alone also delay each reduction by a few frames, so in a simulation about 4% of such a GPU's own frames still exceeded 16.7 ms. No such GPU was measured.
+- A frame in motion is not begun while the GPU still holds two earlier ones, or three in copy mode. The view is asked for again in the next animation frame, so a drag that stops there still gets its last picture.
+- Each backend keeps its own governor for the life of the page, so a second viewer starts from what the first one learned. The idle WebGL canvas shrinks to 1 × 1 pixel while the WebGPU surface is shown. It is redrawn at once on a fallback.
 
 ## Inspect a continuous surface
 
@@ -26,7 +42,7 @@ The geometric model draws on [rolling-probe patches](https://cg.ivd.kit.edu/down
 
 ## Limits and recovery
 
-WebGL 2 remains a prerequisite for the initial viewer and the recovery path. Unsupported WebGPU, software fallback adapters, startup in forced colours or a failed initialization retain the GL renderer. Device loss or a failed interactive frame replays the current scene on GL. GL retains its existing transparency approximation. There is no fixed layer count per pixel on WebGPU. Shared storage targets three nodes per sample across the image, subject to the device's storage binding limit and a small-frame minimum. Dense overlap increases resolve time. On overflow, the renderer divides the view into disjoint rectangles and retries using the same global rays, opaque neighbours and sample positions. The pool can then serve each rectangle in turn. If an 8 × 8 grid still cannot hold the fragments, the interactive renderer falls back or the export fails. A failed export must never be interpreted as a complete scientific image.
+WebGL 2 remains a prerequisite for the initial viewer and the recovery path. Unsupported WebGPU, software fallback adapters, startup in forced colours or a failed initialization retain the GL renderer. Device loss or a failed interactive frame replays the current scene on GL. GL retains its existing transparency approximation. There is no fixed layer count per pixel on WebGPU. Shared storage targets three nodes per sample across the image, subject to the device's storage binding limit and a small-frame minimum. Dense overlap increases resolve time. On overflow, the renderer divides the view into disjoint rectangles and retries using the same global rays, opaque neighbours and sample positions. The pool can then serve each rectangle in turn. A frame in motion that overflows leaves the previous complete picture on screen for that frame and is redrawn in rectangles unless a newer view is already on its way. Later frames of the same kind keep the division, including at a different resolution. Frames in motion and settled pictures learn it separately. A frame whose counters arrive after the size has changed can leave the first frame at the new size held back once more. If an 8 × 8 grid still cannot hold the fragments, the interactive renderer falls back or the export fails. A failed export must never be interpreted as a complete scientific image. On WebGPU the image of the view as shown is drawn off screen with the screen's backdrop and at the screen's size. It is the settled picture even while the view moves and the canvas holds a smaller frame. An image waits for a settled picture on its way to the screen and for one queued behind it.
 
 ## Reproduce the checks
 
@@ -35,6 +51,7 @@ Start the normal local Vite server in `apps/web` using `npm run dev`. In a secon
 ```bash
 LIGANDRY_ANGLE=swiftshader node scripts/verify-webgpu.mjs
 LIGANDRY_ANGLE=vulkan node scripts/verify-webgpu.mjs
+LIGANDRY_ANGLE=vulkan LIGANDRY_PRESENTATION=copy node scripts/verify-webgpu.mjs
 export LIGANDRY_ANGLE=vulkan LIGANDRY_FRAMES=240
 for renderer in webgl2 webgpu; do
   LIGANDRY_RENDERER="$renderer" node scripts/benchmark-viewer.mjs > "$renderer.json"
@@ -51,13 +68,30 @@ LIGANDRY_STREAM=1 node scripts/benchmark-viewer.mjs > streaming.json
 LIGANDRY_HEADED=1 LIGANDRY_STREAM=1 node scripts/benchmark-viewer.mjs > windowed.json
 ```
 
-The transparency check uses synthetic primitives and an independent CPU compositing calculation. It checks all bytes after reversing draw order, opaque occlusion, transparent export, empty background and one device-loss notification. A second calculation checks the alpha of a sphere at the four individual ray offsets. The test clears the scene and requires byte-identical output on replay. A dense 16-layer case forces a retry and checks the number of canvas updates and the displayed pixel. An odd-sized shaded frame with a depth discontinuity checks for seams across a forced 3 × 3 grid. The benchmark reports raw samples, adapter, renderer and test mode for three scenes and three viewport sizes. The harness isolates renderer modules from development shell reloads, waits for the test document to paint and aborts on context loss. Synchronized WebGPU measurements wait for completion including the presentation copy in copy mode. The synchronized loop verifies every presentation and waits for the final direct swap-chain copy to complete. It cannot measure physical display scanout. GL waits on a one-pixel readback. Different transfer costs limit direct comparison. Animation-frame intervals quantify browser cadence separately. Inspect the actual adapter on each machine. A low-power preference can select the same discrete GPU.
+The transparency check uses synthetic primitives and an independent CPU compositing calculation. It checks all bytes after reversing draw order, opaque occlusion, transparent export, empty background and one device-loss notification. A second calculation checks the alpha of a sphere at the four individual ray offsets. The test clears the scene and requires byte-identical output on replay. A dense 16-layer case forces a retry and checks the number of canvas updates and the displayed pixel. An odd-sized shaded frame with a depth discontinuity checks for seams across a forced 3 × 3 grid. The motion checks read the canvas in the task that draws a frame and require the finished picture there. A dense frame must leave the previous picture byte-identical, then appear whole after one redraw. A divided frame must appear at once. Doubling the layers must be caught by the per-tile verdict and a frame at another size must keep the division. On direct presentation a frame held back at a new size must show the previous picture enlarged. Four settled pictures requested in a row must begin two and show the newest. An image of the view as shown must equal the settled picture byte for byte while the canvas holds a smaller frame in motion. An image requested while one settled picture is in flight and another waits must end neither. `LIGANDRY_PRESENTATION=copy` forces the copy path on a machine that can present directly. The benchmark reports raw samples, adapter, renderer and test mode for three scenes and three viewport sizes. The harness isolates renderer modules from development shell reloads, waits for the test document to paint and aborts on context loss. Synchronized WebGPU measurements wait for completion including the presentation copy in copy mode. The synchronized loop verifies every presentation and waits for the final direct swap-chain copy to complete. It cannot measure physical display scanout. GL waits on a one-pixel readback. Different transfer costs limit direct comparison. Animation-frame intervals quantify browser cadence separately. Inspect the actual adapter on each machine. A low-power preference can select the same discrete GPU.
 
 The probe benchmark uses the same renderer, frames, camera and structures with the pocket section enabled. It times CPU construction separately. GPU p95 excludes mesh creation and upload. For pacing, combine `LIGANDRY_PROBE=1` with `LIGANDRY_PACED=1`. CI exercises the surface switch, idle frame count, accessible labels, phone controls, context restoration and interrupted construction. The geometry tests include a single sphere, paired spheres with and without a neck, consistent winding, translation and occlusion on both sides of a cut.
 
-The streaming test runs at the browser’s animation-frame cadence. It preserves the viewer’s normal limit of three in-flight frames. It records time to canvas submission, including the CPU copy on the copy path. In direct mode the final GPU copy can still be in flight. The report separates submissions delayed by back pressure, superseded images and distinct canvas changes observed at frame boundaries. It records a null duration for a missed presentation. Check the counts alongside the timings. Use a fresh profile and record the actual adapter, driver, browser, presentation mode, concurrent load and display configuration.
+The streaming test runs at the browser’s animation-frame cadence. It preserves the viewer’s normal limit of in-flight frames, two on direct presentation and three on the copy path. On direct presentation a frame is on the swap chain when its animation frame ends, and the recorded time runs until the GPU has finished it. On the copy path it runs until the pixels are on the canvas. The report separates submissions delayed by back pressure, superseded images and distinct canvas changes observed at frame boundaries. It records a null duration for a missed presentation. Check the counts alongside the timings. Use a fresh profile and record the actual adapter, driver, browser, presentation mode, concurrent load and display configuration.
+
+### Pacing in the application
+
+`scripts/benchmark-pacing.mjs` measures the built application instead of the renderer alone. It serves a production build with the fake API, opens a results page in a desktop, laptop, phone or tablet profile and drags the scene with the pointer or a finger. An init script wraps `requestAnimationFrame` and the GPU queue without changing the page. The report gives the frames the browser offered, the frames drawn and shown per second, the worst second, and the time of each frame from the start of its animation frame until the GPU finished it. A shown frame is a display refresh that received a picture. Two pictures put on the canvas before the same refresh count once. Each run starts its own server on a free port and records the entry script of the build it measured, so two runs never read each other's build.
+
+```bash
+LIGANDRY_WEB_OUT=/tmp/ligandry-web npx vite build --mode production
+export LIGANDRY_WEB_OUT=/tmp/ligandry-web LIGANDRY_SCENE=probe LIGANDRY_SECONDS=60
+LIGANDRY_PROFILE=desktop LIGANDRY_FULLSCREEN=1 node scripts/benchmark-pacing.mjs > desktop.json
+LIGANDRY_PROFILE=phone LIGANDRY_CPU=4 node scripts/benchmark-pacing.mjs > phone.json
+LIGANDRY_PROFILE=phone LIGANDRY_RENDERER=webgl2 LIGANDRY_ANGLE=swiftshader node scripts/benchmark-pacing.mjs > software.json
+LIGANDRY_PROFILE=laptop LIGANDRY_FULLSCREEN=1 LIGANDRY_GPU_LOAD=8 node scripts/benchmark-pacing.mjs > shared-gpu.json
+```
+
+The phone and tablet profiles set a viewport, a pixel ratio and touch input on the machine that runs the test. `LIGANDRY_CPU` slows the page's main thread through the DevTools protocol. `LIGANDRY_GPU_LOAD` adds unrelated GPU work to every frame and SwiftShader draws in software. The added work is sized by timing a few passes when the page loads. On a GPU that other programs use, that timing varies between runs, so set `LIGANDRY_GPU_PASSES` to give two builds the same work. These are emulations of slower devices on the test machine's own hardware. They are never measurements of a phone or of an integrated GPU. The report's `host` block gives the time this run's processes waited for a CPU. Record what other programs did to the GPU during a run, because a shared machine shows in every number. `LIGANDRY_RAW=1` adds every frame with the moment it began and the wall-clock time of the first one. A per-second process monitor such as `nvidia-smi pmon -d 1 -o T` can then separate the seconds in which another program held the GPU.
 
 ## Workstation measurements
+
+The tables of this section and of “Sustained rotation” were recorded with the releases before same-frame presentation and the frame governor. “Pacing in the application, 18 December 2026” compares that release with the current one.
 
 On an RTX 4090 with Chromium 156, Linux and Vulkan copy presentation, each entry below is p95 in milliseconds for 240 synchronized draws. The settled column repeats the moving camera sequence with all four rays per image to measure refinement cost. In use only the last view needs that work.
 
@@ -83,6 +117,100 @@ These are separate runs of the TR probe at 1920 × 1080. Each used 12 warm-up fr
 | RTX 4090 | 156 | Direct, Xvfb | 23.9 | 33.4 | 50.41 | 647 |
 
 With ordinary asynchronous interaction on that windowed Vulkan path, all 3,600 frames reached the canvas. Submission took 13.4 ms at p95. The browser ran at 59.97 Hz with 3,556 distinct updates observed at frame boundaries (59.24 per second). Frame intervals were 16.7 ms at p95. A second synchronized direct run with competing compute work reached 51.50 Hz and 21.4 ms completion p95. An earlier copy-mode contention test reached 21.6 ms. The display stacks, machines and workloads differ, so these numbers cannot rank GPUs or establish a guaranteed frame rate. The strict sub-16.7 ms frame interval target remains open. All measured hardware adapters were discrete, including the low-power request. Xvfb exercises the hardware swap chain without verifying a physical monitor.
+
+### Pacing in the application, 18 December 2026
+
+These runs compare release `b288de5` (old) with the same-frame presentation and the frame governor (new) through `scripts/benchmark-pacing.mjs`. Each run drags the probe-surface scene of a results page with the pointer or a finger, in headless Chromium 156 with ANGLE on Vulkan, direct presentation and a 60 Hz animation clock, on the RTX 4090 workstation. Frame time runs from the start of a frame's animation callback until the GPU has finished the frame. The target is a p95 under 16.7 ms and no second with fewer than 58 shown frames.
+
+The tables were recorded between 18:07 and 18:39, one build after the other for each view. The GPU was idle for most of that time. Its driver then lowers the clock from 2,520 MHz to between 210 and 915 MHz, so a frame takes two to three times as long as on a GPU that other work keeps at full clock. The "GPU clock" column is the median of one `nvidia-smi` reading a second during the run. "Other programs on the GPU" is the share of GPU time that other sessions took, from one `nvidia-smi pmon` sample a second. "Frames below full size" is the share of animation frames in which the governor drew the moving view with fewer pixels.
+
+**One minute a view, old and new back to back**
+
+| View | Renderer | Build | Shown per second | Slowest second | Seconds under 58 | Frame p50 (ms) | p95 | p99 | Longest | Motion scale, median (lowest) | Frames below full size | Other programs on the GPU | GPU clock (MHz) |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Desktop, 1920 × 1080 at 1×, full screen, probe | WebGPU | Old | 59.02 | 48 | 6 of 59 | 10.5 | 15.1 | 46.3 | 210.0 | 1 (1) | 0% | 3% | 405 |
+| Desktop, 1920 × 1080 at 1×, full screen, probe | WebGPU | New | 59.29 | 50 | 5 of 59 | 9.4 | 13.2 | 31.8 | 179.4 | 1 (0.6) | 7% | 3% | 278 |
+| Desktop, 1920 × 1080 at 1×, in the page, backbone | WebGPU | Old | 59.94 | 56 | 1 of 59 | 9.2 | 11.7 | 18.4 | 52.2 | 1 (1) | 0% | 0% | 210 |
+| Desktop, 1920 × 1080 at 1×, in the page, backbone | WebGPU | New | 60.02 | 59 | 0 of 59 | 6.6 | 7.7 | 9.6 | 38.6 | 1 (1) | 0% | 0% | 210 |
+| Laptop, 1440 × 900 at 2×, full screen, probe | WebGPU | Old | 59.82 | 56 | 1 of 59 | 13.8 | 17.9 | 18.8 | 52.9 | 1 (1) | 0% | 0% | 855 |
+| Laptop, 1440 × 900 at 2×, full screen, probe | WebGPU | New | 60.00 | 59 | 0 of 59 | 9.1 | 14.3 | 20.3 | 47.3 | 1 (0.7) | 10% | 0% | 780 |
+| Tablet, 820 × 1180 at 2×, in the page, probe, CPU 2× slower | WebGPU | Old | 59.92 | 57 | 1 of 59 | 10.4 | 13.6 | 19.8 | 45.7 | 1 (1) | 0% | 0% | 210 |
+| Tablet, 820 × 1180 at 2×, in the page, probe, CPU 2× slower | WebGPU | New | 60.02 | 59 | 0 of 59 | 7.4 | 9.9 | 13.2 | 32.5 | 1 (1) | 0% | 0% | 210 |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower | WebGPU | Old | 59.92 | 59 | 0 of 59 | 9.0 | 12.0 | 19.8 | 55.5 | 1 (1) | 0% | 0% | 210 |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower | WebGPU | New | 59.67 | 52 | 1 of 59 | 6.8 | 11.9 | 23.1 | 178.6 | 1 (0.36) | 16% | 5% | 210 |
+| Desktop, 1920 × 1080 at 1×, in the page, probe | WebGL 2 | Old | 60.02 | 60 | 0 of 59 | 4.7 | 5.8 | 6.2 | 8.1 | 1 (1) | 0% | 0% | 210 |
+| Desktop, 1920 × 1080 at 1×, in the page, probe | WebGL 2 | New | 60.02 | 59 | 0 of 59 | 5.2 | 6.3 | 6.5 | 8.8 | 1 (1) | 0% | 0% | 210 |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower | WebGL 2 | Old | 60.02 | 59 | 0 of 59 | 5.3 | 6.4 | 7.3 | 12.5 | 1 (1) | 0% | 0% | 210 |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower | WebGL 2 | New | 60.02 | 59 | 0 of 59 | 4.3 | 6.4 | 7.2 | 10.7 | 1 (1) | 0% | 0% | 210 |
+
+The new build met the p95 target in 7 of 7 minute-long runs and the old build in 6 of 7. Seconds under 58 shown frames: 6 of 413 (new) and 9 of 413 (old). Both targets together were met in 5 of 7 runs (new) and 3 of 7 (old). The two runs in which the new build had a second under 58 frames were the two that another program disturbed. In the desktop full-screen pair it took up to 48% (old) and 61% (new) of the GPU in bursts, and both builds lost frames. In the phone run 14 of 16 frames in a row took 30 to 58 ms. The governor cannot tell such a run from a GPU that is short of time. It drew the next frames at 55% and then 36% of each edge and was back at full size 9.6 seconds later.
+
+In the laptop view the idle GPU settled at a clock where the usual frame took 13 to 14 ms, close to the late threshold of 14.2 ms. The governor reduced that view four times, for one to three seconds each. The old build spent the same minute with a p95 of 17.9 ms.
+
+**The same views an hour earlier, with an earlier version of the governor**
+
+This version reduced a view whenever four of its last twelve frames were late. The desktop full-screen, laptop and tablet pairs ran on the idle GPU and the other four while other sessions used it. The clock was logged from 17:25 on.
+
+| View | Renderer | Build | Shown per second | Slowest second | Seconds under 58 | Frame p50 (ms) | p95 | p99 | Longest | Motion scale, median (lowest) | Frames below full size | Other programs on the GPU | GPU clock (MHz) |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Desktop, 1920 × 1080 at 1×, full screen, probe | WebGPU | Old | 59.60 | 57 | 1 of 59 | 11.7 | 14.9 | 21.3 | 49.1 | 1 (1) | 0% | 0% | – |
+| Desktop, 1920 × 1080 at 1×, full screen, probe | WebGPU | New | 59.95 | 58 | 0 of 59 | 5.8 | 14.4 | 23.9 | 48.6 | 1 (0.67) | 8% | 7% | – |
+| Desktop, 1920 × 1080 at 1×, in the page, backbone | WebGPU | Old | 59.92 | 56 | 1 of 59 | 7.5 | 12.6 | 18.7 | 56.8 | 1 (1) | 0% | 16% | 2520 |
+| Desktop, 1920 × 1080 at 1×, in the page, backbone | WebGPU | New | 59.99 | 58 | 0 of 59 | 2.8 | 6.4 | 10.4 | 46.8 | 1 (1) | 0% | 47% | 2520 |
+| Laptop, 1440 × 900 at 2×, full screen, probe | WebGPU | Old | 59.25 | 56 | 2 of 59 | 15.1 | 18.8 | 29.4 | 47.3 | 1 (1) | 0% | 0% | – |
+| Laptop, 1440 × 900 at 2×, full screen, probe | WebGPU | New | 59.99 | 59 | 0 of 59 | 10.0 | 13.6 | 18.6 | 51.1 | 0.67 (0.47) | 90% | 0% | 322 |
+| Tablet, 820 × 1180 at 2×, in the page, probe, CPU 2× slower | WebGPU | Old | 59.87 | 59 | 0 of 59 | 10.2 | 13.2 | 19.3 | 43.1 | 1 (1) | 0% | 0% | 210 |
+| Tablet, 820 × 1180 at 2×, in the page, probe, CPU 2× slower | WebGPU | New | 59.97 | 57 | 1 of 59 | 8.0 | 10.7 | 18.9 | 54.1 | 1 (0.79) | 0% | 0% | 210 |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower | WebGPU | Old | 59.79 | 57 | 1 of 59 | 9.1 | 11.8 | 21.3 | 54.3 | 1 (1) | 0% | 28% | 2520 |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower | WebGPU | New | 59.99 | 59 | 0 of 59 | 4.3 | 7.4 | 9.4 | 40.3 | 1 (0.65) | 5% | 57% | 2520 |
+| Desktop, 1920 × 1080 at 1×, in the page, probe | WebGL 2 | Old | 59.99 | 60 | 0 of 59 | 3.1 | 5.3 | 5.6 | 7.8 | 1 (1) | 0% | 66% | 2520 |
+| Desktop, 1920 × 1080 at 1×, in the page, probe | WebGL 2 | New | 60.02 | 59 | 0 of 59 | 3.0 | 5.1 | 5.4 | 6.8 | 1 (1) | 0% | 65% | 2520 |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower | WebGL 2 | Old | 60.02 | 59 | 0 of 59 | 4.2 | 6.9 | 8.2 | 12.8 | 1 (1) | 0% | 65% | 2520 |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower | WebGL 2 | New | 60.02 | 60 | 0 of 59 | 5.3 | 6.3 | 7.7 | 16.4 | 1 (1) | 0% | 45% | 2520 |
+
+On the idle GPU that rule kept the laptop view below full size for 90% of the minute, at a median of 67% of each edge. Its frames took 10.0 ms at the median, against 9.1 ms in the later run that drew 90% of its frames at full size. A GPU that lowers its clock to its load takes about as long for a smaller frame, and each burst of late frames while the clock rose again cost more pixels. The rules under "Frame pacing" follow from this run. They leave such a view alone unless its usual frame is itself close to late.
+
+**Short pairs, one run of 12 s for each build and view, on the idle GPU**
+
+| View | Renderer | Old p50 (ms) | Old p95 | New p50 | New p95 | Other programs on the GPU |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Desktop, 1920 × 1080 at 1×, full screen, probe | WebGPU | 12.1 | 15.3 | 9.5 | 12.3 | 0% |
+| Desktop, 1920 × 1080 at 1×, in the page, backbone | WebGPU | 10.0 | 11.9 | 6.9 | 8.3 | 0% |
+| Desktop, 1920 × 1080 at 1×, in the page, probe | WebGPU | 8.4 | 10.9 | 5.5 | 7.1 | 0% |
+| Laptop, 1440 × 900 at 2×, full screen, backbone | WebGPU | 9.0 | 13.5 | 7.2 | 12.8 | 0% |
+| Laptop, 1440 × 900 at 2×, full screen, probe | WebGPU | 14.8 | 18.2 | 7.3 | 13.6 | 0% |
+| Tablet, 820 × 1180 at 2×, in the page, probe, CPU 2× slower | WebGPU | 10.0 | 12.9 | 8.4 | 10.6 | 0% |
+| Phone, 390 × 844 at 3×, in the page, backbone, CPU 4× slower | WebGPU | 11.1 | 13.3 | 5.6 | 7.9 | 0% |
+| Phone, 390 × 844 at 3×, in the page, probe | WebGPU | 8.8 | 11.1 | 5.8 | 6.8 | 0% |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower | WebGPU | 9.2 | 12.8 | 6.5 | 7.8 | 0% |
+| Desktop, 1920 × 1080 at 1×, in the page, probe | WebGL 2 | 4.9 | 5.9 | 4.5 | 5.7 | 0% |
+| Laptop, 1440 × 900 at 2×, full screen, probe | WebGL 2 | 8.4 | 10.5 | 7.9 | 11.1 | 0% |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower | WebGL 2 | 5.9 | 8.3 | 4.0 | 6.0 | 0% |
+
+Across these 12 runs a build, p95 stayed under 16.7 ms in 12 (new) and 11 (old). Frames of 16.7 ms or more were 0.4% (new, 34 of 8,639) and 2.2% (old, 193 of 8,639). Frames over 33.3 ms numbered 2 and 4. The new build skipped 0 of 8,641 display refreshes and the old build 0 of 8,641.
+
+**Emulations of slower devices, on the same GPU**
+
+| Emulation | Renderer | Build | Runs | Shown per second | Slowest second | Frame p50 (ms) | p95 | Motion scale, median (lowest) | Other programs on the GPU |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Laptop, 1440 × 900 at 2×, full screen, probe, 90 passes of added GPU work a frame | WebGPU | Old | 2 | 15.0 | 15 | 127.2 | 160.4 | 1 (1) | 0% |
+| Laptop, 1440 × 900 at 2×, full screen, probe, 90 passes of added GPU work a frame | WebGPU | New | 2 | 19.9 | 17 | 14.0 | 162.9 | 0.87 (0.49) | 0% |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower, 60 passes of added GPU work a frame | WebGPU | Old | 2 | 26.1 | 21 | 9.4 | 186.8 | 1 (1) | 0% |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower, 60 passes of added GPU work a frame | WebGPU | New | 2 | 29.6 | 24 | 6.8 | 214.9 | 1 (1) | 0% |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 6× slower | WebGPU | Old | 1 | 49.3 | 45 | 15.3 | 27.7 | 1 (1) | 0% |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 6× slower | WebGPU | New | 1 | 59.7 | 57 | 8.0 | 12.5 | 1 (1) | 0% |
+| Desktop, 1920 × 1080 at 1×, in the page, backbone, software rendering (SwiftShader) | WebGL 2 | Old | 1 | 2.0 | 1 | – | – | 1 (1) | 0% |
+| Desktop, 1920 × 1080 at 1×, in the page, backbone, software rendering (SwiftShader) | WebGL 2 | New | 1 | 2.2 | 1 | – | – | 1 (0.6) | 0% |
+| Phone, 390 × 844 at 3×, in the page, backbone, software rendering (SwiftShader) | WebGL 2 | Old | 1 | 3.2 | 2 | – | – | 1 (1) | 0% |
+| Phone, 390 × 844 at 3×, in the page, backbone, software rendering (SwiftShader) | WebGL 2 | New | 1 | 3.6 | 2 | – | – | 1 (0.55) | 0% |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower, 60 passes of added GPU work a frame | WebGL 2 | Old | 1 | 60.1 | 59 | 12.9 | 14.6 | 1 (1) | 0% |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower, 60 passes of added GPU work a frame | WebGL 2 | New | 1 | 60.1 | 60 | 12.9 | 13.9 | 1 (0.78) | 0% |
+
+With the page's main thread six times slower, the old build showed 49.3 frames a second and the new build 59.7, because a moving frame no longer waits for the CPU to read a counter back. Neither build reached 60 frames a second under the added GPU work on WebGPU. That work is the same at any picture size, so fewer pixels remove little of it. On WebGL 2 the phone emulation held 60 frames a second with both builds. SwiftShader drew two to four frames a second with either build. Software rendering needs less geometry, which this change does not provide.
+
+**Not measured**
+
+No physical phone, tablet or laptop was measured, and no integrated GPU, no browser other than Chromium, no display other than 60 Hz and no remote compute node. The phone, tablet and laptop rows are profiles of viewport, pixel ratio, touch input and CPU slowdown on the workstation. The final build was not measured while other sessions kept the GPU busy for a whole run. The governor's behaviour on GPUs that are short of time is covered by the unit tests in `pacing.test.ts` and by a simulation with model GPUs. In that simulation a GPU that both saves power and is short of time still had about 4% of its own frames over 16.7 ms.
 
 ### Transparency checks
 
