@@ -238,6 +238,8 @@ class EngineDoc(BaseModel):
     health: EngineHealthOut
     selftest: Optional[SmokeTestOut] = None
     selftest_stale: bool
+    usable: bool = Field(description="The engine can be selected for a screen. Input and plan checks still apply.")
+    has_selftest: bool = Field(description="A diagnostic self-test exists for this engine.")
     verified: bool = Field(description="false for engines never run on a Ligandry computer: every claim carries 'Not verified'")
     blocked: Optional[Blocked] = None
     runtime_model: Literal["per_ligand", "batch"]

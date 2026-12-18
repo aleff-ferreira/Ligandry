@@ -61,7 +61,7 @@ export {
   type StepStatus,
   type WizardStepId,
 } from './model';
-export { applyCustom, applyPreset, editAllEngines, editEngine, isUsed, type DraftEngine } from './engineEdits';
+export { applyCustom, applyPreset, canSelectEngine, editAllEngines, editEngine, isUsed, type DraftEngine } from './engineEdits';
 export { applyJsonPatch, applyMergePatch, composePatches, deepEqual, diffLeaves, jsonPatchAsChange, type LeafChange, type PatchOp, type Plain } from './patch';
 export * as planFixtures from './fixtures';
 export { normalizeReceptor, targetDecisionsOf, type NormalizedChain, type NormalizedHetero, type NormalizedReceptor } from './receptor';

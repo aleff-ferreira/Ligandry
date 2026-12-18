@@ -4641,6 +4641,8 @@ export type components = {
                 id: string;
                 index_for_engine: number | null;
             }[];
+            /** @description A diagnostic self-test exists for this engine. */
+            has_selftest: boolean;
             health?: components["schemas"]["EngineHealth"];
             id: components["schemas"]["EngineId"];
             installed: boolean;
@@ -4693,6 +4695,8 @@ export type components = {
                 per_ligand_s: components["schemas"]["Range"] | null;
             };
             torsional_term_kcal_per_bond?: number | null;
+            /** @description The engine can be selected for a screen. Input and plan checks still apply. */
+            usable: boolean;
             verified?: boolean;
             version?: string | null;
         };

@@ -6,7 +6,7 @@ import type { Draft, EngineDoc, Plan } from '../../../shared/api';
 import { api, keys, STALE, unwrap } from '../../../shared/api';
 import type { FormPreset } from '../../../shared/form';
 import { copyCode } from '../../../shared/messages';
-import { deepEqual, defaultPresetOf, editEngine, isUsed, readEffectiveParams, textOrCopy, type DraftEngine, type Plain } from '../../../shared/plan';
+import { canSelectEngine, deepEqual, defaultPresetOf, editEngine, isUsed, readEffectiveParams, textOrCopy, type DraftEngine, type Plain } from '../../../shared/plan';
 import { ENGINE_KEY } from '../../../shared/ui';
 
 export type { DraftEngine };
@@ -31,7 +31,8 @@ export function sortEngines<T extends { id: string }>(list: readonly T[]): T[] {
 
 // ---- the description of an engine ------------------------------------------------------------------------------------------------------
 
-export const isReady = (doc: EngineDoc): boolean => doc.state === 'ready' || (doc.state === undefined && doc.installed);
+/** Only ready engines are recommended by default. Explicit choices use canSelectEngine. */
+export const isReady = (doc: EngineDoc): boolean => canSelectEngine(doc) && (doc.state === 'ready' || doc.state === undefined);
 
 /** The engine's own words for one line of its card: the final copy from the description, or its catalogue id read through the catalogue. */
 export function cardText(doc: EngineDoc, line: 'what' | 'protein' | 'molecule' | 'score' | 'reads', params?: Record<string, string | number>): string {

@@ -5,7 +5,7 @@
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ListChecks, Redo2, RotateCcw, Undo2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import type { Draft, EngineDoc } from '../api';
+import type { Draft } from '../api';
 import { engineSchemaQuery, enginesQuery, receptorQuery, type ReceptorChoices } from '../api';
 import { normalizeSchema, type NormalizedSchema } from '../form';
 import { announce } from '../lib';
@@ -14,14 +14,12 @@ import { Button, Popover, ResetButton } from '../ui';
 import { collectChanges, composeResets, settingMeta, type SettingChange } from './changes';
 import { useFlexibilityDefaultsFor } from './WhatIf';
 import { useDefaults } from './defaults';
-import { isUsed } from './engineEdits';
+import { canSelectEngine, isUsed } from './engineEdits';
 import { useHistory, useWizard } from './hooks';
 import { stepHref, type WizardStepId } from './model';
 import { applyReceptorChoices, restoreLabel, useReceptorEdits } from './receptorChoices';
 import { normalizeReceptor } from './receptor';
 import { SoftLink } from './SoftLink';
-
-const engineReady = (doc: EngineDoc): boolean => doc.state === 'ready' || (doc.state === undefined && doc.installed);
 
 /** The settings that differ from their defaults, from the draft, the engine descriptions, their schemas and the Plan. */
 export function useSettingChanges(open = false): { changes: SettingChange[]; draft: Draft | null; receptorId: string | null } {
@@ -36,7 +34,7 @@ export function useSettingChanges(open = false): { changes: SettingChange[]; dra
   const engines = useQuery(enginesQuery());
   const list = engines.data;
   const usedIds = (draft?.engines ?? []).filter(isUsed).map((e) => e.id);
-  const readyIds = usedIds.filter((id) => list?.some((e) => e.id === id && engineReady(e)));
+  const readyIds = usedIds.filter((id) => list?.some((e) => e.id === id && canSelectEngine(e)));
   const results = useQueries({ queries: readyIds.map((id) => engineSchemaQuery(id)) });
   const stamp = results.map((r) => r.dataUpdatedAt).join('|');
   const schemas = useMemo(() => {

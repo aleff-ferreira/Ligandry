@@ -8,7 +8,7 @@ import { asAppError, consensusPresetsQuery, engineSchemaQuery, enginesQuery, typ
 import { normalizePresets, normalizeSchema } from '../../../shared/form';
 import { formatList } from '../../../shared/lib';
 import { copy } from '../../../shared/messages';
-import { DecisionInbox, NaTzPanel, SoftLink, StepFrame, focusPlanField, openDecisions, useDecisionActions, useWizard, type PatchMeta } from '../../../shared/plan';
+import { DecisionInbox, NaTzPanel, SoftLink, StepFrame, canSelectEngine, focusPlanField, openDecisions, useDecisionActions, useWizard, type PatchMeta } from '../../../shared/plan';
 import { useFeature, useFixRunner, type MarginNotes } from '../../../shared/shell';
 import { Button, EmptyState, ErrorPanel, Skeleton } from '../../../shared/ui';
 import { EngineCard } from './EngineCard';
@@ -19,8 +19,7 @@ function EngineCardContainer({ engine, recommended }: { engine: EngineDoc; recom
   const { draft, patch, planApi } = useWizard();
   const { applyFix } = useDecisionActions();
   const runFix = useFixRunner(applyFix);
-  const ready = isReady(engine);
-  const schemaQuery = useQuery({ ...engineSchemaQuery(engine.id), enabled: ready });
+  const schemaQuery = useQuery({ ...engineSchemaQuery(engine.id), enabled: canSelectEngine(engine) });
   const schema = useMemo(() => (schemaQuery.data ? normalizeSchema(schemaQuery.data) : null), [schemaQuery.data]);
   const presets = useMemo(() => {
     const own = normalizePresets(engine.presets);

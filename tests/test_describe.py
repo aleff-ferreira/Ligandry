@@ -52,6 +52,8 @@ def test_every_engine_document_validates_against_the_contract(scratch):
         assert model.id == engine_id and model.schema_url == f"/api/engines/{engine_id}/schema"
         assert set(doc) == set(api_engines.EngineDoc.model_fields), "exactly the contract's fields, nothing undocumented"
         assert model.state in STATES and model.installed is False
+        assert model.usable is False
+        assert model.has_selftest == (model.id != "vina-gpu")
         assert model.health.ok is False and model.health.code == "E_NOT_INSTALLED"
         assert model.health.fixes and model.health.fixes[0].kind == "install"
         assert model.selftest is None and model.selftest_stale is False
@@ -390,6 +392,7 @@ def test_state_follows_health_and_the_recorded_selftest(scratch):
     exe = install_stub(scratch.prefix, "echo 'gnina v9.9 master:abc'")
     doc = build_doc(gnina, scratch.prefix, fake_system(), scratch.data)
     assert doc["installed"] is True and doc["state"] == "check_again" and doc["version"] == "v9.9"
+    assert doc["usable"] is True and doc["has_selftest"] is True
     assert doc["health"]["ok"] is True and doc["health"]["code"] is None and doc["health"]["version"] == "gnina v9.9 master:abc"
     write_record("gnina", "selftest", {"engine": "gnina", "ok": True, "finished_at": now(), "seconds": 4.1, "sentence": "Docked.",
                                        "device": {"name": "Fake GPU 0"}, "docking": {"seconds": 3.9}, "log_tail": []}, scratch.data)
@@ -406,6 +409,7 @@ def test_state_follows_health_and_the_recorded_selftest(scratch):
                                        "sentence": "Docked.", "device": {"name": "Fake GPU 0"}}, scratch.data)
     doc = build_doc(gnina, scratch.prefix, fake_system(), scratch.data)
     assert doc["state"] == "check_again" and doc["selftest_stale"] is True
+    assert doc["usable"] is True
     write_record("gnina", "selftest", {"engine": "gnina", "ok": True, "finished_at": now(), "seconds": 4.1, "sentence": "Docked.",
                                        "device": {"name": "Another GPU"}}, scratch.data)
     assert build_doc(gnina, scratch.prefix, fake_system(), scratch.data)["selftest_stale"] is True       # the GPU changed
@@ -413,6 +417,7 @@ def test_state_follows_health_and_the_recorded_selftest(scratch):
     write_record("gnina", "selftest", {"engine": "gnina", "ok": False, "finished_at": now(), "seconds": 1.0, "error": failed,
                                        "sentence": failed["title"], "log_tail": ["boom"]}, scratch.data)
     doc = build_doc(gnina, scratch.prefix, fake_system(), scratch.data)
+    assert doc["usable"] is False
     assert doc["state"] == "needs_repair" and doc["selftest"]["status"] == "failed" and doc["selftest"]["detail"] == "GNINA failed its self-test"
     install_stub(scratch.prefix, "echo 'gnina: error while loading shared libraries: libcudnn.so.9: cannot open shared object file' >&2; exit 127")
     doc = build_doc(gnina, scratch.prefix, fake_system(), scratch.data, refresh=True)

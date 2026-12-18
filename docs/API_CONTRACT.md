@@ -1078,6 +1078,8 @@ interface EngineDoc {
   version: string | null; state: EngineState                 // version: DynamicBind's is the commit its source folder is at (12 characters)
   health: EngineHealth                                       // 4.18
   selftest: SmokeTest | null; selftest_stale: boolean       // older than 7 days or environment changed
+  usable: boolean                                            // the engine can be selected, subject to the Plan
+  has_selftest: boolean                                      // false if no self-test exists, even with good health
   verified: boolean                                          // false for vina-gpu, boltz2, dynamicbind, cellgemma until measured here (every claim carries 'Not verified')
   blocked: { code: string; reason: string } | null           // DB-BLACKWELL (OD5), VG-NO-OPENCL
   runtime_model: 'per_ligand' | 'batch'
