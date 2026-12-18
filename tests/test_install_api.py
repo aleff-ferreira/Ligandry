@@ -699,7 +699,21 @@ def test_the_lock_round_trips_and_the_bundle_is_reserved(host):
 
 
 # ---- storage (4.13) ---------------------------------------------------------------------------------------------------------------
-def test_storage_lists_categories_cleans_only_ligandry_caches_and_sandboxes_the_chooser(host, tmp_path):
+@pytest.fixture
+def external_cache(tmp_path, monkeypatch):
+    """A small, real cache outside the prefix. Never walk the developer's package caches in a simulated host."""
+    home = tmp_path / "home"
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    monkeypatch.delenv("UV_CACHE_DIR", raising=False)
+    monkeypatch.delenv("CONDA_PKGS_DIRS", raising=False)
+    sample = home / ".cache" / "pip" / "archive"
+    sample.parent.mkdir(parents=True)
+    sample.write_bytes(b"external")
+    return sample
+
+
+def test_storage_lists_categories_cleans_only_ligandry_caches_and_sandboxes_the_chooser(host, tmp_path, external_cache):
     c = host("HF01")
     install_starter(c)
     prefix = Prefix(tmp_path / "prefix")
@@ -709,7 +723,8 @@ def test_storage_lists_categories_cleans_only_ligandry_caches_and_sandboxes_the_
     assert [x["id"] for x in doc["categories"]] == ["software", "caches", "maps", "molecule_sets", "targets", "screens", "logs", "exports"]
     caches = next(x for x in doc["categories"] if x["id"] == "caches")
     assert any(a["id"] == "caches.downloads" and a["frees_bytes"] >= 4096 for a in caches["actions"])
-    assert all(o["note"] == "not Ligandry's; shown for information only" for o in doc["other_caches"])
+    assert [(o["tool"], o["bytes"]) for o in doc["other_caches"]] == [("pip", len(b"external"))]
+    assert doc["other_caches"][0]["note"] == "not Ligandry's; shown for information only"
     r = c.post("/api/storage/clean", json={"actions": ["nope"], "preview": True})
     assert r.status_code == 422
     r = c.post("/api/storage/clean", json={"actions": ["caches.downloads"], "preview": True})
@@ -717,6 +732,7 @@ def test_storage_lists_categories_cleans_only_ligandry_caches_and_sandboxes_the_
     r = c.post("/api/storage/clean", json={"actions": ["caches.downloads"], "preview": False})
     assert r.status_code == 202 and r.json()["kind"] == "storage.clean"
     assert wait_job(c, r.json()["job_id"])["status"] == "finished" and not prefix.downloads_dir.exists()
+    assert external_cache.read_bytes() == b"external"
     (tmp_path / "data").mkdir(exist_ok=True)
     (tmp_path / "data" / "mol.smi").write_text("CCO ethanol\n")
     r = c.get("/api/storage/browse", params={"root": "data", "path": ""})
@@ -762,7 +778,7 @@ def test_a_part_a_running_screen_uses_is_not_removed_repaired_or_rebuilt_under_i
     assert r.status_code == 202 and wait_job(c, r.json()["job_id"])["status"] == "finished"
 
 
-def test_storage_does_not_offer_what_a_running_install_or_screen_is_using(host, tmp_path, monkeypatch):
+def test_storage_does_not_offer_what_a_running_install_or_screen_is_using(host, tmp_path, monkeypatch, external_cache):
     """F126 through the API: the list of actions follows what runs now, and a request for a busy one is a 422 that says why."""
     from ligandry.api import runstate
 
@@ -779,17 +795,30 @@ def test_storage_does_not_offer_what_a_running_install_or_screen_is_using(host, 
         return {a["id"] for cat in c.get("/api/storage").json()["categories"] for a in cat["actions"]}
 
     assert {"caches.downloads", "maps.unused"} <= offered()
-    ref, _ = start(c)                                                                      # an installation runs
-    assert "caches.downloads" not in offered() and "maps.unused" in offered()
-    r = c.post("/api/storage/clean", json={"actions": ["caches.downloads"], "preview": True})
-    assert r.status_code == 422 and "while an installation runs" in r.json()["error"]["cause"]
-    c.post(f"/api/install/{ref['install_id']}/cancel", json={"mode": "stop_and_clean"})
-    wait_status(c, ref["install_id"], {"finished"})
+    ref, _ = start(c)
+    install_id = ref["install_id"]
+    try:
+        assert "caches.downloads" not in offered()
+        # Keep the real installer and its lock alive across the requests, even on a slow CI machine.
+        assert c.post(f"/api/install/{install_id}/pause", json={}).status_code == 202
+        wait_status(c, install_id, {"paused"})
+        available = offered()
+        assert "caches.downloads" not in available and "maps.unused" in available
+        for preview in (True, False):
+            r = c.post("/api/storage/clean", json={"actions": ["caches.downloads"], "preview": preview})
+            assert r.status_code == 422 and "while an installation runs" in r.json()["error"]["cause"]
+        assert (prefix.downloads_dir / "gnina.tar.gz.part").read_bytes() == b"partial"
+    finally:
+        c.post(f"/api/install/{install_id}/cancel", json={"mode": "stop_and_clean"})
+        wait_status(c, install_id, {"finished"})
     assert "caches.downloads" in offered()
     monkeypatch.setitem(runstate._ACTIVE, "aaaaaaaaaaaa", object())                         # a screen runs
     assert "maps.unused" not in offered() and "caches.downloads" in offered()
-    r = c.post("/api/storage/clean", json={"actions": ["maps.unused"], "preview": True})
-    assert r.status_code == 422 and "while a screen runs" in r.json()["error"]["cause"]
+    for preview in (True, False):
+        r = c.post("/api/storage/clean", json={"actions": ["maps.unused"], "preview": preview})
+        assert r.status_code == 422 and "while a screen runs" in r.json()["error"]["cause"]
+    assert (old / "meta.json").read_text() == "{}"
+    assert external_cache.read_bytes() == b"external"
 
 
 # ---- doctor (4.14) -----------------------------------------------------------------------------------------------------------------
