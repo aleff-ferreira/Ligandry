@@ -11,7 +11,7 @@ import { NewEnginesPage } from './NewEnginesPage';
 
 const ok = <T,>(data: T) => ({ data, error: undefined, response: new Response(null, { status: 200 }) }) as never;
 
-async function mountEngines(draft: Draft) {
+async function mountEngines(draft: Draft, engines = f.engineList()) {
   window.scrollTo = (() => undefined) as typeof window.scrollTo;
   let stored = draft;
   const plan = f.planDoc({ draft_id: draft.id, draft_hash: draft.draft_hash });
@@ -28,10 +28,10 @@ async function mountEngines(draft: Draft) {
     },
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } } });
-  client.setQueryData(keys.engines(), f.engineList());
+  client.setQueryData(keys.engines(), engines);
   client.setQueryData(keys.defaults(), f.defaultsDoc());
   vi.spyOn(api, 'GET').mockImplementation((async (path: string, init?: { params?: { path?: { id?: string } } }) => {
-    if (path === '/api/engines') return ok(f.engineList());
+    if (path === '/api/engines') return ok(engines);
     if (path === '/api/engines/{id}/schema') return ok(f.engineSchema(init?.params?.path?.id === 'gnina' ? 'gnina' : 'autodock-gpu'));
     if (path === '/api/devices') return ok({ devices: [] });
     return ok({});
@@ -93,6 +93,20 @@ describe('NEW.ENGINES margin note Use this (F161)', () => {
     await useThis();
     await waitFor(() => expect(entries()).toEqual([['autodock-gpu', true], ['gnina', true]]));
     expect((wizard.getState().effective?.engines ?? []).map((e) => e.preset)).toEqual(['balanced', 'balanced']);
+  });
+
+  it('writes an eligible manual choice to the draft without adding it to the recommendation', async () => {
+    await mountEngines(f.draftDoc({ engines: [] }), f.engineList({
+      'vina-gpu': { installed: true, state: 'check_again', usable: true, has_selftest: false, health: f.engineDoc('gnina').health },
+    }));
+    const boxes = await screen.findAllByRole('checkbox', { name: /Use this engine/ });
+    const vina = boxes.find((box) => box.closest('[data-engine-card="vina-gpu"]')) as HTMLButtonElement;
+    expect(vina.getAttribute('aria-checked')).toBe('false');
+    await useThis();
+    await waitFor(() => expect(entries()).toEqual([['autodock-gpu', true], ['gnina', true]]));
+    act(() => vina.click());
+    await waitFor(() => expect(entries()).toEqual([['autodock-gpu', true], ['gnina', true], ['vina-gpu', true]]));
+    expect(screen.getByText('No self-test')).not.toBeNull();
   });
 
   it('switching an engine card on in a draft that lists none adds it with the preset it recommends too', async () => {

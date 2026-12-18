@@ -93,6 +93,33 @@ describe('AC-NEW.ENGINES-01: a preset shows its values; editing one turns the ch
   });
 });
 
+describe('explicit choices when a self-test is unavailable or out of date', () => {
+  it('can switch Vina-GPU on without implying a self-test or verification', async () => {
+    const engine = f.engineDoc('vina-gpu', { installed: true, state: 'check_again', usable: true, has_selftest: false, health: f.engineDoc('gnina').health });
+    render(<Harness engine={engine} recommended={false} initial={f.draftEngine('vina-gpu', { use: false })} schema={null} presets={[]} />);
+    const use = screen.getByRole('checkbox', { name: 'Use this engine' }) as HTMLButtonElement;
+    expect(use.getAttribute('aria-checked')).toBe('false');
+    expect(use.disabled).toBe(false);
+    await userEvent.click(use);
+    expect(use.getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByText('No self-test')).not.toBeNull();
+    expect(document.querySelector('[data-not-verified]')).not.toBeNull();
+    expect(screen.queryByText('Recommended for this computer')).toBeNull();
+    expect(document.querySelector('[data-engine-unavailable]')).toBeNull();
+  });
+
+  it('keeps a stale check visible when the engine is selected before creating a draft', async () => {
+    const engine = f.engineDoc('gnina', { state: 'check_again', selftest_stale: true });
+    render(<Harness engine={engine} recommended={false} initial={f.draftEngine('gnina')} noDraft />);
+    const use = screen.getByRole('checkbox', { name: 'Use this engine' }) as HTMLButtonElement;
+    expect(use.getAttribute('aria-checked')).toBe('false');
+    await userEvent.click(use);
+    expect(use.getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByText('Check again')).not.toBeNull();
+    expect(screen.queryByText('No self-test')).toBeNull();
+  });
+});
+
 describe('AC-NEW.ENGINES-03: Vina-GPU, Boltz-2 and DynamicBind show Not verified and no time estimate', () => {
   it.each(['vina-gpu', 'boltz2', 'dynamicbind'] as const)('%s says Not verified and prints no time', (id) => {
     const engine = f.engineDoc(id);
@@ -255,7 +282,7 @@ describe('AC-NEW-04: every disabled control of a card says why, in text', () => 
   it('shows a ready engine the server blocks with its checkbox disabled and the server reason beside it', () => {
     const blocked = { code: 'AD-NO-DEVICE', reason: 'AutoDock-GPU needs a graphics card, and none is available.' };
     render(<Harness engine={f.engineDoc('autodock-gpu', { blocked })} initial={f.draftEngine('autodock-gpu', { use: false })} />);
-    const use = screen.getByRole('checkbox', { name: 'Use this engine' }) as HTMLInputElement;
+    const use = screen.getByRole('checkbox', { name: 'Use this engine' }) as HTMLButtonElement;
     expect(use.disabled).toBe(true);
     expect(screen.getByText('AutoDock-GPU needs a graphics card, and none is available.')).not.toBeNull();
     expect(unexplainedDisabledControls(document.body)).toEqual([]);

@@ -1,10 +1,18 @@
 // The edits of an engine's entry in the draft, as pure functions (UX_SPEC 4.4). They live here, not in the page, because the
 // settings tray resets an engine's values from any step, and a page's code may not be imported by another (10.3 rule 4).
-import type { Draft } from '../api';
+import type { Draft, EngineDoc } from '../api';
 import type { FormPreset } from '../form';
 import type { Plain } from './patch';
 
 export type DraftEngine = Draft['engines'][number];
+
+/** A server can permit an explicit choice while still asking for a diagnostic.
+ * Older servers only exposed readiness. Keep their conservative behaviour. */
+export function canSelectEngine(doc: EngineDoc): boolean {
+  if (doc.usable === false) return false;
+  if (doc.state === 'ready' || doc.state === undefined) return doc.installed;
+  return doc.usable === true && doc.installed && (doc.state === 'check_again' || doc.state === 'update_available');
+}
 
 /** An engine entry in the draft is in use unless it says `use: false`. */
 export const isUsed = (entry: Pick<DraftEngine, 'use'> | undefined | null): boolean => Boolean(entry) && entry?.use !== false;

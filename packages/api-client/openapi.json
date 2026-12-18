@@ -28433,6 +28433,14 @@
           "selftest_stale": {
             "type": "boolean"
           },
+          "usable": {
+            "type": "boolean",
+            "description": "The engine can be selected for a screen. Input and plan checks still apply."
+          },
+          "has_selftest": {
+            "type": "boolean",
+            "description": "A diagnostic self-test exists for this engine."
+          },
           "verified": {
             "type": "boolean"
           },
@@ -28751,7 +28759,9 @@
           "component",
           "capabilities",
           "installed",
-          "message"
+          "message",
+          "usable",
+          "has_selftest"
         ]
       },
       "XLigandryProperty": {

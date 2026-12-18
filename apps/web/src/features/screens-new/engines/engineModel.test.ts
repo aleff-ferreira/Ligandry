@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { normalizePresets } from '../../../shared/form';
-import { planFixtures as f } from '../../../shared/plan';
+import { canSelectEngine, planFixtures as f } from '../../../shared/plan';
 import { applyCustom, applyPreset, blockedOf, cardText, catalogueKey, editAllEngines, editEngine, effectiveValues, isReady, isUsed, presetState, readDevices, seedOf, shellJoin, sortEngines, readyEnginesChange, recommendedFirst } from './engineModel';
 
 const presets = normalizePresets(f.AD_PRESETS);
@@ -15,6 +15,19 @@ describe('the order and the state of the cards (UX_SPEC 4.4)', () => {
     expect(isReady(f.engineDoc('autodock-gpu'))).toBe(true);
     expect(isReady(f.engineDoc('vina-gpu'))).toBe(false);
     expect(isReady(f.engineDoc('autodock-gpu', { state: 'needs_repair', installed: true }))).toBe(false);
+  });
+
+  it('reserves non-ready states for explicit choices permitted by the server', () => {
+    for (const state of ['check_again', 'update_available'] as const) {
+      const engine = f.engineDoc('gnina', { state, usable: true });
+      expect(isReady(engine)).toBe(false);
+      expect(canSelectEngine(engine)).toBe(true);
+      expect(canSelectEngine({ ...engine, installed: false })).toBe(false);
+      expect(canSelectEngine({ ...engine, usable: false })).toBe(false);
+      expect(canSelectEngine({ ...engine, usable: undefined } as unknown as typeof engine)).toBe(false);
+    }
+    expect(canSelectEngine(f.engineDoc('gnina', { state: 'needs_repair', usable: true }))).toBe(false);
+    expect(isReady(f.engineDoc('gnina', { usable: false }))).toBe(false);
   });
 
   it('calls an entry of the draft used unless it says use: false', () => {

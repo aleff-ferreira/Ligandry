@@ -99,6 +99,8 @@ export function engineDoc(id: EngineKey, overrides: Partial<EngineDoc> = {}): En
     component: id,
     capabilities: [],
     installed: ready,
+    usable: overrides.state === undefined ? ready : overrides.state === 'ready' || overrides.state === 'check_again' || overrides.state === 'update_available',
+    has_selftest: id !== 'vina-gpu',
     message: '',
     version: ready ? (id === 'gnina' ? '1.3.3' : '1.6.0') : null,
     state: ready ? 'ready' : 'not_installed',

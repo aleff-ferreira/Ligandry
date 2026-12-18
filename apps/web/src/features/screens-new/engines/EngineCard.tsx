@@ -7,7 +7,7 @@ import type { EngineDoc, Fix } from '../../../shared/api';
 import { ManagedList, SchemaForm, defaultValues, visibleFields, type FieldBaseline, type FormField, type FormPreset, type NormalizedSchema } from '../../../shared/form';
 import { NBSP, formatAbsolute, formatCount, formatDecimal, formatRelative } from '../../../shared/lib';
 import { copy, copyCode, hasCopy } from '../../../shared/messages';
-import { Disclosure, NoticeRow, PriceTag, QuantityFigure, SoftLink, WhatIfCompare, WhyNot, formatSettingValue, planField, readEffectiveParams, settingMeta, type PatchMeta, type Plain } from '../../../shared/plan';
+import { Disclosure, NoticeRow, PriceTag, QuantityFigure, SoftLink, WhatIfCompare, WhyNot, canSelectEngine, formatSettingValue, planField, readEffectiveParams, settingMeta, type PatchMeta, type Plain } from '../../../shared/plan';
 import { useUiStore } from '../../../shared/shell';
 import { AdvancedPanel, Button, Checkbox, CodeBlock, EngineChip, EvidenceChip, Popover, StatusPill, Tag, TextField, cn, type ChangedItem, type ProvenanceKind, type StateKind } from '../../../shared/ui';
 import { applyCustom, applyPreset, blockedOf, cardText, catalogueKey, editEngine, effectiveValues, isReady, isUsed, presetState, shellJoin, stateWord, type DraftEngine, type PlanEngine } from './engineModel';
@@ -176,6 +176,8 @@ export function EngineCard({ engine, draftEngine, planEngine, planCurrent, schem
   const expert = useUiStore((s) => s.expertControls);
   const workbench = useUiStore((s) => s.appearance.layout === 'workbench');
   const ready = isReady(engine);
+  const selectable = canSelectEngine(engine);
+  const noSelfTest = engine.state === 'check_again' && engine.has_selftest === false;
   // With no draft yet the card shows the recommendation, and a first click shows at once while the draft is being created.
   const [provisionalUse, setProvisionalUse] = useState<boolean | null>(null);
   const use = noDraft ? (provisionalUse ?? ready) : isUsed(draftEngine);
@@ -242,7 +244,9 @@ export function EngineCard({ engine, draftEngine, planEngine, planCurrent, schem
 
   let status: ReactNode;
   if (!ready) {
-    status = <StatusPill kind={stateKind} word={stateWord(engine.state)} />;
+    status = noSelfTest
+      ? <StatusPill kind="info" word={copy('engines.state.no_selftest')} />
+      : <StatusPill kind={stateKind} word={stateWord(engine.state)} />;
   } else {
     status = (
       <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -290,7 +294,7 @@ export function EngineCard({ engine, draftEngine, planEngine, planCurrent, schem
         </p>
       ) : null}
 
-      {!ready ? (
+      {!selectable ? (
         <div className="space-y-2" data-engine-unavailable="">
           {blocked ? <WhyNot id={`${uid}-blocked`} reason={blocked.reason} fix={{ label: copy('ui.action.see_why'), href: `/engines/${engine.id}` }} /> : null}
           {unhealthy ? (

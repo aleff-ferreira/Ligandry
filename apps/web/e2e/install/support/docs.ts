@@ -364,6 +364,8 @@ export function engineDoc(id: string, name: string, over: Partial<EngineDoc> = {
     component: id,
     capabilities: [],
     installed: true,
+    usable: true,
+    has_selftest: id !== 'vina-gpu',
     message: null,
     state: 'ready',
     version: '1.6.0',

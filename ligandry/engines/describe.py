@@ -364,7 +364,7 @@ def build_doc(engine: "Engine", prefix: Path, system: Optional["SystemInfo"] = N
         "id": engine.id, "name": engine.name, "component": engine.component, "capabilities": sorted(engine.capabilities),
         "installed": status.installed, "message": status.message,
         "version": _version(engine, health, selftest_rec, limits),
-        "state": ready.state,
+        "state": ready.state, "usable": ready.usable, "has_selftest": has_selftest(engine.id),
         "health": health.public(),
         "selftest": smoke_test(engine, selftest_rec), "selftest_stale": ready.selftest_stale,
         "verified": not unverified,
