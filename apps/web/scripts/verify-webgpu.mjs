@@ -264,6 +264,14 @@ try {
       // is read. A million crowded pixels are more work between the two readings than four thousand sparse ones, and
       // the cost is that work, the hand-over and the 3 ms of the browser, unless the answer itself came sooner.
       const clock = { queries: !!renderer.clock };
+      // The readings are resolved into a small buffer of their own. Chromium before 149 works over the whole buffer
+      // they are resolved into and refuses a large one with an error, which this browser would not show.
+      const resolved = [];
+      const { resolveQuerySet } = globalThis.GPUCommandEncoder.prototype;
+      globalThis.GPUCommandEncoder.prototype.resolveQuerySet = function (set, first, count, buffer, offset) {
+        resolved.push(buffer.size);
+        return resolveQuerySet.call(this, set, first, count, buffer, offset);
+      };
       if (direct && renderer.clock) {
         const large = { ...frame, width: 1024, height: 1024 };
         const time = async (view, parts, radius) => {
@@ -282,12 +290,15 @@ try {
         clock.sparseMs = await time(frame, short, .4);
         clock.crowdedMs = await time(large, ids, 9);
         if (!(clock.crowdedMs > clock.sparseMs)) throw Error('The clock read no more work for a crowded picture: ' + JSON.stringify(clock));
+        clock.resolvedInto = Math.max(...resolved);
+        if (resolved.length < 16 || clock.resolvedInto > 256) throw Error('The readings were resolved into a buffer of ' + clock.resolvedInto + ' bytes');
         // Back to the settled picture that was on screen, so that what follows finds the storage and the set it left.
         scene(short);
         renderer.draw(turned(.7), { refined: true });
         await renderer.ready;
         if (lost) throw Error('Unexpected WebGPU error with the clock');
-      } else if (costs.some(({ gpu }) => gpu !== undefined)) throw Error('A reading of a clock that is not there: ' + JSON.stringify(costs));
+      } else if (costs.some(({ gpu }) => gpu !== undefined) || resolved.length) throw Error('A reading of a clock that is not there: ' + JSON.stringify({ costs, resolved }));
+      globalThis.GPUCommandEncoder.prototype.resolveQuerySet = resolveQuerySet;
       renderer.onCost = undefined;
       // The lit reference has an opaque depth discontinuity through the
       // centre. A tiled resolve must see the same neighbour normals and

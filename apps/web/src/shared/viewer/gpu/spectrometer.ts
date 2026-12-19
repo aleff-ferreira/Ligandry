@@ -143,9 +143,7 @@ type Optics = Awaited<ReturnType<typeof compile>>;
 function shelves(d: GPUDevice, pipes: Optics, pixels: number) {
   const make = (size: number, usage: number) => d.createBuffer({ size, usage });
   const uniforms = Array.from({ length: samples }, () => make(uniformBytes, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST));
-  // The heads also take the two readings of the GPU's clock once a frame's passes are done with them (`show`), at
-  // byte 256: so they are never shorter than 272 bytes.
-  const lists = make(Math.max(272, (pixels + 1) * 4), GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC | GPUBufferUsage.QUERY_RESOLVE);
+  const lists = make((pixels + 1) * 4, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC);
   // One sample at a time. Reserve three fragments per pixel, at least
   // 256 KiB, and replay crowded tiles before publishing a frame.
   const slots = Math.min(Math.max(16_384, pixels * 3), Math.floor(d.limits.maxStorageBufferBindingSize / 16));
@@ -211,8 +209,11 @@ export class Spectrometer {
   onCost?: (ms: number, pixels: number) => void;
   /** The GPU's own time over the frame last told of, where its clock was read. Kept in development only, for scripts/verify-webgpu.mjs. */
   declare gpu?: number;
-  // The GPU's own clock, where the device has one: two readings of it.
+  // The GPU's own clock, where the device has one: two readings of it, and the 16 bytes they are resolved into. A
+  // buffer of their own, and no larger: Chromium before 149 works over the whole buffer that readings are resolved
+  // into, and refuses one of more than about eight megabytes, which the list heads of a large view are.
   private readonly clock?: GPUQuerySet;
+  private readonly solved?: GPUBuffer;
   private readonly parts = new Map<string, Batch[]>();
   private store?: ReturnType<typeof shelves>;
   // The pictures of the settled frame, and those of a view in motion.
@@ -247,7 +248,10 @@ export class Spectrometer {
   ) {
     this.maxTargetSize = Math.min(device.limits.maxTextureDimension2D, 4096);
     this.bilinear = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
-    if (device.features.has('timestamp-query')) this.clock = device.createQuerySet({ type: 'timestamp', count: 2 });
+    if (device.features.has('timestamp-query')) {
+      this.clock = device.createQuerySet({ type: 'timestamp', count: 2 });
+      this.solved = device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC });
+    }
     void device.lost.then(() => this.fail());
     device.addEventListener('uncapturederror', () => this.fail());
   }
@@ -541,10 +545,9 @@ export class Spectrometer {
     if (!draft) encoder.copyBufferToBuffer(s.lists, 0, read, 0, 4);
     if (querySet) {
       // Frames run in the order they are handed over, so one pair of readings serves every frame in flight: each
-      // copies its own out before the next one writes. They pass through the heads of the lists, which this frame's
-      // passes have done with and the next frame clears.
-      encoder.resolveQuerySet(querySet, 0, 2, s.lists, 256);
-      encoder.copyBufferToBuffer(s.lists, 256, read, stampsAt, 16);
+      // copies its own out before the next one writes.
+      encoder.resolveQuerySet(querySet, 0, 2, this.solved!, 0);
+      encoder.copyBufferToBuffer(this.solved!, 0, read, stampsAt, 16);
     }
     d.queue.submit([encoder.finish()]);
     const sent = performance.now() - start;
