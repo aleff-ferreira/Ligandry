@@ -443,6 +443,47 @@ Chromium 156 on this workstation offers WebGPU and timestamp queries without tha
 
 The laptop view in full screen is the heaviest view measured, and with the clock it sits at the edge of the last rule: its answers come late often enough to reach the count of 24 now and then. In the three runs of a minute in these tables it was drawn below full size for 0%, 2% and 26% of the frames, for between a fraction of a second and seven seconds at a time, and showed 59.94 to 60.02 frames a second. The live build drew it below full size for 84 to 100% of the frames.
 
+**After the correction to where the readings are resolved**
+
+The runs above used a build that resolved the two readings into the list heads of the frame. It was corrected afterwards, because Chromium before 149 refuses that for a large view (see "Frame pacing"). The corrected build resolves them into 16 bytes of their own and differs in nothing else. It was run once more against release `c8b80f2`: the eight views in a window, three of the slower-GPU cases and two views without a window.
+
+| View | Renderer | Build | Shown per second | Slowest second | Seconds under 58 | Time until the browser said the frame was finished, p50 (ms) | p95 | GPU's own time, p50 (ms) | p95 | Motion scale, median (lowest) | Frames below full size | Other programs on the GPU, mean (most in a second) | GPU clock (MHz) |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Desktop, 1920 × 1080 at 1×, full screen, probe | WebGPU | Before the clock (`c8b80f2`) | 59.95 | 56 | 1 of 59 | 12.7 | 16.1 | 3.1 | 5.1 | 0.94 (0.67) | 99% | 0% (0%) | 315 |
+| Desktop, 1920 × 1080 at 1×, full screen, probe | WebGPU | Corrected | 59.99 | 58 | 0 of 59 | 10.8 | 18.2 | 2.7 | 6.2 | 1 (1) | 0% | 0% (0%) | 675 |
+| Desktop, 1920 × 1080 at 1×, in the page, backbone | WebGPU | Before the clock (`c8b80f2`) | 59.95 | 56 | 1 of 59 | 13.8 | 15.2 | 0.8 | 0.9 | 1 (0.73) | 3% | 0% (0%) | 210 |
+| Desktop, 1920 × 1080 at 1×, in the page, backbone | WebGPU | Corrected | 60.00 | 59 | 0 of 59 | 13.9 | 15.0 | 0.8 | 0.9 | 1 (1) | 0% | 0% (0%) | 210 |
+| Desktop, 1920 × 1080 at 1×, in the page, probe | WebGPU | Before the clock (`c8b80f2`) | 59.94 | 55 | 1 of 59 | 10.9 | 13.1 | 1.3 | 2.1 | 1 (1) | 0% | 0% (0%) | 210 |
+| Desktop, 1920 × 1080 at 1×, in the page, probe | WebGPU | Corrected | 60.00 | 59 | 0 of 59 | 10.9 | 13.2 | 1.3 | 2.3 | 1 (1) | 0% | 0% (0%) | 210 |
+| Laptop, 1440 × 900 at 2×, full screen, probe | WebGPU | Before the clock (`c8b80f2`) | 59.94 | 57 | 1 of 59 | 11.5 | 18.4 | 3.2 | 9.3 | 0.74 (0.34) | 65% | 0% (0%) | 405 |
+| Laptop, 1440 × 900 at 2×, full screen, probe | WebGPU | Corrected | 60.00 | 59 | 0 of 59 | 15.9 | 23.4 | 8.3 | 9.7 | 1 (0.64) | 10% | 0% (0%) | 855 |
+| Laptop, 1440 × 900 at 2×, in the page, probe | WebGPU | Before the clock (`c8b80f2`) | 60.00 | 59 | 0 of 59 | 12.4 | 15.6 | 4.9 | 5.5 | 0.83 (0.66) | 94% | 0% (0%) | 285 |
+| Laptop, 1440 × 900 at 2×, in the page, probe | WebGPU | Corrected | 59.74 | 58 | 0 of 59 | 12.9 | 24.2 | 3.8 | 8.2 | 1 (1) | 0% | 0% (0%) | 780 |
+| Tablet, 820 × 1180 at 2×, in the page, probe, CPU 2× slower | WebGPU | Before the clock (`c8b80f2`) | 60.00 | 59 | 0 of 59 | 10.9 | 13.5 | 4.5 | 5.0 | 1 (1) | 0% | 0% (0%) | 210 |
+| Tablet, 820 × 1180 at 2×, in the page, probe, CPU 2× slower | WebGPU | Corrected | 60.02 | 59 | 0 of 59 | 10.9 | 12.9 | 4.5 | 5.0 | 1 (1) | 0% | 0% (0%) | 210 |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower | WebGPU | Before the clock (`c8b80f2`) | 59.97 | 59 | 0 of 59 | 6.9 | 9.1 | 1.5 | 1.6 | 1 (1) | 0% | 0% (0%) | 210 |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower | WebGPU | Corrected | 60.00 | 59 | 0 of 59 | 8.1 | 9.6 | 1.5 | 1.7 | 1 (1) | 0% | 0% (0%) | 210 |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower | WebGL 2 | Before the clock (`c8b80f2`) | 60.00 | 59 | 0 of 59 | 5.9 | 7.3 | – | – | 1 (1) | 0% | 0% (0%) | 210 |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower | WebGL 2 | Corrected | 60.02 | 59 | 0 of 59 | 4.4 | 7.3 | – | – | 1 (1) | 0% | 0% (0%) | 210 |
+
+| View | Steps for each pixel | Build | Shown per second | Slowest second | Seconds under 58 | Time until the browser said the frame was finished, p50 (ms) | p95 | GPU's own time, p50 (ms) | p95 | Motion scale, median (lowest) | Frames below full size | Other programs on the GPU, mean (most in a second) | GPU clock (MHz) |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Desktop, 1920 × 1080 at 1×, in the page, probe | 16,000 | Before the clock (`c8b80f2`) | 59.79 | 56 | 1 of 59 | 24.1 | 26.4 | 8.1 | 8.8 | 0.6 (0.6) | 100% | 0% (0%) | 885 |
+| Desktop, 1920 × 1080 at 1×, in the page, probe | 16,000 | Corrected | 59.24 | 56 | 5 of 59 | 20.0 | 28.4 | 8.2 | 9.8 | 0.6 (0.6) | 100% | 0% (0%) | 885 |
+| Desktop, 1920 × 1080 at 1×, in the page, probe | 30,000 | Before the clock (`c8b80f2`) | 50.02 | 47 | 58 of 59 | 31.9 | 43.9 | 12.7 | 13.4 | 0.6 (0.6) | 100% | 0% (0%) | 1065 |
+| Desktop, 1920 × 1080 at 1×, in the page, probe | 30,000 | Corrected | 49.20 | 47 | 59 of 59 | 32.5 | 44.4 | 12.8 | 13.4 | 0.6 (0.6) | 99% | 0% (0%) | 1065 |
+| Laptop, 1440 × 900 at 2×, full screen, probe | 8,000 | Before the clock (`c8b80f2`) | 57.17 | 27 | 8 of 59 | 15.0 | 23.9 | 6.3 | 7.1 | 0.3 (0.3) | 95% | 0% (0%) | 720 |
+| Laptop, 1440 × 900 at 2×, full screen, probe | 8,000 | Corrected | 59.92 | 54 | 1 of 59 | 15.8 | 22.3 | 6.5 | 9.1 | 0.37 (0.3) | 100% | 0% (0%) | 780 |
+
+| View | Renderer | Build | Shown per second | Slowest second | Seconds under 58 | Time until the browser said the frame was finished, p50 (ms) | p95 | GPU's own time, p50 (ms) | p95 | Motion scale, median (lowest) | Frames below full size | Other programs on the GPU, mean (most in a second) | GPU clock (MHz) |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Laptop, 1440 × 900 at 2×, full screen, probe | WebGPU | Before the clock (`c8b80f2`) | 60.00 | 59 | 0 of 59 | 12.0 | 14.6 | 8.9 | 10.2 | 1 (0.75) | 2% | 0% (0%) | 832 |
+| Laptop, 1440 × 900 at 2×, full screen, probe | WebGPU | Corrected | 60.02 | 59 | 0 of 59 | 12.0 | 14.1 | 8.3 | 9.6 | 1 (1) | 0% | 0% (0%) | 795 |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower | WebGPU | Before the clock (`c8b80f2`) | 60.02 | 59 | 0 of 59 | 6.5 | 8.1 | 1.5 | 2.6 | 1 (1) | 0% | 0% (0%) | 210 |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower | WebGPU | Corrected | 60.02 | 59 | 0 of 59 | 6.5 | 7.7 | 1.5 | 1.7 | 1 (1) | 0% | 0% (0%) | 210 |
+
+In the window the corrected build showed 59.97 frames a second over the eight views with 0 of 472 seconds under 58 frames, and the release before the clock 59.97 with 4. A view was below full size for 1% of its frames or more in 1 of the corrected build's eight runs (0 to 10% in the three heaviest views) and in 4 of the other's (65 to 99%). On the three slower-GPU cases the two showed 56.12 and 55.66 frames a second, with 65 and 67 of 177 seconds under 58. Without a window both showed 60.00 to 60.02 frames a second, with 0% (corrected) and 0 to 2% (before the clock) of the frames below full size.
+
 **Not measured**
 
 The window was on a virtual X display, not on a monitor: how a browser on a real display times its answers was not measured, and neither was any display other than 60 Hz. No phone, tablet, laptop or integrated GPU was measured, no browser other than Chromium 156, and no device whose timestamp queries are missing, coarse or wrong. The slower GPU is an emulation on the workstation's own card. The runs with another program on the GPU were not repeated with this build, except where a run notes one in its row.
