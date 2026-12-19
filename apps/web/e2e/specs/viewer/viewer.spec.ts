@@ -55,6 +55,60 @@ async function settle(page: Page, quietMs = 1500): Promise<number> {
 }
 
 /**
+ * Counts the animation frames the viewer has asked for and has not been given yet, for `atRest`. Call it before the page is opened.
+ */
+async function countFramesAsked(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const waiting = new Set<number>();
+    const ask = window.requestAnimationFrame.bind(window);
+    const cancel = window.cancelAnimationFrame.bind(window);
+    window.requestAnimationFrame = (callback) => {
+      // Only the viewer's own frames count. The rest of the page animates on its own account.
+      if (!/webgl-viewer|spectrometer|shared\/viewer\//.test(new Error().stack ?? '')) return ask(callback);
+      const id = ask((now) => {
+        waiting.delete(id);
+        callback(now);
+      });
+      waiting.add(id);
+      return id;
+    };
+    window.cancelAnimationFrame = (id) => {
+      waiting.delete(id);
+      cancel(id);
+    };
+    (window as unknown as { __viewerFramesAsked: () => number }).__viewerFramesAsked = () => waiting.size;
+  });
+}
+
+/**
+ * Waits until the viewer is at rest: it waits for no animation frame and has drawn none for a while. The quiet period of `settle`
+ * alone does not say so on a slow runner. The frames of a glide drawn in software can come more than five seconds apart there,
+ * while the glide's clock advances at most 50 ms a frame. The run of 2026-12-19 on `main` failed specs that way (frames drawn
+ * after the "rest", a view still on its way Home after half a minute) on a runner that took about one and a half times as long for
+ * the other specs as the one that had passed them the day before. Needs `countFramesAsked`.
+ */
+async function atRest(page: Page, quietMs = 1500): Promise<number> {
+  const look = (): Promise<[number, number]> =>
+    stage(page).evaluate((node) => [
+      Number(node.getAttribute('data-frame') ?? '0'),
+      (window as unknown as { __viewerFramesAsked: () => number }).__viewerFramesAsked(),
+    ]);
+  let [last] = await look();
+  let since = Date.now();
+  // A glide is some twenty frames. A spec has three minutes on CI, and a hang should still show soon on a development machine.
+  const until = since + (process.env.CI ? 100_000 : 20_000);
+  while (Date.now() < until) {
+    await page.waitForTimeout(100);
+    const [now, asked] = await look();
+    if (now !== last || asked > 0) {
+      last = now;
+      since = Date.now();
+    } else if (Date.now() - since >= quietMs && now > 0) return now;
+  }
+  return last;
+}
+
+/**
  * What the canvas shows: how many distinct colours, and how many pixels sit on an edge (a step of colour to the pixel on the
  * right). A blank stage has the faint graticule and a gradient, so almost no hard edges; atoms and tubes make thousands.
  */
@@ -168,6 +222,7 @@ test.describe('the 3D viewer', () => {
   });
 
   test('the keyboard still nudges the box from the handle buttons, and the canvas takes keys of its own', async ({ page }) => {
+    await countFramesAsked(page);
     await openPocket(page);
     const x0 = Number.parseFloat((await page.getByLabel('Centre X').inputValue()).replace(',', '.'));
     await page.getByRole('button', { name: 'Centre', exact: true }).focus();
@@ -184,6 +239,8 @@ test.describe('the 3D viewer', () => {
     await expect.poll(() => axis.getAttribute('x2'), { timeout: 30_000 }).not.toBe(rest);
     await settle(page);
     await page.keyboard.press('Home');
+    // The way back is a glide, and it takes as long as its frames do.
+    await atRest(page);
     await expect.poll(() => axis.getAttribute('x2'), { timeout: 30_000 }).toBe(rest);
     await page.keyboard.press('?');
     await expect(page.locator('[data-viewer-help]')).toBeVisible();
@@ -272,13 +329,15 @@ test.describe('the 3D viewer', () => {
     await expect(page.locator('[data-probe-grid]')).toBeVisible({ timeout: 30_000 });
     expect(await allocated()).toBeGreaterThan(8);
     await page.getByRole('link', { name: 'Results', exact: true }).first().click();
-    await expect(stage(page)).toHaveCount(0);
+    // The surface fades in over several frames, and a page that is still drawing them in software takes the click late.
+    await expect(stage(page)).toHaveCount(0, { timeout: 90_000 });
     await expect.poll(allocated).toBe(0);
   });
 
   test('the probe surface loads locally, stays idle and returns to the same pocket @forced-colors @light @motion', async ({ page }) => {
     const workers: string[] = [];
     page.on('worker', worker => workers.push(worker.url()));
+    await countFramesAsked(page);
     await openMolecule(page);
     await page.getByRole('button', { name: 'Surface', exact: true }).click();
     await page.getByRole('radio', { name: 'Probe surface' }).click();
@@ -287,7 +346,8 @@ test.describe('the 3D viewer', () => {
     await expect(status).toHaveAttribute('data-probe-grid', '0.64');
     expect(workers.some(url => new URL(url).origin === new URL(page.url()).origin && url.includes('probe.worker'))).toBe(true);
     await stage(page).scrollIntoViewIfNeeded();
-    const last = await settle(page);
+    // The surface fades in over several frames. The count of frames at rest is taken when the viewer waits for none.
+    const last = await atRest(page);
     expect((await inkOf(page)).colours).toBeGreaterThan(2);
     await page.waitForTimeout(800);
     expect(Number(await stage(page).getAttribute('data-frame'))).toBe(last);
@@ -317,6 +377,7 @@ test.describe('the 3D viewer', () => {
   });
 
   test('a camera move glides when motion is allowed: several frames, then it rests', async ({ page }) => {
+    await countFramesAsked(page);
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await openPocket(page);
     const region = stage(page);
@@ -324,10 +385,11 @@ test.describe('the 3D viewer', () => {
     const frames = async () => Number((await region.getAttribute('data-frame')) ?? '0');
     const start = await frames();
     await page.keyboard.press('ArrowRight');
-    // A software frame on a loaded two-core runner can take longer than the usual quiet period, which would end the wait in the middle of the glide
-    // (the replay of CI's conditions saw 7 frames at the first count and 10 after it): wait for a quiet that is long next to a frame there.
+    // A software frame on a loaded two-core runner can take longer than any quiet period, which would end the wait in the middle of the glide
+    // (the replay of CI's conditions saw 7 frames at the first count and 10 after it, and the run of 2026-12-19 two more after five quiet
+    // seconds): wait until the viewer waits for no frame, and then for a quiet that is long next to a frame there.
     const quiet = process.env.CI ? 5_000 : 1_500;
-    await settle(page, quiet);
+    await atRest(page, quiet);
     const used = (await frames()) - start;
     expect(used, 'a glide draws several frames').toBeGreaterThan(3);
     const rested = await frames();
