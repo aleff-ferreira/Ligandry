@@ -27,7 +27,48 @@ const samples = 4;
 const countsBytes = samples * maxGrid * maxGrid * Uint32Array.BYTES_PER_ELEMENT;
 // The capacity, then the fragment count of each tile of a frame in motion (`tally` in resolve.wgsl).
 const tallyBytes = (1 + maxGrid * maxGrid) * Uint32Array.BYTES_PER_ELEMENT;
+// Where the two readings of the GPU's clock are put in the buffer that takes the counters, behind every counter.
+const stampsAt = countsBytes - 16;
 type Rect = { x: number; y: number; width: number; height: number };
+
+/**
+ * The time the GPU worked between two readings of its own clock, in milliseconds. `stamps` holds the two readings in
+ * nanoseconds, each a 64-bit number as two words with the low one first. Nothing where the clock was not read (it
+ * left zeros) or ran backwards.
+ */
+export function worked(stamps: ArrayLike<number>): number | undefined {
+  const ms = ((stamps[3]! - stamps[1]!) * 2 ** 32 + stamps[2]! - stamps[0]!) / 1e6;
+  return (stamps[0] || stamps[1]) && ms >= 0 ? ms : undefined;
+}
+
+/**
+ * What a frame in motion cost, in milliseconds. `told` is the time until the browser said the GPU had finished it.
+ * That includes waits that fewer pixels do not shorten: for the display, which a browser in a window reports by,
+ * for another program's turn on the GPU, and for the answer itself. Where the GPU's own clock was read, a frame's
+ * own time is the time its commands took to hand over (`sent`), the time the GPU worked on them (`gpu`) and 3 ms for
+ * the browser to put the picture on the display: about what its answer adds to a frame that waits for nothing.
+ *
+ * The clock says whether a frame had room. A frame whose own time is 15 ms or less (the late threshold at 60 Hz)
+ * costs that, and never more than `told`. How late a late frame was is the browser's to say, so such a frame costs
+ * `told`, as it does without a clock: the wait behind a frame is what shows whether fewer pixels cure it. A GPU that
+ * saves power changes its clock with its load, and its own time over a frame stays much the same while that wait
+ * comes and goes. Every frame costs `told` once the answers have fallen behind the frames (`lag` of 24 or more,
+ * below): frames are then being lost whatever the clock reads, and a clock that read too little hides nothing.
+ */
+export function cost(told: number, sent: number, gpu?: number, lag = 0): number {
+  const own = gpu === undefined ? told : sent + gpu + 3;
+  return lag > 23 || own > 15 ? told : Math.min(told, own);
+}
+
+/**
+ * How far the answers have fallen behind the frames, from 0 to 36: up by one for a frame that was answered after the
+ * next picture was asked for (`late`), down by two for one that was not. In a window the answers of a heavy view come
+ * late for a dozen or two frames in a row now and then, though no frame is lost: that does not reach 24. A view that
+ * cannot keep up has nearly every answer late, and stays near 36.
+ */
+export function lagging(lag: number, late: boolean): number {
+  return Math.max(0, Math.min(36, lag + (late ? 1 : -2)));
+}
 
 function tiles(width: number, height: number, grid: number): Rect[] {
   const result: Rect[] = [];
@@ -102,7 +143,9 @@ type Optics = Awaited<ReturnType<typeof compile>>;
 function shelves(d: GPUDevice, pipes: Optics, pixels: number) {
   const make = (size: number, usage: number) => d.createBuffer({ size, usage });
   const uniforms = Array.from({ length: samples }, () => make(uniformBytes, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST));
-  const lists = make((pixels + 1) * 4, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC);
+  // The heads also take the two readings of the GPU's clock once a frame's passes are done with them (`show`), at
+  // byte 256: so they are never shorter than 272 bytes.
+  const lists = make(Math.max(272, (pixels + 1) * 4), GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC | GPUBufferUsage.QUERY_RESOLVE);
   // One sample at a time. Reserve three fragments per pixel, at least
   // 256 KiB, and replay crowded tiles before publishing a frame.
   const slots = Math.min(Math.max(16_384, pixels * 3), Math.floor(d.limits.maxStorageBufferBindingSize / 16));
@@ -164,8 +207,12 @@ function uniforms(frame: Frame, backdrop: number, refined: boolean) {
 
 export class Spectrometer {
   readonly maxTargetSize: number;
-  /** Told how long the GPU took over a frame in motion, and how many pixels the frame had. */
+  /** Told what a frame in motion cost (`cost` above), and how many pixels the frame had. */
   onCost?: (ms: number, pixels: number) => void;
+  /** The GPU's own time over the frame last told of, where its clock was read. Kept in development only, for scripts/verify-webgpu.mjs. */
+  declare gpu?: number;
+  // The GPU's own clock, where the device has one: two readings of it.
+  private readonly clock?: GPUQuerySet;
   private readonly parts = new Map<string, Batch[]>();
   private store?: ReturnType<typeof shelves>;
   // The pictures of the settled frame, and those of a view in motion.
@@ -181,6 +228,8 @@ export class Spectrometer {
   private presented = 0;
   private pending = 0;
   private flying = 0;
+  // How far the answers have fallen behind the frames (`lagging`).
+  private lag = 0;
   // Every picture asked for, and the settled picture in flight (or the last one).
   private asked = 0;
   private turn: Promise<unknown> = Promise.resolve();
@@ -198,6 +247,7 @@ export class Spectrometer {
   ) {
     this.maxTargetSize = Math.min(device.limits.maxTextureDimension2D, 4096);
     this.bilinear = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
+    if (device.features.has('timestamp-query')) this.clock = device.createQuerySet({ type: 'timestamp', count: 2 });
     void device.lost.then(() => this.fail());
     device.addEventListener('uncapturederror', () => this.fail());
   }
@@ -275,6 +325,13 @@ export class Spectrometer {
     // The newest sizes stay. A size the view has left goes first.
     this.surfaces.push(image);
     if (this.surfaces.length > 3) this.surfaces.shift()!.destroy();
+  }
+
+  // The canvas takes the size of a picture in the task that fills it, so it never shows an empty buffer.
+  private fit(width: number, height: number) {
+    const canvas = this.surface;
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
   }
 
   private counters() {
@@ -454,6 +511,10 @@ export class Spectrometer {
     const kept = this.kept ?? this.image(1, 1);
     const draft = areas.length > 1 ? this.image(width, height) : undefined;
     const encoder = d.createCommandEncoder();
+    // The clock can be read only at the edge of a pass: at the start of an empty one before the frame's commands, and
+    // at the end of the pass that fills the canvas, which is the last of them.
+    const querySet = this.clock;
+    if (querySet) encoder.beginComputePass({ timestampWrites: { querySet, beginningOfPassWriteIndex: 0 } }).end();
     if (draft) {
       encoder.clearBuffer(s.tally, 4);
       ray(encoder, 0, areas, draft.createView(), this.pipes.composite, index => {
@@ -464,11 +525,10 @@ export class Spectrometer {
       encoder.clearBuffer(s.lists, 0, bytes);
       gather(encoder, full, true, s.scene[0]!);
     }
-    // The canvas takes the size of a picture in the task that fills it, so it never shows an empty buffer.
-    if (this.surface.width !== width) this.surface.width = width;
-    if (this.surface.height !== height) this.surface.height = height;
+    this.fit(width, height);
     const pass = encoder.beginRenderPass({ colorAttachments: [ctx.getCurrentTexture(), next].map(texture => ({
-      view: texture.createView(), loadOp: 'clear' as const, storeOp: 'store' as const })) });
+      view: texture.createView(), loadOp: 'clear' as const, storeOp: 'store' as const })),
+      timestampWrites: querySet && { querySet, endOfPassWriteIndex: 1 } });
     pass.setPipeline(draft ? this.pipes.gate : this.pipes.direct);
     pass.setBindGroup(0, s.scene[0]!);
     pass.setBindGroup(1, t.textures);
@@ -479,16 +539,28 @@ export class Spectrometer {
     pass.draw(4);
     pass.end();
     if (!draft) encoder.copyBufferToBuffer(s.lists, 0, read, 0, 4);
+    if (querySet) {
+      // Frames run in the order they are handed over, so one pair of readings serves every frame in flight: each
+      // copies its own out before the next one writes. They pass through the heads of the lists, which this frame's
+      // passes have done with and the next frame clears.
+      encoder.resolveQuerySet(querySet, 0, 2, s.lists, 256);
+      encoder.copyBufferToBuffer(s.lists, 256, read, stampsAt, 16);
+    }
     d.queue.submit([encoder.finish()]);
+    const sent = performance.now() - start;
     this.presented = id;
     this.release(kept);
     this.release(draft);
     this.kept = next;
     this.flying++;
+    const { asked } = this;
     return (async () => {
-      let peak = 0, sum = 0;
+      let peak = 0, sum = 0, told = 0, gpu;
       try {
         await read.mapAsync(GPUMapMode.READ);
+        told = performance.now() - start;
+        this.lag = lagging(this.lag, asked !== this.asked);
+        if (querySet) gpu = worked(new Uint32Array(read.getMappedRange(stampsAt, 16)));
         for (const fragments of new Uint32Array(read.getMappedRange(0, 4 * areas.length))) {
           peak = Math.max(peak, fragments);
           sum += fragments;
@@ -498,7 +570,8 @@ export class Spectrometer {
         this.recycle(read);
       }
       if (this.dead) return false;
-      this.onCost?.(performance.now() - start, width * height);
+      if (import.meta.env.DEV) this.gpu = gpu;
+      this.onCost?.(cost(told, sent, gpu, this.lag), width * height);
       if (peak <= s.slots) {
         if (grid > 1 && revision === this.revision && sum < 0.7 * s.slots) t.grid = 1;
         return true;
@@ -523,8 +596,7 @@ export class Spectrometer {
     try {
       if (!await this.render(frame, image, opts, false)) return false;
       if (this.dead || id <= this.presented) return false;
-      if (this.surface.width !== width) this.surface.width = width;
-      if (this.surface.height !== height) this.surface.height = height;
+      this.fit(width, height);
       const encoder = d.createCommandEncoder();
       encoder.copyTextureToTexture({ texture: image }, { texture: ctx.getCurrentTexture() }, [width, height]);
       d.queue.submit([encoder.finish()]);
@@ -563,9 +635,7 @@ export class Spectrometer {
       if (!await this.render(frame, this.presentation, opts, false, { buffer: read, bytesPerRow })) return false;
       if (!opts.refined) this.onCost?.(performance.now() - start, width * height);
       if (!this.dead && id > this.presented) {
-        // The canvas takes the size of a picture in the task that fills it, so it never shows an empty buffer.
-        if (this.surface.width !== width) this.surface.width = width;
-        if (this.surface.height !== height) this.surface.height = height;
+        this.fit(width, height);
         const pixels = new Uint8ClampedArray(read.getMappedRange(0, size - countsBytes));
         ctx.putImageData(new ImageData(pixels, bytesPerRow / 4, height), 0, 0, 0, 0, width, height);
         this.presented = id;
@@ -674,7 +744,8 @@ export async function openBench(canvas: HTMLCanvasElement, fallback: () => void,
   surface.className = canvas.className;
   surface.style.cssText = 'visibility:hidden;pointer-events:none;position:absolute;inset:0;width:100%;height:100%';
   surface.setAttribute('aria-hidden', 'true');
-  const device = await adapter.requestDevice();
+  // A device that can read the GPU's clock, where there is one: a frame in motion is then timed by it (`cost`).
+  const device = await adapter.requestDevice({ requiredFeatures: adapter.features.has('timestamp-query') ? ['timestamp-query'] : [] });
   try {
     const direct = canPresent(canvas.ownerDocument, device, gpu.getPreferredCanvasFormat());
     const format = direct ? gpu.getPreferredCanvasFormat() : 'rgba8unorm';

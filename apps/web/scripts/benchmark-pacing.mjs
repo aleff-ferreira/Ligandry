@@ -22,13 +22,25 @@
 //                         slower or shared GPU, never a measurement of one
 //   LIGANDRY_GPU_PASSES   that work as a fixed number of passes, not timed on the spot: the same work for two builds
 //                         compared on a GPU that other programs use meanwhile
+//   LIGANDRY_GPU_SLOW     an emulation of a slower GPU (WebGPU only): so many steps of work of its own for every pixel of a
+//                         frame, inside the frame's own commands. Unlike LIGANDRY_GPU_LOAD it shrinks with the picture, so
+//                         it is the load that fewer pixels do cure. 1,000 steps were about half a millisecond for each
+//                         million pixels on an RTX 4090 at full clock; LIGANDRY_GPU_CLOCK=1 reports what it came to
+//   LIGANDRY_GPU_SLOW_SIZE  <width>x<height>: that work over a picture of a fixed size instead, which no change of the
+//                         view's size shortens: how much of its own work a frame can carry here before frames are lost
+//   LIGANDRY_PLAIN        1 to start the browser without --enable-unsafe-webgpu, where it offers WebGPU without it: the
+//                         GPU's clock is then rounded as it is for any page (to about 0.07 ms in Chromium 156)
 //   LIGANDRY_ANGLE        vulkan (default on Linux), or another ANGLE backend
 //   LIGANDRY_HEADED       1 to run in a window
 //   LIGANDRY_CHROMIUM     a Chromium binary other than Playwright's
 //   LIGANDRY_RAW          1 to add every frame to the report with the moment it began, so that the seconds in which
 //                         another program held the GPU can be told from the rest
+//   LIGANDRY_GPU_CLOCK    1 to read the GPU's own clock for every batch of commands (WebGPU timestamp queries, where the
+//                         browser offers them): how long the GPU worked on a frame, whenever the browser says it finished
 //
-// Nothing here changes the page: the recorder wraps requestAnimationFrame and the GPU queue from an init script.
+// Nothing here changes the page: the recorder wraps requestAnimationFrame and the GPU queue from an init script. With
+// LIGANDRY_GPU_CLOCK it also asks for a device that can write timestamps and adds two empty passes that write one before
+// and one after each batch of commands.
 //
 // A shared machine shows in these numbers. Where Linux says so, the report's `host` block gives the time the processes of
 // this run's control group, and of the whole machine, stood waiting for a CPU while frames were counted: a run in which
@@ -59,6 +71,9 @@ const cpu = Number(env.LIGANDRY_CPU || 1);
 const gpuLoad = Number(env.LIGANDRY_GPU_LOAD || 0);
 const gpuPasses = Number(env.LIGANDRY_GPU_PASSES || 0);
 const fullscreen = env.LIGANDRY_FULLSCREEN === '1';
+const gpuClock = env.LIGANDRY_GPU_CLOCK === '1';
+const gpuSlow = Number(env.LIGANDRY_GPU_SLOW || 0);
+const gpuSlowSize = /^\d+x\d+$/.test(env.LIGANDRY_GPU_SLOW_SIZE || '') ? env.LIGANDRY_GPU_SLOW_SIZE.split('x').map(Number) : null;
 const headless = env.LIGANDRY_HEADED !== '1';
 const backend = env.LIGANDRY_ANGLE || 'vulkan';
 
@@ -131,7 +146,7 @@ if (!origin) {
 }
 
 // ---- the recorder (runs in the page before any of its code) ---------------------------------------------------------
-function recorder({ gpuLoad, gpuPasses, webgl }) {
+function recorder({ gpuLoad, gpuPasses, webgl, gpuClock, gpuSlow, gpuSlowSize }) {
   // The viewer asks for WebGPU wherever the browser offers it. A WebGL run hides the offer.
   if (webgl) Object.defineProperty(globalThis.Navigator.prototype, 'gpu', { get: () => undefined, configurable: true });
   const now = () => performance.now();
@@ -227,19 +242,127 @@ function recorder({ gpuLoad, gpuPasses, webgl }) {
   // WebGPU: when each batch of commands was handed to the queue and when the GPU had finished it, and every time a
   // picture was put on the canvas.
   if (globalThis.GPUQueue) {
-    const { GPUQueue, GPUBuffer, GPUCanvasContext } = globalThis;
+    const { GPUQueue, GPUBuffer, GPUCanvasContext, GPUAdapter, GPUDevice, GPUCommandEncoder, GPUTexture, GPUBufferUsage, GPUTextureUsage, GPUMapMode } = globalThis;
+    const mapAsync = GPUBuffer.prototype.mapAsync;
     const submit = GPUQueue.prototype.submit;
     GPUQueue.prototype.submit = function (...args) {
       const result = submit.apply(this, args);
       if (P.on && !this.__load) {
-        const record = { t: now(), frame: current ? P.frames.length : -1, done: null };
+        const record = { t: now(), frame: current ? P.frames.length : -1, done: null, gpu: null };
         P.submits.push(record);
         this.onSubmittedWorkDone().then(() => { record.done = now(); }, () => {});
+        // The GPU's own clock, read before the first and after the last command of each batch (see below).
+        for (const batch of args[0] ?? []) {
+          const stamps = batch.__stamps;
+          if (!stamps) continue;
+          mapAsync.call(stamps.read, GPUMapMode.READ).then(() => {
+            const [from, to] = new BigUint64Array(stamps.read.getMappedRange());
+            if (to > from) record.gpu = (record.gpu ?? 0) + Number(to - from) / 1e6;
+            stamps.read.unmap();
+            stamps.clock.spare.push(stamps.read);
+          }, () => {});
+        }
       }
       return result;
     };
+    // The GPU's own clock. A timestamp can only be written at the edge of a pass, so an empty pass at each end of every
+    // batch of commands writes one. The two are resolved and copied out inside the same batch: batches run in the order
+    // they are handed over, so one pair of queries serves them all.
+    if (gpuClock) {
+      const requestDevice = GPUAdapter.prototype.requestDevice;
+      GPUAdapter.prototype.requestDevice = function (descriptor = {}, ...rest) {
+        if (!this.features.has('timestamp-query')) {
+          P.notes.push('this adapter has no timestamp queries');
+          return requestDevice.call(this, descriptor, ...rest);
+        }
+        return requestDevice.call(this, { ...descriptor, requiredFeatures: [...new Set([...(descriptor.requiredFeatures ?? []), 'timestamp-query'])] }, ...rest);
+      };
+      const createCommandEncoder = GPUDevice.prototype.createCommandEncoder;
+      GPUDevice.prototype.createCommandEncoder = function (...args) {
+        const encoder = createCommandEncoder.apply(this, args);
+        encoder.__device = this;
+        if (P.on && this.features.has('timestamp-query')) {
+          const clock = (this.__clock ??= { device: this, spare: [], set: this.createQuerySet({ type: 'timestamp', count: 2 }),
+            solved: this.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }) });
+          encoder.__clock = clock;
+          encoder.beginComputePass({ timestampWrites: { querySet: clock.set, beginningOfPassWriteIndex: 0 } }).end();
+        }
+        return encoder;
+      };
+      const finish = GPUCommandEncoder.prototype.finish;
+      GPUCommandEncoder.prototype.finish = function (...args) {
+        const clock = this.__clock;
+        let read = null;
+        if (clock) {
+          this.beginComputePass({ timestampWrites: { querySet: clock.set, endOfPassWriteIndex: 1 } }).end();
+          this.resolveQuerySet(clock.set, 0, 2, clock.solved, 0);
+          read = clock.spare.pop() ?? clock.device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+          this.copyBufferToBuffer(clock.solved, 0, read, 0, 16);
+        }
+        const batch = finish.apply(this, args);
+        if (read) batch.__stamps = { read, clock };
+        return batch;
+      };
+    }
+    // A slower GPU: a pass of its own over a picture the size of the canvas, before the pass that fills the canvas. It is
+    // part of the frame's own commands and has as many pixels as the frame, so drawing the view smaller makes it shorter.
+    if (gpuSlow > 0) {
+      const createCommandEncoder = GPUDevice.prototype.createCommandEncoder;
+      GPUDevice.prototype.createCommandEncoder = function (...args) {
+        const encoder = createCommandEncoder.apply(this, args);
+        encoder.__device = this;
+        return encoder;
+      };
+      const createView = GPUTexture.prototype.createView;
+      GPUTexture.prototype.createView = function (...args) {
+        const view = createView.apply(this, args);
+        if (this.__canvas) view.__size = [this.width, this.height];
+        return view;
+      };
+      const burners = new WeakMap();
+      const beginRenderPass = GPUCommandEncoder.prototype.beginRenderPass;
+      GPUCommandEncoder.prototype.beginRenderPass = function (descriptor, ...rest) {
+        const canvas = [...(descriptor.colorAttachments ?? [])][0]?.view?.__size;
+        const size = canvas && canvas[0] > 1 ? (gpuSlowSize ?? canvas) : null;
+        const device = this.__device;
+        if (size && device) {
+          let burner = burners.get(device);
+          if (!burner) {
+            const module = device.createShaderModule({ code: `
+              @group(0) @binding(0) var<uniform> steps: u32;
+              @vertex fn v(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(f32(i32(i & 1u) * 4 - 1), f32(i32(i >> 1u) * 4 - 1), 0, 1); }
+              @fragment fn f(@builtin(position) p: vec4f) -> @location(0) vec4f {
+                var q = p.xy * 0.01; var a = 0.0;
+                for (var i = 0u; i < steps; i++) { q = vec2f(sin(q.x * 1.7 + q.y), cos(q.y * 1.3 - q.x)); a += q.x * q.y; }
+                return vec4f(fract(a), 0, 0, 1);
+              }` });
+            const pipeline = device.createRenderPipeline({ layout: 'auto', vertex: { module }, fragment: { module, targets: [{ format: 'rgba8unorm' }] } });
+            const steps = device.createBuffer({ size: 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+            device.queue.writeBuffer(steps, 0, new Uint32Array([gpuSlow]));
+            burner = { pipeline, group: device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: steps } }] }), targets: new Map() };
+            burners.set(device, burner);
+            P.slow = { steps: gpuSlow, size: gpuSlowSize };
+          }
+          const key = size.join('x');
+          let target = burner.targets.get(key);
+          if (!target) {
+            if (burner.targets.size >= 8) {
+              for (const old of burner.targets.values()) old.destroy();
+              burner.targets.clear();
+            }
+            target = device.createTexture({ size, format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT });
+            burner.targets.set(key, target);
+          }
+          const pass = beginRenderPass.call(this, { colorAttachments: [{ view: target.createView(), loadOp: 'clear', storeOp: 'discard' }] });
+          pass.setPipeline(burner.pipeline);
+          pass.setBindGroup(0, burner.group);
+          pass.draw(3);
+          pass.end();
+        }
+        return beginRenderPass.call(this, descriptor, ...rest);
+      };
+    }
     // The viewer reads its fragment counters back after every frame: when that answer came is what its pacer is told.
-    const mapAsync = GPUBuffer.prototype.mapAsync;
     GPUBuffer.prototype.mapAsync = function (...args) {
       const result = mapAsync.apply(this, args);
       if (P.on && current) {
@@ -252,7 +375,9 @@ function recorder({ gpuLoad, gpuPasses, webgl }) {
     const getCurrentTexture = GPUCanvasContext.prototype.getCurrentTexture;
     GPUCanvasContext.prototype.getCurrentTexture = function (...args) {
       if (P.on && this.canvas.width > 1) P.presents.push({ t: now(), frame: current ? P.frames.length : -1, submit: P.submits.length });
-      return getCurrentTexture.apply(this, args);
+      const texture = getCurrentTexture.apply(this, args);
+      texture.__canvas = true;
+      return texture;
     };
   }
   const { CanvasRenderingContext2D } = globalThis;
@@ -311,7 +436,7 @@ const browser = await chromium.launch({
   headless,
   args: [
     '--enable-gpu', '--ignore-gpu-blocklist', '--no-sandbox',
-    ...(renderer === 'webgpu' ? ['--enable-unsafe-webgpu'] : []),
+    ...(renderer === 'webgpu' && env.LIGANDRY_PLAIN !== '1' ? ['--enable-unsafe-webgpu'] : []),
     '--use-gl=angle', '--use-angle=' + backend,
     ...(backend === 'vulkan' ? vulkan : []),
     ...(backend === 'swiftshader' ? ['--enable-unsafe-swiftshader'] : []),
@@ -331,7 +456,7 @@ try {
   const problems = [];
   page.on('pageerror', (error) => problems.push(String(error).slice(0, 300)));
   page.on('console', (msg) => { if (msg.type() === 'error' && !/Failed to load resource/.test(msg.text())) problems.push(msg.text().slice(0, 300)); });
-  await page.addInitScript(recorder, { gpuLoad, gpuPasses, webgl: renderer !== 'webgpu' });
+  await page.addInitScript(recorder, { gpuLoad, gpuPasses, webgl: renderer !== 'webgpu', gpuClock, gpuSlow, gpuSlowSize });
   const tr = readFileSync(resolve(here, '../../../ligandry/samples/tr.pdb'), 'utf8');
   await page.route('**/api/runs/*/receptor', (route) => route.fulfill({ status: 200, contentType: 'chemical/x-pdb', body: tr }));
   const token = Array.from({ length: 32 }, () => '0123456789abcdef'[Math.floor(Math.random() * 16)]).join('');
@@ -406,8 +531,8 @@ try {
   await page.waitForTimeout(600);
   if (cpu > 1) await device.send('Emulation.setCPUThrottlingRate', { rate: 1 });
   const raw = await page.evaluate(() => {
-    const { frames, submits, presents, reads, load, notes, mark } = globalThis.__pacing;
-    return { frames, submits, presents, reads, load, notes, mark, origin: globalThis.performance.timeOrigin };
+    const { frames, submits, presents, reads, load, slow, notes, mark } = globalThis.__pacing;
+    return { frames, submits, presents, reads, load, slow: slow ?? null, notes, mark, origin: globalThis.performance.timeOrigin };
   });
   const after = await stage.evaluate((el) => ({ renderer: el.dataset.renderer, scale: el.dataset.scale ?? null, pixels: [...el.querySelectorAll('canvas')].map((c) => [c.width, c.height]) }));
 
@@ -426,6 +551,8 @@ try {
   const times = [];
   const began = [];
   const shown = [];
+  // The GPU's own time of the same frames (null where it was not read).
+  const worked = [];
   let unpaired = 0;
   const gpu = state.renderer === 'webgpu' || after.renderer === 'webgpu';
   if (gpu) {
@@ -434,11 +561,11 @@ try {
     const renders = raw.submits.filter((s) => s.frame >= 0);
     let next = 0;
     for (const present of raw.presents) {
-      let origin = null, done = null;
+      let origin = null, done = null, own = null;
       if (present.frame >= 0) {
         // Drawn and put on the canvas inside the same animation frame.
         origin = all[present.frame];
-        const own = raw.submits.slice(present.submit).find((s) => s.frame === present.frame);
+        own = raw.submits.slice(present.submit).find((s) => s.frame === present.frame) ?? null;
         done = own?.done ?? null;
         while (next < renders.length && renders[next].frame <= present.frame) next++;
       } else {
@@ -451,6 +578,7 @@ try {
         if (pick < 0) { unpaired++; continue; }
         next = pick + 1;
         origin = all[renders[pick].frame];
+        own = renders[pick];
         done = present.copy ? present.t : (raw.submits[present.submit]?.done ?? null);
       }
       if (!origin || done === null) { unpaired++; continue; }
@@ -458,6 +586,7 @@ try {
         shown.push(present);
         times.push(done - origin.start);
         began.push(origin.start);
+        worked.push(own?.gpu ?? null);
       }
     }
   } else {
@@ -486,6 +615,7 @@ try {
   const reached = [...refreshes.values()];
   // From handing a frame's commands to the queue until the GPU had finished them (the wait in the queue included).
   const work = gpu ? raw.submits.filter((s) => s.frame >= 0 && s.t >= mark && s.done !== null).map((s) => s.done - s.t) : [];
+  const clocked = worked.filter((ms) => ms !== null);
   // From the start of an animation frame until the counters of the frame drawn in it had been read back.
   const read = raw.reads.filter((r) => r.start >= mark && r.done !== null).map((r) => r.done - r.start);
   const second = (list, stampOf) => {
@@ -500,7 +630,7 @@ try {
   const perSecond = second(reached, (t) => t);
   const report = {
     profile: profileName, renderer: after.renderer, presentation: state.presentation, scene, fullscreen, seconds, cpuSlowdown: cpu,
-    gpuLoad: raw.load, headless, backend, browser: await page.evaluate(() => globalThis.navigator.userAgent),
+    gpuLoad: raw.load, gpuSlow: raw.slow, headless, backend, browser: await page.evaluate(() => globalThis.navigator.userAgent),
     // Which build answered: the name of its entry script carries a digest of its contents.
     build: await page.evaluate(() => globalThis.document.querySelector('script[type="module"][src]')?.getAttribute('src')?.split('/').pop() ?? null),
     adapter: await page.evaluate(async () => {
@@ -520,6 +650,8 @@ try {
       worstSecond: perSecond.length ? Math.min(...perSecond) : null, secondsBelow58: perSecond.filter((n) => n < 58).length },
     frameTime: { samples: times.length, p50Ms: quantile(times, 0.5), p95Ms: quantile(times, 0.95), p99Ms: quantile(times, 0.99), maxMs: quantile(times, 1), over16_7: times.filter((ms) => ms >= 16.7).length, unpaired },
     gpuWork: { samples: work.length, p50Ms: quantile(work, 0.5), p95Ms: quantile(work, 0.95), maxMs: quantile(work, 1) },
+    // The GPU's own time over the commands of each shown frame, from its timestamps (LIGANDRY_GPU_CLOCK=1).
+    gpuClock: gpuClock ? { samples: clocked.length, p50Ms: quantile(clocked, 0.5), p95Ms: quantile(clocked, 0.95), p99Ms: quantile(clocked, 0.99), maxMs: quantile(clocked, 1) } : null,
     countersRead: { samples: read.length, p50Ms: quantile(read, 0.5), p95Ms: quantile(read, 0.95), maxMs: quantile(read, 1) },
     script: { p50Ms: quantile(script, 0.5), p95Ms: quantile(script, 0.95), maxMs: quantile(script, 1) },
     // What stood waiting for a CPU while frames were counted (null where the system does not say).
@@ -537,6 +669,7 @@ try {
     const zero = frames[0]?.start ?? 0;
     const since = (list) => list.map((v) => +(v - zero).toFixed(1));
     report.raw = { epochMs: Math.round(raw.origin + zero), intervals: intervals.map((v) => +v.toFixed(2)), times: times.map((v) => +v.toFixed(2)),
+      gpu: gpuClock ? worked.map((v) => (v === null ? null : +v.toFixed(2))) : undefined,
       beganAt: since(began), offeredAt: since(frames.map((f) => f.start)), scaleAt: frames.map((f) => f.scale), shownAt: since(reached), perSecond };
   }
   console.log(JSON.stringify(report, null, 2));

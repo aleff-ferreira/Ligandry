@@ -1,5 +1,6 @@
 // GPU integration check, run with Vite on localhost. Uses test primitives only.
-// --enable-unsafe-webgpu is confined to this disposable Chromium process.
+// --enable-unsafe-webgpu is confined to this disposable Chromium process. LIGANDRY_PLAIN=1 leaves it out, where the
+// browser offers WebGPU without it: the GPU's clock is then rounded as it is for any page.
 // LIGANDRY_PRESENTATION=copy checks the path of a display that cannot take the device's swapchain.
 import { chromium } from 'playwright';
 const hardware = process.env.LIGANDRY_ANGLE === 'vulkan';
@@ -8,7 +9,7 @@ const vulkan = ['--enable-features=Vulkan', ...(headless ? ['--disable-vulkan-su
 const browser = await chromium.launch({
   executablePath: process.env.LIGANDRY_CHROMIUM,
   headless,
-  args: ['--enable-unsafe-webgpu', '--enable-gpu', '--ignore-gpu-blocklist',
+  args: [...(process.env.LIGANDRY_PLAIN === '1' ? [] : ['--enable-unsafe-webgpu']), '--enable-gpu', '--ignore-gpu-blocklist',
     ...(hardware ? ['--use-gl=angle', '--use-angle=vulkan', ...vulkan]
       : ['--enable-unsafe-swiftshader'])],
 });
@@ -128,15 +129,21 @@ try {
       const middle = shot => Array.from(shot.data.slice(4 * (shot.w * (shot.h >> 1) + (shot.w >> 1)), 4 * (shot.w * (shot.h >> 1) + (shot.w >> 1)) + 4));
       const same = (a, b) => a.w === b.w && a.h === b.h && a.data.every((byte, i) => byte === b.data[i]);
       context[method] = (...args) => { motion.shown++; return publish(...args); };
+      // A frame in motion says what it cost, once, before it is ready: no more than the time the answer took.
+      const costs = [];
+      renderer.onCost = (ms, pixels) => costs.push({ ms, pixels, gpu: renderer.gpu });
       scene(short);
+      const asked = performance.now();
       renderer.draw(frame);
       // Read in the task that drew it: this is what the single submission put on the canvas.
       const moving = direct ? screen() : null;
       await renderer.ready;
+      const waited = performance.now() - asked;
       const sparse = screen();
       check(middle(sparse), reference(short));
       if (direct && !same(moving, sparse)) throw Error('A frame in motion was not shown by the submission that drew it');
       if (motion.shown !== 1) throw Error('A frame in motion was shown ' + motion.shown + ' times');
+      if (costs.length !== 1 || costs[0].pixels !== width * height || !(costs[0].ms > 0 && costs[0].ms <= waited)) throw Error('Cost of a frame in motion: ' + JSON.stringify({ costs, waited }));
       // Sixteen layers over most of the view do not fit the storage undivided.
       scene(ids, -1, 9);
       renderer.target.grid = 1;
@@ -253,6 +260,35 @@ try {
       delete context[method];
       delete motion.shown;
       if (lost) throw Error('Unexpected WebGPU error in motion');
+      // The GPU's own clock, where the device has one and the frame goes straight to the canvas. Every frame in motion
+      // is read. A million crowded pixels are more work between the two readings than four thousand sparse ones, and
+      // the cost is that work, the hand-over and the 3 ms of the browser, unless the answer itself came sooner.
+      const clock = { queries: !!renderer.clock };
+      if (direct && renderer.clock) {
+        const large = { ...frame, width: 1024, height: 1024 };
+        const time = async (view, parts, radius) => {
+          scene(parts, -1, radius);
+          costs.length = 0;
+          const began = performance.now();
+          for (let i = 0; i < 8; i++) {
+            renderer.draw(view);
+            await renderer.ready;
+          }
+          const took = performance.now() - began;
+          // The GPU cannot have worked on a frame for longer than the frame took to be answered, and the cost holds its work.
+          if (costs.length < 8 || costs.some(({ ms, gpu }) => !(gpu >= 0 && ms >= gpu && ms <= took))) throw Error('Clock of a frame in motion: ' + JSON.stringify({ costs, took }));
+          return Math.min(...costs.map(({ gpu }) => gpu));
+        };
+        clock.sparseMs = await time(frame, short, .4);
+        clock.crowdedMs = await time(large, ids, 9);
+        if (!(clock.crowdedMs > clock.sparseMs)) throw Error('The clock read no more work for a crowded picture: ' + JSON.stringify(clock));
+        // Back to the settled picture that was on screen, so that what follows finds the storage and the set it left.
+        scene(short);
+        renderer.draw(turned(.7), { refined: true });
+        await renderer.ready;
+        if (lost) throw Error('Unexpected WebGPU error with the clock');
+      } else if (costs.some(({ gpu }) => gpu !== undefined)) throw Error('A reading of a clock that is not there: ' + JSON.stringify(costs));
+      renderer.onCost = undefined;
       // The lit reference has an opaque depth discontinuity through the
       // centre. A tiled resolve must see the same neighbour normals and
       // shadows as the full frame. Compare every channel on an odd viewport.
@@ -302,7 +338,7 @@ try {
       const info = renderer.device.adapterInfo;
       const summary = { vendor: info.vendor, architecture: info.architecture, presentation: renderer.surface.dataset.presentation,
         layers: ids.length, differentBytes, actual: centre(forward), expected: reference(ids), occluded, transparent: centre(png),
-        dense: centre(dense), denseGrid, denseDifferentBytes, seamBytes, publications, visible, motion, edgePixels, maxEdgeError, historyIndependent: true };
+        dense: centre(dense), denseGrid, denseDifferentBytes, seamBytes, publications, visible, motion, clock, edgePixels, maxEdgeError, historyIndependent: true };
       renderer.device.destroy();
       for (let i = 0; i < 50 && !lost; i++) await new Promise(resolve => setTimeout(resolve, 20));
       if (lost !== 1) throw Error('Device loss did not trigger exactly one recovery');
