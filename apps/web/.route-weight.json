@@ -1,4 +1,4 @@
 {
   "limit_kb": 153,
-  "note": "UX_SPEC 9.2: the heaviest single page, in KB gzip, beyond the first-paint shell: its chunk and everything it can load (static and dynamic imports, message domains). Measured by scripts/check-route-weight.mjs on the production build. Raised from 150 on 2026-12-18: the frame governor and same-frame WebGPU presentation added 2.6 KB to every page with a 3D viewer (152.4 KB measured, 149.8 KB before)."
+  "note": "UX_SPEC 9.2: the heaviest single page, in KB gzip, beyond the first-paint shell: its chunk and everything it can load (static and dynamic imports, message domains). Measured by scripts/check-route-weight.mjs on the production build. Raised from 150 on 2026-12-18: the frame governor and same-frame WebGPU presentation added 2.8 KB to every page with a 3D viewer (152.6 KB measured, 149.8 KB before)."
 }
