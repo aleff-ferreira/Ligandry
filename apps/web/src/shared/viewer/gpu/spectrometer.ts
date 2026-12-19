@@ -211,7 +211,7 @@ export class Spectrometer {
   declare gpu?: number;
   // The GPU's own clock, where the device has one: two readings of it, and the 16 bytes they are resolved into. A
   // buffer of their own, and no larger: Chromium before 149 works over the whole buffer that readings are resolved
-  // into, and refuses one of more than about eight megabytes, which the list heads of a large view are.
+  // into, and refuses one of more than about four megabytes, which the list heads of a view of a megapixel are.
   private readonly clock?: GPUQuerySet;
   private readonly solved?: GPUBuffer;
   private readonly parts = new Map<string, Batch[]>();
