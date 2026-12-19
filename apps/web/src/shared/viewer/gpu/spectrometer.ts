@@ -48,8 +48,8 @@ export function worked(stamps: ArrayLike<number>): number | undefined {
  * own time is the time its commands took to hand over (`sent`), the time the GPU worked on them (`gpu`) and 3 ms for
  * the browser to put the picture on the display: about what its answer adds to a frame that waits for nothing.
  *
- * The clock says whether a frame had room. A frame whose own time is 15 ms or less (the late threshold at 60 Hz)
- * costs that, and never more than `told`. How late a late frame was is the browser's to say, so such a frame costs
+ * The clock says whether a frame had room. A frame whose own time is 15 ms or less (just under the late threshold
+ * at 60 Hz) costs that, and never more than `told`. How late a late frame was is the browser's to say, so such a frame costs
  * `told`, as it does without a clock: the wait behind a frame is what shows whether fewer pixels cure it. A GPU that
  * saves power changes its clock with its load, and its own time over a frame stays much the same while that wait
  * comes and goes. Every frame costs `told` once the answers have fallen behind the frames (`lag` of 24 or more,
@@ -63,8 +63,8 @@ export function cost(told: number, sent: number, gpu?: number, lag = 0): number 
 /**
  * How far the answers have fallen behind the frames, from 0 to 36: up by one for a frame that was answered after the
  * next picture was asked for (`late`), down by two for one that was not. In a window the answers of a heavy view come
- * late for a dozen or two frames in a row now and then, though no frame is lost: that does not reach 24. A view that
- * cannot keep up has nearly every answer late, and stays near 36.
+ * late for a dozen or two frames in a row now and then, though every second still shows 59 frames or more: that
+ * seldom reaches 24. A view that cannot keep up has nearly every answer late, and stays near 36.
  */
 export function lagging(lag: number, late: boolean): number {
   return Math.max(0, Math.min(36, lag + (late ? 1 : -2)));
