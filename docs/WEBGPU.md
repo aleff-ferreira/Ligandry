@@ -18,14 +18,17 @@ A one-pixel colour check detects compositors that cannot present the swap chain.
 A frame in motion has a fixed budget. The governor's clock starts when the frame is handed to the renderer, after its animation frame has moved the camera, and stops when the GPU has finished it. WebGPU times every frame it begins and WebGL 2 times one frame at a time. The governor adjusts only the number of pixels drawn while the view moves. The settled picture, exports, picking and measurements always use full resolution and the original data.
 
 - The governor learns the display period from the gaps between animation frames. The budget is the longest whole number of periods that still gives sixty frames a second: 16.7 ms at 60 and 120 Hz, 13.9 ms at 144 Hz and 11.1 ms at 90 Hz. On WebGPU the cost of a frame is the time until its counters are mapped, which follows the completion of its queue submission. Copy mode times the whole transfer. WebGL 2 polls a [fence](https://developer.mozilla.org/en-US/docs/Web/API/WebGLRenderingContext/fenceSync) placed after the frame, every 3 ms for up to one second. The budget never exceeds one 60 Hz frame. On a display slower than 60 Hz the governor still aims at 16.7 ms, so a page that is itself slow cannot teach it a longer period.
-- A late frame is one that used more than 85% of the budget. The next frames are drawn with fewer pixels, stretched to the same CSS size, in three cases. At least eleven of the last twelve frames were late. At least four frames were late in each of the last three dozens. Or four of the last twelve were late and the median of the last 36 frames is above 90% of the late threshold (12.75 ms at 60 Hz). The lower bound is 60% of each edge on a 1× display and 30% at 2× and above, which keeps at least 0.6 device pixels per CSS pixel on those displays. Below 1× the bound stays at 60% of each edge. `data-scale` on the stage reports the share of each edge in use.
+- A late frame is one that used more than 92% of the budget (15.3 ms at 60 Hz). The next frames are drawn with fewer pixels, stretched to the same CSS size, in three cases. At least eleven of the last twelve frames were late. At least four frames were late in each of the last three dozens. Or four of the last twelve were late and the median of the last 36 frames is above 90% of the late threshold (13.8 ms at 60 Hz). The lower bound is 60% of each edge on a 1× display and 30% at 2× and above, which keeps at least 0.6 device pixels per CSS pixel on those displays. Below 1× the bound stays at 60% of each edge. `data-scale` on the stage reports the share of each edge in use.
 - A few late frames in a row do not reduce a view whose usual frame is well within the budget. A GPU that saves power lowers its clock to match its load, so its frames take about the same time at any size. Its clock also dips for a few frames every few seconds. Fewer pixels would not shorten those frames.
 - A frame that took more than two budgets is treated as a stall caused by another program and is not counted, unless at least eleven of the last twelve frames were late. A GPU that is late with every frame therefore gets its first reduction after twelve frames.
-- Pixels return in trial steps once frames are on time. The first four frames of a larger picture are not counted, because a GPU that saves power needs them to raise its clock. If three of the next six frames are late, the step is reverted and the next trial waits longer, from 60 up to 900 frames. A limit learned under a load can therefore outlast it by about 20 seconds of motion.
+- A view at its lower bound has nothing left to give. Late frames there take nothing and do not restart the count towards the next weighing, so the question whether the pixels already taken were the right ones is still asked.
+- A weighing comes every 60 frames at the earliest, and less often after failed trials, up to every 900 frames.
+- The first weighing after a reduction asks for the previous size again in one step when the view had been on time before: at least twelve of its last 36 frames were. The same happens to a view at its lower bound whose frames are still late by less than 20% of the late threshold in more than a fifth of the cases. The size asked for is kept unless its slow frames take more than 10% longer than those of the smaller picture did, or than its usual frame where it had none. A size that holds for 90 frames, or that is kept on that comparison, is left alone for a growing interval, as described below. One that fails is not asked for again in one step.
+- Otherwise pixels return in trial steps of a quarter more to twice as many. The first four frames of a larger picture are not counted, because a new size and a rising clock both cost frames. After them late frames are passed over until one is on time, eight at most, unless the trials before have failed. A trial is reverted when three of its next six frames used more than 85% of the budget, and the next trial then waits twice as long. Growth is therefore judged against a stricter threshold than reductions are, so a view is not pushed to the edge of being late. A limit learned under a load can outlast it by about 20 seconds of motion.
 - When smaller frames are no faster, the delay does not come from the picture's size. The governor then returns the pixels of that step and looks away for a growing interval, from 120 up to 1,800 frames. If some frames of the view were on time before the first of several steps, all of the steps are returned. A step that made frames at least 15% faster is kept even when they are still late. If most frames of the smaller view are then late and take as long as those of the whole view did, in three runs of late frames in a row, all of the pixels return.
-- At the first weighing after a reduction, one second of motion later at the earliest, the governor compares the median frame time with the median before it. If the median before was above 90% of the late threshold and the smaller view's median is not at least 15% lower, the GPU has slowed down to its load. The pixels return and the view is left alone for 1,800 frames, about 30 seconds of motion.
+- At a weighing after a reduction the governor compares the median frame time with the median before it. If the median before was above 90% of the late threshold and the smaller view's median is not at least 15% lower, the GPU has slowed down to its load. The pixels return and the view is left alone for 1,800 frames, about 30 seconds of motion.
 - The governor keeps watching a view whose pixels it has returned. If at least eleven of twelve frames at that size are late, the view does need fewer pixels and the reduction is applied again at once. This correction is made once. If the smaller view is again no faster, the frames are late whatever their size. A reduction that twelve late frames have confirmed is not returned because of slow frames that come later, unless eleven of twelve are late again.
-- Three cases remain outside what the governor can tell apart. When another program delays more than about half of all frames, the view looks like one that the GPU cannot draw in time, and the motion resolution may drop without benefit. Stalls shorter than two budgets on a third of the frames look like slow frames of the view's own. The governor then tries fewer pixels, finds no gain and returns them. A GPU that is short of time and also saves power is the hardest case. The rules that leave a dip of the clock alone also delay each reduction by a few frames, so in a simulation about 4% of such a GPU's own frames still exceeded 16.7 ms. No such GPU was measured.
+- Four cases remain outside what the governor can tell apart. When another program delays more than about half of all frames, the view looks like one that the GPU cannot draw in time, and the motion resolution may drop without benefit. Stalls shorter than two budgets on a third of the frames look like slow frames of the view's own. The governor then tries fewer pixels, finds no gain and returns them. A GPU that is short of time and also saves power is the hardest case. The rules that leave a dip of the clock alone also delay each reduction by a few frames, so in a simulation about 4% of such a GPU's own frames still exceeded 16.7 ms. No such GPU was measured. And in a window the time a frame takes to leave the GPU includes the wait for the display, so it stays near the display period however light the view is (see "In a window" under "Pacing in the application, 18 December 2026"). On a GPU that saves power, frames of a heavy view then sit close to the late threshold at every size, and the governor still reduces such a view at times.
 - A frame in motion is not begun while the GPU still holds two earlier ones, or three in copy mode. The view is asked for again in the next animation frame, so a drag that stops there still gets its last picture.
 - Each backend keeps its own governor for the life of the page, so a second viewer starts from what the first one learned. The idle WebGL canvas shrinks to 1 × 1 pixel while the WebGPU surface is shown. It is redrawn at once on a fallback.
 
@@ -85,6 +88,8 @@ LIGANDRY_PROFILE=desktop LIGANDRY_FULLSCREEN=1 node scripts/benchmark-pacing.mjs
 LIGANDRY_PROFILE=phone LIGANDRY_CPU=4 node scripts/benchmark-pacing.mjs > phone.json
 LIGANDRY_PROFILE=phone LIGANDRY_RENDERER=webgl2 LIGANDRY_ANGLE=swiftshader node scripts/benchmark-pacing.mjs > software.json
 LIGANDRY_PROFILE=laptop LIGANDRY_FULLSCREEN=1 LIGANDRY_GPU_LOAD=8 node scripts/benchmark-pacing.mjs > shared-gpu.json
+# In a window, on an X display of its own the size of the profile's screen.
+xvfb-run -a -s "-screen 0 2880x1800x24" env LIGANDRY_HEADED=1 LIGANDRY_PROFILE=laptop LIGANDRY_FULLSCREEN=1 node scripts/benchmark-pacing.mjs > window.json
 ```
 
 The phone and tablet profiles set a viewport, a pixel ratio and touch input on the machine that runs the test. `LIGANDRY_CPU` slows the page's main thread through the DevTools protocol. `LIGANDRY_GPU_LOAD` adds unrelated GPU work to every frame and SwiftShader draws in software. The added work is sized by timing a few passes when the page loads. On a GPU that other programs use, that timing varies between runs, so set `LIGANDRY_GPU_PASSES` to give two builds the same work. These are emulations of slower devices on the test machine's own hardware. They are never measurements of a phone or of an integrated GPU. The report's `host` block gives the time this run's processes waited for a CPU. Record what other programs did to the GPU during a run, because a shared machine shows in every number. `LIGANDRY_RAW=1` adds every frame with the moment it began and the wall-clock time of the first one. A per-second process monitor such as `nvidia-smi pmon -d 1 -o T` can then separate the seconds in which another program held the GPU.
@@ -121,6 +126,8 @@ With ordinary asynchronous interaction on that windowed Vulkan path, all 3,600 f
 ### Pacing in the application, 18 December 2026
 
 These runs compare release `b288de5` (old) with the same-frame presentation and the frame governor (new) through `scripts/benchmark-pacing.mjs`. Each run drags the probe-surface scene of a results page with the pointer or a finger, in headless Chromium 156 with ANGLE on Vulkan, direct presentation and a 60 Hz animation clock, on the RTX 4090 workstation. Frame time runs from the start of a frame's animation callback until the GPU has finished the frame. The target is a p95 under 16.7 ms and no second with fewer than 58 shown frames.
+
+The tables up to "In a window" were recorded with release `5b9026d`. Its governor was reworked later that evening after the runs in a window, and "In a window" compares the two versions. The rules under "Frame pacing" are those of the reworked one.
 
 The tables were recorded between 18:07 and 18:39, one build after the other for each view. The GPU was idle for most of that time. Its driver then lowers the clock from 2,520 MHz to between 210 and 915 MHz, so a frame takes two to three times as long as on a GPU that other work keeps at full clock. The "GPU clock" column is the median of one `nvidia-smi` reading a second during the run. "Other programs on the GPU" is the share of GPU time that other sessions took, from one `nvidia-smi pmon` sample a second. "Frames below full size" is the share of animation frames in which the governor drew the moving view with fewer pixels.
 
@@ -208,9 +215,118 @@ Across these 12 runs a build, p95 stayed under 16.7 ms in 12 (new) and 11 (old).
 
 With the page's main thread six times slower, the old build showed 49.3 frames a second and the new build 59.7, because a moving frame no longer waits for the CPU to read a counter back. Neither build reached 60 frames a second under the added GPU work on WebGPU. That work is the same at any picture size, so fewer pixels remove little of it. On WebGL 2 the phone emulation held 60 frames a second with both builds. SwiftShader drew two to four frames a second with either build. Software rendering needs less geometry, which this change does not provide.
 
+**In a window**
+
+The tables above come from a browser without a window, which has no display to wait for. The runs below used a window on an X server of their own (`LIGANDRY_HEADED=1` under `xvfb-run`, with a screen the size of the profile's display), still on the RTX 4090. They compare three builds: release `b288de5` (old), release `5b9026d` with the first version of the governor, and the governor as reworked the same evening.
+
+In a window the browser reports a frame's work as finished at about the time the display takes the picture, not when the GPU has done it. On the backbone view the old build's first submission of a frame, which does not draw to the canvas and is followed by a wait, was reported 2.8 ms after it was sent, at the median. With same-frame presentation the frame of that view was reported 14.0 ms after its animation frame began, close to the next refresh, against 6.6 ms without a window. A build that sent the work and the copy to the canvas as two submissions did not change this: the work was still reported 11 ms after it was sent. "Time to leave the GPU" in these tables is therefore near the display period however light the view is. It is also what the governor's clock reads. Shown frames a second and seconds under 58 are the figures to compare.
+
+*GPU idle, one minute a view*
+
+| View | Renderer | Build | Shown per second | Slowest second | Seconds under 58 | Time to leave the GPU, p50 (ms) | p95 | Motion scale, median (lowest) | Frames below full size | GPU clock (MHz) |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Desktop, 1920 × 1080 at 1×, full screen, probe | WebGPU | Old | 59.22 | 57 | 2 of 59 | 14.5 | 21.0 | 1 (1) | 0% | 675 |
+| Desktop, 1920 × 1080 at 1×, full screen, probe | WebGPU | First governor | 59.95 | 56 | 1 of 59 | 13.0 | 15.1 | 0.84 (0.6) | 100% | 210 |
+| Desktop, 1920 × 1080 at 1×, full screen, probe | WebGPU | Reworked | 59.97 | 57 | 1 of 59 | 12.9 | 16.2 | 0.81 (0.65) | 98% | 270 |
+| Desktop, 1920 × 1080 at 1×, in the page, backbone | WebGPU | Old | 59.72 | 56 | 2 of 59 | 18.5 | 19.6 | 1 (1) | 0% | 240 |
+| Desktop, 1920 × 1080 at 1×, in the page, backbone | WebGPU | First governor | 59.95 | 56 | 1 of 59 | 14.0 | 16.2 | 1 (0.79) | 3% | 210 |
+| Desktop, 1920 × 1080 at 1×, in the page, backbone | WebGPU | Reworked | 59.97 | 57 | 1 of 59 | 14.0 | 15.1 | 1 (0.61) | 3% | 210 |
+| Desktop, 1920 × 1080 at 1×, in the page, probe | WebGPU | Old | 59.49 | 58 | 0 of 59 | 14.3 | 18.9 | 1 (1) | 0% | 210 |
+| Desktop, 1920 × 1080 at 1×, in the page, probe | WebGPU | First governor | 60.00 | 59 | 0 of 59 | 11.2 | 13.2 | 1 (0.78) | 2% | 210 |
+| Desktop, 1920 × 1080 at 1×, in the page, probe | WebGPU | Reworked | 60.00 | 59 | 0 of 59 | 11.3 | 13.6 | 1 (1) | 0% | 210 |
+| Laptop, 1440 × 900 at 2×, full screen, probe | WebGPU | Old | 58.65 | 48 | 12 of 59 | 13.5 | 19.4 | 1 (1) | 0% | 780 |
+| Laptop, 1440 × 900 at 2×, full screen, probe | WebGPU | First governor | 59.90 | 56 | 1 of 59 | 11.9 | 19.3 | 0.69 (0.47) | 83% | 622 |
+| Laptop, 1440 × 900 at 2×, full screen, probe | WebGPU | Reworked | 59.80 | 54 | 2 of 59 | 12.0 | 16.1 | 0.56 (0.35) | 67% | 368 |
+| Laptop, 1440 × 900 at 2×, in the page, probe | WebGPU | Old | 59.15 | 54 | 6 of 59 | 13.4 | 19.7 | 1 (1) | 0% | 780 |
+| Laptop, 1440 × 900 at 2×, in the page, probe | WebGPU | First governor | 59.99 | 59 | 0 of 59 | 11.7 | 15.4 | 0.81 (0.56) | 84% | 255 |
+| Laptop, 1440 × 900 at 2×, in the page, probe | WebGPU | Reworked | 59.94 | 57 | 1 of 59 | 11.3 | 18.3 | 0.87 (0.59) | 70% | 525 |
+| Tablet, 820 × 1180 at 2×, in the page, probe, CPU 2× slower | WebGPU | Old | 59.12 | 55 | 3 of 59 | 13.8 | 19.1 | 1 (1) | 0% | 210 |
+| Tablet, 820 × 1180 at 2×, in the page, probe, CPU 2× slower | WebGPU | First governor | 60.02 | 59 | 0 of 59 | 10.6 | 13.5 | 1 (1) | 0% | 210 |
+| Tablet, 820 × 1180 at 2×, in the page, probe, CPU 2× slower | WebGPU | Reworked | 60.00 | 59 | 0 of 59 | 10.8 | 12.9 | 1 (1) | 0% | 210 |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower | WebGPU | Old | 59.77 | 54 | 2 of 59 | 12.2 | 24.1 | 1 (1) | 0% | 210 |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower | WebGPU | First governor | 60.02 | 59 | 0 of 59 | 8.2 | 9.9 | 1 (1) | 0% | 210 |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower | WebGPU | Reworked | 58.78 | 30 | 3 of 59 | 6.8 | 10.8 | 1 (0.65) | 1% | 210 |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower | WebGL 2 | Old | 59.39 | 46 | 4 of 59 | 6.4 | 11.1 | 1 (1) | 0% | 210 |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower | WebGL 2 | First governor | 60.02 | 59 | 0 of 59 | 4.0 | 7.3 | 1 (1) | 0% | 210 |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower | WebGL 2 | Reworked | 60.02 | 59 | 0 of 59 | 4.5 | 7.4 | 1 (1) | 0% | 210 |
+
+Over the eight views the old build showed 59.31 frames a second and had 31 of 472 seconds under 58 frames. The first governor showed 59.98 with 3 such seconds and the reworked one 59.81 with 8. Five of those 8 are the last two seconds of its phone run, when animation frames came up to 384 ms apart and the machine's other processes waited 990 ms for a CPU. On the idle GPU the two governors cannot be told apart by these runs. Both draw the heavy views below full size for most of a minute. The frames of those views sit near the late threshold at every size, because the time includes the wait for the display and the GPU lowers its clock to its load.
+
+*GPU shared with other sessions, one minute a view*
+
+| View | Renderer | Build | Shown per second | Slowest second | Seconds under 58 | Time to leave the GPU, p50 (ms) | p95 | Motion scale, median (lowest) | Frames below full size | Other programs on the GPU |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Desktop, 1920 × 1080 at 1×, full screen, probe | WebGPU (fell back to WebGL 2) | Old | 59.60 | 51 | 3 of 59 | 11.1 | 25.7 | 1 (1) | 0% | 2% |
+| Desktop, 1920 × 1080 at 1×, full screen, probe | WebGPU | First governor | no viewer at the end of the run | | | | | | | |
+| Desktop, 1920 × 1080 at 1×, in the page, backbone | WebGPU | Old | 59.54 | 52 | 3 of 59 | 13.4 | 19.4 | 1 (1) | 0% | 37% |
+| Desktop, 1920 × 1080 at 1×, in the page, backbone | WebGPU | First governor | 59.25 | 44 | 6 of 59 | 12.8 | 19.9 | 0.67 (0.6) | 90% | 62% |
+| Desktop, 1920 × 1080 at 1×, in the page, probe | WebGPU | Old | 57.90 | 45 | 15 of 59 | 14.3 | 28.4 | 1 (1) | 0% | 1% |
+| Desktop, 1920 × 1080 at 1×, in the page, probe | WebGPU | First governor | 59.09 | 44 | 6 of 59 | 11.7 | 15.7 | 1 (0.6) | 5% | 1% |
+| Laptop, 1440 × 900 at 2×, full screen, probe | WebGPU (fell back to WebGL 2) | Old | 60.00 | 59 | 0 of 59 | 5.8 | 9.6 | 1 (1) | 0% | 64% |
+| Laptop, 1440 × 900 at 2×, full screen, probe | WebGPU | First governor | 59.95 | 56 | 1 of 59 | 10.3 | 13.4 | 1 (1) | 0% | 59% |
+| Laptop, 1440 × 900 at 2×, in the page, probe | WebGPU | Old | 41.82 | 0 | 21 of 59 | 11.3 | 32.5 | 1 (1) | 0% | 46% |
+| Laptop, 1440 × 900 at 2×, in the page, probe | WebGPU | First governor | 58.42 | 36 | 7 of 59 | 10.2 | 18.7 | 1 (0.7) | 19% | 48% |
+| Tablet, 820 × 1180 at 2×, in the page, probe, CPU 2× slower | WebGPU | Old | 59.69 | 51 | 3 of 59 | 10.0 | 14.7 | 1 (1) | 0% | 49% |
+| Tablet, 820 × 1180 at 2×, in the page, probe, CPU 2× slower | WebGPU | First governor | 59.64 | 51 | 4 of 59 | 7.3 | 11.1 | 1 (0.32) | 25% | 42% |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower | WebGPU | Old | 58.60 | 42 | 6 of 59 | 14.2 | 26.6 | 1 (1) | 0% | 58% |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower | WebGPU | First governor | 59.54 | 48 | 2 of 59 | 7.2 | 11.7 | 1 (1) | 0% | 49% |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower | WebGL 2 | Old | 40.27 | 0 | 24 of 59 | 5.6 | 31.9 | 1 (1) | 0% | 30% |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower | WebGL 2 | First governor | 58.47 | 43 | 7 of 59 | 8.0 | 12.7 | 1 (0.72) | 9% | 48% |
+
+Other sessions took 30 to 64% of the GPU and 23 of its 24.5 GB of memory. Two runs of the old build lost the WebGPU device for want of memory and finished on WebGL 2, and the desktop full-screen run of the first governor ended with no viewer. In the backbone run the first governor drew 90% of the frames below full size, at 60% of each edge for most of the minute, while frames took 12 to 13 ms at every size. The trace showed why. At its lower bound every run of late frames counted as a reduction, although nothing could be taken, and restarted the count towards the next weighing. The size was never reviewed.
+
+*GPU shared with a second browser of the test's own, one minute a view*
+
+About half of the GPU:
+
+| View | Renderer | Build | Shown per second | Slowest second | Seconds under 58 | Time to leave the GPU, p50 (ms) | p95 | Motion scale, median (lowest) | Frames below full size | Other programs on the GPU |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Desktop, 1920 × 1080 at 1×, in the page, backbone | WebGPU | First governor | 58.50 | 47 | 10 of 59 | 10.6 | 28.3 | 1 (0.77) | 6% | 56% |
+| Desktop, 1920 × 1080 at 1×, in the page, backbone | WebGPU | Reworked | 49.70 | 35 | 53 of 59 | 23.4 | 52.1 | 1 (0.64) | 2% | 54% |
+| Desktop, 1920 × 1080 at 1×, in the page, backbone | WebGPU | First governor, second run | 59.59 | 57 | 1 of 59 | 12.7 | 25.5 | 0.6 (0.6) | 100% | 44% |
+| Desktop, 1920 × 1080 at 1×, in the page, backbone | WebGPU | Reworked, second run | 59.82 | 53 | 1 of 59 | 12.0 | 15.6 | 1 (1) | 0% | 23% |
+| Desktop, 1920 × 1080 at 1×, in the page, probe | WebGPU | First governor | 59.57 | 57 | 2 of 59 | 10.0 | 21.1 | 1 (0.72) | 7% | 37% |
+| Desktop, 1920 × 1080 at 1×, in the page, probe | WebGPU | Reworked | 59.59 | 54 | 3 of 59 | 14.1 | 19.4 | 1 (0.6) | 19% | 62% |
+| Desktop, 1920 × 1080 at 1×, in the page, probe | WebGPU | First governor, second run | 59.54 | 57 | 2 of 59 | 12.5 | 24.9 | 0.6 (0.6) | 100% | 48% |
+| Desktop, 1920 × 1080 at 1×, in the page, probe | WebGPU | Reworked, second run | 59.69 | 57 | 2 of 59 | 14.9 | 31.1 | 1 (0.6) | 8% | 46% |
+
+About nine tenths of the GPU:
+
+| View | Renderer | Build | Shown per second | Slowest second | Seconds under 58 | Time to leave the GPU, p50 (ms) | p95 | Motion scale, median (lowest) | Frames below full size | Other programs on the GPU |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Desktop, 1920 × 1080 at 1×, in the page, backbone | WebGPU | First governor | 46.58 | 30 | 39 of 59 | 45.1 | 47.9 | 1 (0.6) | 1% | 88% |
+| Desktop, 1920 × 1080 at 1×, in the page, backbone | WebGPU | Reworked | 39.06 | 25 | 45 of 59 | 45.6 | 54.0 | 1 (0.6) | 1% | 90% |
+| Desktop, 1920 × 1080 at 1×, in the page, probe | WebGPU | First governor | 40.68 | 32 | 58 of 59 | 35.4 | 36.5 | 0.6 (0.6) | 100% | 92% |
+| Desktop, 1920 × 1080 at 1×, in the page, probe | WebGPU | Reworked | 34.28 | 27 | 57 of 59 | 50.1 | 53.8 | 1 (0.6) | 2% | 90% |
+| Laptop, 1440 × 900 at 2×, full screen, probe | WebGPU | First governor | 34.84 | 23 | 52 of 59 | 51.0 | 68.3 | 1 (0.3) | 20% | 87% |
+| Laptop, 1440 × 900 at 2×, full screen, probe | WebGPU | Reworked | 54.88 | 30 | 12 of 59 | 29.3 | 36.1 | 0.3 (0.3) | 88% | 89% |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower | WebGPU | First governor | 57.59 | 42 | 18 of 59 | 23.3 | 36.3 | 1 (0.63) | 1% | 91% |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower | WebGPU | Reworked | 58.22 | 41 | 12 of 59 | 27.9 | 30.6 | 1 (0.32) | 10% | 85% |
+
+The second browser is headless and draws full-screen passes, 150 or 300 a frame. Its script is not part of the repository. Its share of the GPU drifted during a run, so runs differ more by what it did than by the build. One difference held. The first governor stayed at its lower bound for the whole minute in two of its four runs at half load and in one at nine tenths. The reworked governor returned the pixels each time fewer of them had not made the frames faster. Where the other program leaves too little time for 60 frames a second at any size, a smaller picture is still somewhat faster (19 against 26 ms in one episode), and the reworked governor gives that up for the whole picture.
+
+*Without a window again, the two governors back to back*
+
+| View | Renderer | Build | Shown per second | Slowest second | Seconds under 58 | Time to leave the GPU, p50 (ms) | p95 | Motion scale, median (lowest) | Frames below full size | GPU clock (MHz) |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Desktop, 1920 × 1080 at 1×, full screen, probe | WebGPU | First governor | 60.02 | 59 | 0 of 59 | 9.2 | 12.4 | 1 (1) | 0% | 210 |
+| Desktop, 1920 × 1080 at 1×, full screen, probe | WebGPU | Reworked | 60.02 | 59 | 0 of 59 | 9.1 | 12.3 | 1 (1) | 0% | 210 |
+| Laptop, 1440 × 900 at 2×, full screen, probe | WebGPU | First governor | 60.02 | 60 | 0 of 59 | 9.3 | 14.2 | 1 (0.67) | 48% | 758 |
+| Laptop, 1440 × 900 at 2×, full screen, probe | WebGPU | Reworked | 59.99 | 58 | 0 of 59 | 12.0 | 14.6 | 1 (0.71) | 0% | 870 |
+| Tablet, 820 × 1180 at 2×, in the page, probe, CPU 2× slower | WebGPU | First governor | 60.00 | 59 | 0 of 59 | 7.4 | 9.6 | 1 (1) | 0% | 210 |
+| Tablet, 820 × 1180 at 2×, in the page, probe, CPU 2× slower | WebGPU | Reworked | 60.02 | 59 | 0 of 59 | 7.8 | 10.1 | 1 (1) | 0% | 210 |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower | WebGPU | First governor | 59.99 | 59 | 0 of 59 | 6.0 | 8.4 | 1 (1) | 0% | 210 |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower | WebGPU | Reworked | 60.02 | 59 | 0 of 59 | 6.3 | 7.9 | 1 (1) | 0% | 210 |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 6× slower | WebGPU | First governor | 59.92 | 58 | 0 of 11 | 6.5 | 8.9 | 1 (1) | 0% | 210 |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 6× slower | WebGPU | Reworked | 59.75 | 59 | 0 of 11 | 7.0 | 9.7 | 1 (1) | 0% | 210 |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower | WebGL 2 | First governor | 60.02 | 59 | 0 of 59 | 5.1 | 6.5 | 1 (1) | 0% | 210 |
+| Phone, 390 × 844 at 3×, in the page, probe, CPU 4× slower | WebGL 2 | Reworked | 60.02 | 60 | 0 of 59 | 5.3 | 6.8 | 1 (1) | 0% | 210 |
+
+All ten runs showed 60 frames a second with no second under 58. In the laptop view the first governor drew 48% of the frames below full size and the reworked one none, for the same times.
+
 **Not measured**
 
-No physical phone, tablet or laptop was measured, and no integrated GPU, no browser other than Chromium, no display other than 60 Hz and no remote compute node. The phone, tablet and laptop rows are profiles of viewport, pixel ratio, touch input and CPU slowdown on the workstation. The final build was not measured while other sessions kept the GPU busy for a whole run. The governor's behaviour on GPUs that are short of time is covered by the unit tests in `pacing.test.ts` and by a simulation with model GPUs. In that simulation a GPU that both saves power and is short of time still had about 4% of its own frames over 16.7 ms.
+No physical phone, tablet or laptop was measured, and no integrated GPU, no browser other than Chromium, no display other than 60 Hz and no remote compute node. The window of the runs "In a window" was on a virtual X display, not on a monitor. The phone, tablet and laptop rows are profiles of viewport, pixel ratio, touch input and CPU slowdown on the workstation. The reworked governor was not measured while other sessions kept the GPU busy, only against a second browser of the test's own. The governor's behaviour on GPUs that are short of time is covered by the unit tests in `pacing.test.ts` and by a simulation with model GPUs. In that simulation a GPU that both saves power and is short of time still had about 4% of its own frames over 16.7 ms.
 
 ### Transparency checks
 

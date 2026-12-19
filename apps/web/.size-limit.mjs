@@ -16,7 +16,7 @@ export default [
   { name: 'Shell JavaScript loaded on first paint', path: shellFiles('.js'), limit: '260 KB', gzip: true },
   { name: 'Shell CSS', path: shellFiles('.css'), limit: '40 KB', gzip: true },
   {
-    "name": "the 3D viewer's WebGL layer, loaded only when a viewer opens (UX_SPEC 6.5, 9.2): the controller and the renderer chunk it shares with the Doctor's drawing test (the test's own chunk, benchmark-*, loads only on the Doctor); measured 31.3 KB gzip on 2026-12-18 with the frame governor, 29.91 KB before it",
+    "name": "the 3D viewer's WebGL layer, loaded only when a viewer opens (UX_SPEC 6.5, 9.2): the controller and the renderer chunk it shares with the Doctor's drawing test (the test's own chunk, benchmark-*, loads only on the Doctor); measured 31.49 KB gzip on 2026-12-18 with the frame governor, 29.91 KB before it",
     "path": [
       resolve(root, 'assets/webgl-viewer-*.js'),
       resolve(root, 'assets/renderer-*.js')

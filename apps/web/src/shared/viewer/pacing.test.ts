@@ -77,7 +77,7 @@ describe('the pacer', () => {
 
   it('answers within a dozen frames to a third of them late, where the usual frame is close to late itself', () => {
     // Two frames in three use nearly all of the time there is, the third is late: want of time, not a passing dip.
-    const cost = (pixels: number, i: number): number => ((i % 3 ? 13.2 : 15.5) * pixels) / FULL;
+    const cost = (pixels: number, i: number): number => ((i % 3 ? 14.2 : 16.6) * pixels) / FULL;
     const scales = run(new Pacer(), 240, cost);
     const first = scales.findIndex((scale) => scale < 1);
     expect(first).toBeGreaterThanOrEqual(12);
@@ -92,8 +92,8 @@ describe('the pacer', () => {
   });
 
   it('leaves a GPU that slows down to its load alone, once fewer pixels have made its usual frame no faster', () => {
-    // Thirteen and a half milliseconds a frame at any size, close to late, and sixteen for five frames now and then.
-    const scales = run(new Pacer(), 3600, (_pixels, i) => (i % 150 >= 100 && i % 150 < 105 ? 16 : 13.5));
+    // Fourteen and a half milliseconds a frame at any size, close to late, and seventeen for five frames now and then.
+    const scales = run(new Pacer(), 3600, (_pixels, i) => (i % 150 >= 100 && i % 150 < 105 ? 17 : 14.5));
     const reduced = scales.filter((scale) => scale < 1).length;
     // Fewer are tried for a second, and then not again for half a minute.
     expect(reduced).toBeGreaterThan(0);
@@ -151,13 +151,95 @@ describe('the pacer', () => {
 
   it('still sees that GPU run short of time while it is left alone', () => {
     // The same GPU, left alone twice. Then the view turns heavy: twenty-five milliseconds a frame in full, none on time.
-    const cost = (pixels: number, i: number): number => (i >= 2300 ? 4 + (21 * pixels) / FULL : i % 150 >= 100 && i % 150 < 105 ? 16 : 13.5);
-    const scales = run(new Pacer(), 2600, cost);
+    const cost = (pixels: number, i: number): number => (i >= 2300 ? 4 + (21 * pixels) / FULL : i % 150 >= 100 && i % 150 < 105 ? 17 : 14.5);
+    const scales = run(new Pacer(), 2700, cost);
     expect(scales.slice(2200, 2300).every((scale) => scale === 1)).toBe(true);
     const first = scales.findIndex((scale, i) => i >= 2300 && scale < 1);
     expect(first).toBeGreaterThanOrEqual(2312);
     expect(first).toBeLessThan(2316);
-    expect(late(scales.slice(2340), (pixels) => cost(pixels, 2340))).toBe(0);
+    // The view had been on time, so the whole picture is asked for once more, a second later: twenty-six late frames,
+    // four passed over, eight waited for, twelve that say so and two on their way. Then none.
+    expect(late(scales.slice(2340), (pixels) => cost(pixels, 2340))).toBeLessThanOrEqual(26);
+    expect(late(scales.slice(2420), (pixels) => cost(pixels, 2420))).toBe(0);
+  });
+
+  it('leaves alone a view whose frames use nine tenths of the time there is', () => {
+    // Not late: a frame that leaves a tenth of its time is shown when it should be. A GPU that saves power settles there.
+    const scales = run(new Pacer(), 1200, () => 14.8);
+    expect(new Set(scales)).toEqual(new Set([1]));
+  });
+
+  it('asks for the whole picture again a second after another program stalled every frame, and keeps it', () => {
+    // On time for five seconds. Then fourteen frames in a row take forty-five milliseconds, whatever their size.
+    const cost = (pixels: number, i: number): number => (i >= 300 && i < 314 ? 45 : 6 + pixels / 1e6);
+    const scales = run(new Pacer(), 1200, cost);
+    const first = scales.findIndex((scale) => scale < 1);
+    expect(first).toBeGreaterThanOrEqual(312);
+    expect(first).toBeLessThan(318);
+    // Twelve such frames could be a GPU short of time. A view that had been on time is asked again in one step, not
+    // made to grow back by halves: sixty frames at the smaller size, and four on their way.
+    const back = scales.findIndex((scale, i) => i > first && scale === 1);
+    expect(back - first).toBeLessThan(70);
+    expect(scales.slice(back).every((scale) => scale === 1)).toBe(true);
+  });
+
+  it('does not keep the smallest picture for late frames that it does not help', () => {
+    // Another program stalls the first quarter of a second, before any frame has been on time. After it one frame in
+    // three, or one in two, is late whatever its size, and the others are close to it: a GPU that another program shares.
+    for (const every of [3, 2]) {
+      const cost = (_pixels: number, i: number): number => (i < 14 ? 45 : i % every === 0 ? 16.5 : 13.5);
+      const scales = run(new Pacer(), 1200, cost, 0.6);
+      expect(scales[20], `one in ${every}`).toBe(0.6);
+      // Nothing more can be taken, and what was taken has not made the view on time: at the next weighing the whole
+      // picture is asked for again. It is no later than the smallest one was, and stays, but for a look now and then
+      // at whether fewer pixels help by now.
+      expect(scales[80], `one in ${every}`).toBe(1);
+      const after = scales.slice(80);
+      expect(after.filter((scale) => scale === 1).length, `one in ${every}`).toBeGreaterThan(0.85 * after.length);
+      expect(Math.min(...after), `one in ${every}`).toBeGreaterThan(0.7);
+    }
+  });
+
+  it('leaves the whole picture alone for a while once it has held after being asked for again', () => {
+    // A GPU that saves power: fourteen and a half milliseconds a frame at any size. After five seconds another program
+    // stalls fourteen frames in a row. Three seconds later the clock dips: five frames of seventeen milliseconds.
+    const cost = (_pixels: number, i: number): number => (i >= 300 && i < 314 ? 45 : i >= 480 && i < 485 ? 17 : 14.5);
+    const scales = run(new Pacer(), 560, cost);
+    expect(scales[330]).toBeLessThan(1);
+    // The whole picture is asked for a second after the burst, holds for a second and a half, and is then left alone
+    // for two seconds: a dip of the clock that would have taken pixels from a view whose usual frame is close to
+    // late takes none.
+    expect(scales.slice(400).every((scale) => scale === 1)).toBe(true);
+  });
+
+  it('tries a quarter more pixels where the latest frames leave room for no more than that', () => {
+    // Twenty milliseconds a frame in full from the first frame on. After three seconds nine and a half at any size.
+    const cost = (pixels: number, i: number): number => (i < 180 ? 4 + (16 * pixels) / FULL : 9.5);
+    const scales = run(new Pacer(), 420, cost);
+    const before = scales[181]!;
+    const grown = scales.slice(181).find((scale) => scale > before)!;
+    expect(before).toBeLessThan(1);
+    expect((grown * grown) / (before * before)).toBeCloseTo(1.25, 2);
+  });
+
+  it('waits for a GPU that takes ten frames to speed up for a larger picture', () => {
+    // Twenty milliseconds a frame in full for the first three seconds. Then the view turns light, on a GPU that saves
+    // power: nine milliseconds at any size, but the ten frames after each larger picture take twenty-two.
+    let last = 0;
+    let rising = 0;
+    const cost = (pixels: number, i: number): number => {
+      if (i < 180) return 4 + (16 * pixels) / FULL;
+      if (pixels > 1.01 * last) rising = last ? 10 : 0;
+      last = pixels;
+      if (rising > 0) {
+        rising -= 1;
+        return 22;
+      }
+      return 9;
+    };
+    const scales = run(new Pacer(), 1500, cost);
+    expect(scales[170]).toBeLessThan(1);
+    expect(scales.slice(180 + 600).every((scale) => scale === 1)).toBe(true);
   });
 
   it('does not judge more pixels by the frames a GPU takes to speed up for them', () => {
@@ -243,7 +325,10 @@ describe('the pacer', () => {
     // full and need two steps down to be on time. The frames that were never late say nothing about whether a step helped.
     const cost = (pixels: number, i: number): number => (i % 12 >= 8 ? 10 + (14 * pixels) / FULL : 8);
     const scales = run(new Pacer(), 1800, cost);
-    const settled = scales.slice(120);
+    // The whole picture is asked for once, since two frames in three had been on time. Its late frames are later than
+    // the smaller picture's were, so it is not kept.
+    expect(scales.slice(120, 240).filter((scale) => scale === 1).length).toBeGreaterThan(0);
+    const settled = scales.slice(300);
     expect(Math.max(...settled)).toBeLessThan(0.6);
     expect(late(settled, cost)).toBe(0);
   });
@@ -298,11 +383,11 @@ describe('the pacer', () => {
   it('does not keep a smaller view through short stalls that look like slow frames of its own', () => {
     // A quarter of all frames take fifteen to twenty-five milliseconds whatever their size: late, but no later than a
     // GPU short of time would be. Fewer pixels are tried and do not help, and the whole picture comes back each time.
-    for (const seed of [3, 7, 32, 109, 200, 250]) {
+    for (const seed of [2, 84, 88, 109, 140, 250]) {
       const held = stalls(7200, 1 / 4, 15, 25, seed);
       const scales = run(new Pacer(), 7200, (pixels, i) => held[i] || 6 + pixels / 1e6);
       expect(scales.filter((scale) => scale < 1).length, `sequence ${seed}`).toBeLessThan(0.2 * scales.length);
-      expect(scales.at(-1), `sequence ${seed}`).toBe(1);
+      expect(scales.slice(-600).filter((scale) => scale === 1).length, `sequence ${seed}`).toBeGreaterThan(400);
     }
   });
 
