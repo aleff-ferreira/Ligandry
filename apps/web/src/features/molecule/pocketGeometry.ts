@@ -73,7 +73,7 @@ function directions(count: number): V[] {
 /** The directions the map's view is looked for in: at most, at least, and as many as a budget of pairs of atoms allows (about a tenth of a second). */
 const MOST_VIEWS = 400;
 const LEAST_VIEWS = 24;
-const PAIR_BUDGET = 3_000_000;
+const PAIR_BUDGET = 12_000_000;
 
 /**
  * The direction to look at a pose along, so that its atoms lie least on top of each other. Every pair of atoms is judged by what is left of
@@ -90,18 +90,32 @@ export function clearestView(atoms: readonly V[], flat: V): V {
     const u = norm(cross(d, helper));
     return [u, cross(d, u)];
   };
+  // How far apart every pair is in space, which no view changes, and how far apart the picture must keep it.
+  const first: number[] = [];
+  const second: number[] = [];
+  const wanted: number[] = [];
+  for (let i = 0; i < n; i += 1) {
+    for (let j = i + 1; j < n; j += 1) {
+      first.push(i);
+      second.push(j);
+      wanted.push(Math.min(Math.hypot(atoms[i]![0] - atoms[j]![0], atoms[i]![1] - atoms[j]![1], atoms[i]![2] - atoms[j]![2]), 1.5));
+    }
+  }
+  const xs = new Float64Array(n);
+  const ys = new Float64Array(n);
   const cost = (d: V): number => {
     const [u, w] = aside(d);
-    const xs = atoms.map((a) => dot(a, u));
-    const ys = atoms.map((a) => dot(a, w));
-    let penalty = 0;
     for (let i = 0; i < n; i += 1) {
-      for (let j = i + 1; j < n; j += 1) {
-        const apart = Math.hypot(atoms[i]![0] - atoms[j]![0], atoms[i]![1] - atoms[j]![1], atoms[i]![2] - atoms[j]![2]);
-        const seen = Math.hypot(xs[i]! - xs[j]!, ys[i]! - ys[j]!);
-        const wanted = Math.min(apart, 1.5);
-        if (seen < wanted) penalty += (1 - seen / wanted) ** 2;
-      }
+      xs[i] = dot(atoms[i]!, u);
+      ys[i] = dot(atoms[i]!, w);
+    }
+    let penalty = 0;
+    for (let k = 0; k < wanted.length; k += 1) {
+      const dx = xs[first[k]!]! - xs[second[k]!]!;
+      const dy = ys[first[k]!]! - ys[second[k]!]!;
+      const near = wanted[k]!;
+      const seen2 = dx * dx + dy * dy;
+      if (seen2 < near * near) penalty += (1 - Math.sqrt(seen2) / near) ** 2;
     }
     return penalty + 0.4 * (1 - Math.abs(dot(d, flat)));
   };

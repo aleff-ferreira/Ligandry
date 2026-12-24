@@ -126,7 +126,7 @@ describe("the view of a large molecule", () => {
     const atoms = Array.from({ length: 400 }, (_, i): [number, number, number] => [Math.cos(i * 0.7) * (5 + (i % 9)), Math.sin(i * 0.7) * (5 + (i % 7)), (i * 0.13) % 25]);
     const started = performance.now();
     const view = clearestView(atoms, [0, 0, 1]);
-    // 400 atoms in 400 directions took close to three seconds; the budget takes a tenth of a second of an idle machine.
+    // 400 atoms in 400 directions took close to three seconds; the budget takes about a tenth of a second of an idle machine.
     expect(performance.now() - started).toBeLessThan(1200);
     expect(Math.hypot(...view)).toBeCloseTo(1, 6);
   });
