@@ -16,9 +16,10 @@ describe('RankComparisonChart', () => {
         ]}
       />,
     );
-    const dots = document.querySelectorAll('[data-rank-comparison-chart] svg circle');
+    const dots = document.querySelectorAll('[data-rank-comparison-chart] [data-point]');
     expect(dots).toHaveLength(2);
-    for (const dot of dots) expect(dot.getAttribute('stroke')).toBe('var(--bg-1)');
+    // The ring is the colour of the plot's own ground (the well it lies in), a token that exists.
+    for (const dot of dots) expect(dot.getAttribute('stroke')).toBe('var(--bg-inset)');
   });
 });
 
@@ -33,9 +34,9 @@ describe('RankComparisonChart colour', () => {
 
   it('fills its dots with a neutral ink token, not the colour of an engine', () => {
     render(<RankComparisonChart nameA="Run A" nameB="Run B" points={points} />);
-    const dots = [...document.querySelectorAll('[data-rank-comparison-chart] svg circle')];
+    const dots = [...document.querySelectorAll('[data-rank-comparison-chart] [data-point]')];
     expect(dots).toHaveLength(3);
-    for (const dot of dots) expect(dot.getAttribute('fill')).toBe('var(--ink-2)');
+    for (const dot of dots) expect(dot.getAttribute('fill')).toBe('var(--ink-1)');
   });
 
   it('draws no engine colour anywhere, in the chart, its hover state or the table behind it', () => {

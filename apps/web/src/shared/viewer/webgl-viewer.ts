@@ -53,7 +53,7 @@ import { createDotSurface } from './surface';
 import { engines as engineTokens, themeColors } from '../theme';
 import { engineKey } from '../ui';
 import { flipRows, matteOverWhiteAndBlack, publicationRatio, scaleBarBox, withFullAlpha, type SnapshotVariant } from './snapshot';
-import { CameraRig, Fade, CAMERA_OMEGA, smoothDamp } from './tween';
+import { CameraRig, Fade, smoothDamp } from './tween';
 import type { BoxHandleId, GlViewer, GlViewerOptions, MeasureMode, PickInfo, SceneInfo, StageInput, Vec3, ViewerBox, ViewerContacts, ViewerPoseOverlay } from './types';
 
 /** A number as CSS or SVG wants it (no locale, one decimal); on-screen numbers go through shared/lib/format instead. */
@@ -73,6 +73,8 @@ const SELECTION_ALPHA = 0.5;
 /** The ball around the pocket whose surface is worked out again on a finer grid, in angstroms, and the grid that needs none. */
 const REGION_RADIUS = 16;
 const FINE_ENOUGH = 0.35;
+/** How long the whole protein is shown before the camera goes into the pocket, in milliseconds. */
+const ARRIVAL_PAUSE_MS = 260;
 /** A contact line, and the one of the residue in front, as the radius of its dashes in angstroms. */
 const CONTACT_RADIUS = 0.035;
 const SPOT_RADIUS = 0.055;
@@ -135,8 +137,10 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     return backend;
   };
   host.dataset.renderer = 'webgl2';
+  /** A renderer that knows whether it is drawing in software. */
+  const madeRenderer = (): Renderer => new Renderer(gl, readRendererInfo(gl).software);
   try {
-    renderer = timed(new Renderer(gl), pacers.webgl2);
+    renderer = timed(madeRenderer(), pacers.webgl2);
   } catch (error) {
     // No viewer is made, so nothing will dispose this context. The stage that failed is taken out of the page and Try again makes a new canvas, so the
     // context has no use left: it goes back to the browser (which keeps about sixteen) instead of waiting for the collector (N010).
@@ -244,7 +248,10 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
   let dpr = displayRatio(viewport.width, viewport.height);
   const rig = new CameraRig({ target: [0, 0, 0], yaw: 0.55, pitch: 0.32, distance: 60 });
   let framed = false;
-  let pendingFrame: { which: 'pocket' | 'protein'; resetAngles: boolean } | null = { which: 'protein', resetAngles: true };
+  let pendingFrame: { which: 'pocket' | 'protein'; resetAngles: boolean; immediate?: boolean } | null = { which: 'protein', resetAngles: true };
+  // The way into the pocket: shown once for each protein, as a flight from the whole of it, a moment after it is on show.
+  let arrived = false;
+  let arrivalTimer = 0;
   let focusRadius = 20;
   let focusGoal = focusRadius;
   let focusSpeed = 0;
@@ -272,6 +279,8 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     return null;
   };
 
+  /** Whether the picture is drawn by a software rasteriser: a flight of the camera at a few frames a second is no flight, and is a cut. */
+  const drawnInSoftware = (): boolean => renderer instanceof Renderer && renderer.soft;
   const limits = () => limitsFor(sceneBounds());
 
   /** Points the camera at the pocket or at the whole scene. `resetAngles` also returns it to the default angle of view. */
@@ -282,12 +291,13 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     pocketView = which === 'pocket';
     const ligand = pocketView && poses.some((p) => !p.leaving && p.part.sphereCount > 0);
     focusGoal = ligand ? Math.max(4, target.radius - 7) : Math.max(8, target.radius);
-    if (immediate || reducedMotion()) {
+    const cut = immediate || reducedMotion() || drawnInSoftware();
+    if (cut) {
       focusRadius = focusGoal;
       focusSpeed = 0;
     }
     const next = frameSphere(target, viewport, resetAngles ? { yaw: DEFAULT_YAW, pitch: DEFAULT_PITCH } : { yaw: rig.goal.yaw, pitch: rig.goal.pitch });
-    rig.setGoal(clampCamera(next, limits()), immediate || reducedMotion());
+    rig.setGoal(clampCamera(next, limits()), cut, true);
     framed = true;
     userMoved = false;
     request();
@@ -317,11 +327,11 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     if (pendingFrame && viewport.width > 8 && viewport.height > 8) {
       const wanted = pendingFrame;
       pendingFrame = null;
-      frame(wanted.which, !framed, wanted.resetAngles || !framed);
+      frame(wanted.which, wanted.immediate ?? !framed, wanted.resetAngles || !framed);
     }
     if (rig.step(dt, reducedMotion())) moving = true;
     if (focusRadius !== focusGoal) {
-      [focusRadius, focusSpeed] = smoothDamp(focusRadius, focusSpeed, focusGoal, CAMERA_OMEGA, dt);
+      [focusRadius, focusSpeed] = smoothDamp(focusRadius, focusSpeed, focusGoal, rig.omega, dt);
       if (reducedMotion() || Math.abs(focusRadius - focusGoal) < 0.005) {
         focusRadius = focusGoal;
         focusSpeed = 0;
@@ -639,7 +649,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     // The file is read again only when it is another file: a change of colour keeps the structure it already read.
     if (!receptorStructure || text !== receptorBuiltFrom) receptorStructure = text ? parseStructure(text) : null;
     receptorBuiltFrom = text;
-    receptor = receptorStructure && receptorStructure.count > 0 ? buildReceptor(receptorStructure, input?.colorBy ?? null) : null;
+    receptor = receptorStructure && receptorStructure.count > 0 ? buildReceptor(receptorStructure, input?.colorBy ?? null, renderer instanceof Renderer && renderer.soft) : null;
     candidates = null;                                  // the keyboard walk includes the receptor's hetero atoms
     renderer?.setPart('receptor', receptor ? receptor.part : null);
   }
@@ -986,8 +996,9 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     return `${info.chain ? `${info.chain}:` : ''}${info.residue.replace(' ', '')}`;
   };
 
+  /** The residue the pointer is over or, with none, the one the keyboard cursor stands in: either puts it in front for the page. */
   function reportHover(): void {
-    const key = residueOf(hover);
+    const key = residueOf(hover ?? cursor?.pick ?? null);
     if (key === hoverResidue) return;
     hoverResidue = key;
     hooks.onResidueHover?.(key);
@@ -1114,6 +1125,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     cursorAt = -1;
     if (had) {
       rebuildSelection();
+      reportHover();
       syncTooltip();
       hooks.onAnnounce(copy('ui.viewer.cleared'));
     }
@@ -1127,6 +1139,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     cursor = null;
     cursorAt = -1;
     rebuildSelection();
+    reportHover();
     syncTooltip();
   }
 
@@ -1185,6 +1198,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     cursor = { pick, xyz: pick.info.xyz };
     rebuildSelection();
     ensureVisible(cursor.xyz);
+    reportHover();
     syncTooltip();
     hooks.onAnnounce(copy('ui.viewer.cursor_at', { n: formatCount(cursorAt + 1), total: formatCount(list.length), what: describePick(pick.info) }));
   }
@@ -1458,7 +1472,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
   const onContextRestored = (): void => {
     if (renderer && 'surface' in renderer) return;
     try {
-      renderer = timed(new Renderer(gl), pacers.webgl2);
+      renderer = timed(madeRenderer(), pacers.webgl2);
     } catch {
       hooks.onLifecycle('failed');
       return;
@@ -1552,7 +1566,10 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
         rebuildReceptor(next.structureText);
         sceneChanged = true;
         // A different protein (or the first one) deserves a fresh view; the same protein with a new pose does not.
-        if (receptor && (!before || vdistance(before.center, receptor.part.center) > Math.max(10, before.radius * 0.5))) reframe = true;
+        if (receptor && (!before || vdistance(before.center, receptor.part.center) > Math.max(10, before.radius * 0.5))) {
+          reframe = true;
+          arrived = false;
+        }
       }
       const reconciled = reconcilePoses(next.poses, next.showRoles);
       if (reconciled.changed) sceneChanged = true;
@@ -1589,7 +1606,22 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
         // Until the person has moved the camera themselves, it keeps following what the scene now holds.
         if (!userMoved) reframe = true;
       }
-      if (reframe) pendingFrame = { which: pocketSphere() ? 'pocket' : 'protein', resetAngles: previous === null };
+      if (reframe) {
+        const pocketWanted = pocketSphere() !== null;
+        if (pocketWanted && !arrived && receptor && !reducedMotion() && !drawnInSoftware()) {
+          // A pose and its protein are on show for the first time: the view is the whole protein, and then it goes into the pocket.
+          arrived = true;
+          pendingFrame = { which: 'protein', resetAngles: true, immediate: true };
+          win.clearTimeout(arrivalTimer);
+          arrivalTimer = win.setTimeout(() => {
+            arrivalTimer = 0;
+            if (!disposed && !userMoved) frame('pocket', false);
+          }, ARRIVAL_PAUSE_MS);
+        } else {
+          if (pocketWanted && receptor) arrived = true;
+          pendingFrame = { which: pocketWanted ? 'pocket' : 'protein', resetAngles: previous === null };
+        }
+      }
       // A tooltip that is showing a pose's atom says the pose's name as it is now.
       if (reconciled.renamed) syncTooltip();
       for (const id of HANDLE_IDS) els.handles[id].dataset.active = String(id === next.activeHandle);
@@ -1614,7 +1646,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
         focusRadius = focusGoal;
         focusSpeed = 0;
       }
-      rig.setGoal(clampCamera(contactView(rig.goal, pair.a, pair.b, viewport, atoms, limits()), limits()), reducedMotion());
+      rig.setGoal(clampCamera(contactView(rig.goal, pair.a, pair.b, viewport, atoms, limits()), limits()), reducedMotion() || drawnInSoftware(), true);
       request();
       return true;
     },
@@ -1637,6 +1669,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     dispose() {
       if (disposed) return;
       disposed = true;
+      if (arrivalTimer) win.clearTimeout(arrivalTimer);
       cancelProbe();
       fineWorker?.terminate();
       if (raf) win.cancelAnimationFrame(raf);

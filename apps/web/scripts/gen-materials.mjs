@@ -6,7 +6,8 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { crc32, deflateSync } from 'node:zlib';
 
-const SIZE = 64;
+// One texel per pixel of the display. The grain is a dither a few 255ths deep, which no eye can follow round a tile this size.
+const SIZE = 32;
 const at = (x, y) => ((y + SIZE) % SIZE) * SIZE + ((x + SIZE) % SIZE);
 
 function random(seed) {

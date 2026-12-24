@@ -230,14 +230,16 @@ export interface ReceptorBuild {
  * The receptor as the viewer draws it by default: a slender backbone ribbon per chain, and the hetero groups as sticks. With `colorBy` the backbone takes, at
  * each step, the ramp colour of the number its nearest residue carries in the B-factor column (the fluctuation of that residue in a CABS-flex model).
  */
-export function buildReceptor(s: Structure, colorBy: Pick<ViewerColorBy, 'min' | 'max'> | null = null): ReceptorBuild {
+export function buildReceptor(s: Structure, colorBy: Pick<ViewerColorBy, 'min' | 'max'> | null = null, soft = false): ReceptorBuild {
   const b = new Builder();
   // Pickable spheres: one per C-alpha (kind residue), then one per hetero atom (kind atom). `refs` index `picked`.
   const picked: { kind: 'residue' | 'atom'; atom: number }[] = [];
 
   const { traces, residues: traced } = polymerTraces(s);
   const total = [...traces.values()].reduce((n, t) => n + t.idx.length, 0);
-  const sub = SUBDIVISIONS.find((t) => total <= t.upTo)!.sub;
+  // A software rasteriser draws every vertex on the CPU: half the steps, and the smooth normals of the ribbon carry the shading.
+  const whole = SUBDIVISIONS.find((t) => total <= t.upTo)!.sub;
+  const sub = soft ? Math.max(2, Math.ceil(whole / 2)) : whole;
 
   // The whole model is classed at once: a strand of one chain can be paired with a strand of another.
   const stretches: { atoms: number[]; slot: number; first: number; nucleic: boolean }[] = [];

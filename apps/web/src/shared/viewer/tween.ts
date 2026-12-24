@@ -16,6 +16,8 @@ export function smoothDamp(position: number, velocity: number, goal: number, ome
 export const easeOutCubic = (t: number): number => 1 - (1 - Math.min(1, Math.max(0, t))) ** 3;
 
 export const CAMERA_OMEGA = 15;
+/** The stiffness of a flight (to the pocket, to a contact): all but there in six tenths of a second, so that the eye can follow where it is going. */
+export const FLIGHT_OMEGA = 9;
 const POSITION_EPS = 0.004;
 const ANGLE_EPS = 0.0004;
 const LOG_EPS = 0.0004;
@@ -25,6 +27,8 @@ export class CameraRig {
   current: CameraState;
   goal: CameraState;
   private velocity = { tx: 0, ty: 0, tz: 0, yaw: 0, pitch: 0, logd: 0 };
+  /** How stiffly the camera follows its goal: that of the person's hand, or that of a flight. */
+  omega = CAMERA_OMEGA;
 
   constructor(initial: CameraState) {
     this.current = { ...initial, target: [...initial.target] };
@@ -33,12 +37,14 @@ export class CameraRig {
 
   /** Both at once: a pointer drag follows the hand without lag. */
   setBoth(next: CameraState): void {
+    this.omega = CAMERA_OMEGA;
     this.current = { ...next, target: [...next.target] };
     this.goal = { ...next, target: [...next.target] };
     this.velocity = { tx: 0, ty: 0, tz: 0, yaw: 0, pitch: 0, logd: 0 };
   }
 
-  setGoal(next: CameraState, immediate: boolean): void {
+  setGoal(next: CameraState, immediate: boolean, flight = false): void {
+    this.omega = flight ? FLIGHT_OMEGA : CAMERA_OMEGA;
     this.goal = { ...next, target: [...next.target] };
     if (immediate) this.setBoth(next);
   }
@@ -52,12 +58,12 @@ export class CameraRig {
     const v = this.velocity;
     const c = this.current;
     const g = this.goal;
-    const [tx, vtx] = smoothDamp(c.target[0], v.tx, g.target[0], CAMERA_OMEGA, dt);
-    const [ty, vty] = smoothDamp(c.target[1], v.ty, g.target[1], CAMERA_OMEGA, dt);
-    const [tz, vtz] = smoothDamp(c.target[2], v.tz, g.target[2], CAMERA_OMEGA, dt);
-    const [yaw, vyaw] = smoothDamp(c.yaw, v.yaw, g.yaw, CAMERA_OMEGA, dt);
-    const [pitch, vpitch] = smoothDamp(c.pitch, v.pitch, g.pitch, CAMERA_OMEGA, dt);
-    const [logd, vlogd] = smoothDamp(Math.log(c.distance), v.logd, Math.log(g.distance), CAMERA_OMEGA, dt);
+    const [tx, vtx] = smoothDamp(c.target[0], v.tx, g.target[0], this.omega, dt);
+    const [ty, vty] = smoothDamp(c.target[1], v.ty, g.target[1], this.omega, dt);
+    const [tz, vtz] = smoothDamp(c.target[2], v.tz, g.target[2], this.omega, dt);
+    const [yaw, vyaw] = smoothDamp(c.yaw, v.yaw, g.yaw, this.omega, dt);
+    const [pitch, vpitch] = smoothDamp(c.pitch, v.pitch, g.pitch, this.omega, dt);
+    const [logd, vlogd] = smoothDamp(Math.log(c.distance), v.logd, Math.log(g.distance), this.omega, dt);
     this.current = { target: [tx, ty, tz], yaw, pitch, distance: Math.exp(logd) };
     this.velocity = { tx: vtx, ty: vty, tz: vtz, yaw: vyaw, pitch: vpitch, logd: vlogd };
     if (this.atGoal()) {

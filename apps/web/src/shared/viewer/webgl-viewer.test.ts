@@ -27,6 +27,9 @@ const gpu = vi.hoisted(() => ({
   cost: null as null | ((pixels: number) => number),
   /** What the page gets when it asks for the WebGPU renderer (null: the browser has none). */
   bench: null as null | ((fallback: () => void) => unknown),
+  /** What the context says it draws with (the unmasked renderer), and whether each renderer made was told it is software. */
+  renderer: '',
+  made: [] as boolean[],
 }));
 
 vi.mock('./gpu/spectrometer', () => ({
@@ -35,8 +38,11 @@ vi.mock('./gpu/spectrometer', () => ({
 
 vi.mock('./gl/renderer', () => ({
   Renderer: class {
-    constructor() {
+    readonly soft: boolean;
+    constructor(_gl?: unknown, soft = false) {
       if (gpu.failConstruct) throw new Error('viewer: the shaders did not compile');
+      this.soft = soft;
+      gpu.made.push(soft);
     }
     maxTargetSize = 4096;
     setPart(id: string, data: unknown): void {
@@ -81,7 +87,9 @@ interface Stage {
   tooltip: HTMLElement;
   /** The label on the contact of the residue in front. */
   contact: HTMLElement;
-  hooks: { onBoxCommit: ReturnType<typeof vi.fn>; onLifecycle: ReturnType<typeof vi.fn>; onInfo: ReturnType<typeof vi.fn>; onSurface: ReturnType<typeof vi.fn>; onAnnounce: ReturnType<typeof vi.fn>; onHandleSelect: ReturnType<typeof vi.fn>; onRenderer: ReturnType<typeof vi.fn> };
+  /** What the scale bar says: how long a number of angstroms the bar stands for, which changes as the camera comes near. */
+  scaleLabel: HTMLElement;
+  hooks: { onBoxCommit: ReturnType<typeof vi.fn>; onLifecycle: ReturnType<typeof vi.fn>; onInfo: ReturnType<typeof vi.fn>; onSurface: ReturnType<typeof vi.fn>; onAnnounce: ReturnType<typeof vi.fn>; onHandleSelect: ReturnType<typeof vi.fn>; onRenderer: ReturnType<typeof vi.fn>; onResidueHover: ReturnType<typeof vi.fn>; onResidueClick: ReturnType<typeof vi.fn> };
   /** The sentences the live region was given, in order. */
   said: () => string[];
 }
@@ -115,8 +123,10 @@ function makeStage(width = 800, height = 600): Stage {
                   canvas.dispatchEvent(new Event('webglcontextlost'));
                 },
               }
-            : null,
-        getParameter: () => '',
+            : name === 'WEBGL_debug_renderer_info' && gpu.renderer
+              ? {}
+              : null,
+        getParameter: (pname: number) => (pname === 0x9246 ? gpu.renderer : ''),
         isContextLost: () => false,
       };
     }
@@ -127,21 +137,22 @@ function makeStage(width = 800, height = 600): Stage {
   const svg = (tag: 'line' | 'text') => document.createElementNS('http://www.w3.org/2000/svg', tag);
   const tooltip = span();
   const contact = span();
+  const scaleLabel = span();
   const elements = {
     host,
     swatchRoot: host,
     canvas,
     handles: Object.fromEntries(['centre', 'px', 'nx', 'py', 'ny', 'pz', 'nz'].map((id) => [id, span()])),
     scaleBar: span(),
-    scaleLabel: span(),
+    scaleLabel,
     triad: { x: { line: svg('line'), label: svg('text') }, y: { line: svg('line'), label: svg('text') }, z: { line: svg('line'), label: svg('text') } },
     hud: span(),
     tooltip,
     contact,
   } as unknown as StageElements;
-  const hooks = { onBoxCommit: vi.fn(), onLifecycle: vi.fn(), onInfo: vi.fn(), onSurface: vi.fn(), onAnnounce: vi.fn(), onHandleSelect: vi.fn(), onRenderer: vi.fn() };
+  const hooks = { onBoxCommit: vi.fn(), onLifecycle: vi.fn(), onInfo: vi.fn(), onSurface: vi.fn(), onAnnounce: vi.fn(), onHandleSelect: vi.fn(), onRenderer: vi.fn(), onResidueHover: vi.fn(), onResidueClick: vi.fn() };
   const viewer = createGlViewer({ elements, hooks });
-  return { viewer, host, canvas, tooltip, contact, hooks, said: () => hooks.onAnnounce.mock.calls.map((call) => String(call[0])) };
+  return { viewer, host, canvas, tooltip, contact, scaleLabel, hooks, said: () => hooks.onAnnounce.mock.calls.map((call) => String(call[0])) };
 }
 
 const input = (poses: ViewerPoseOverlay[], extra: Partial<StageInput> = {}): StageInput => ({
@@ -171,6 +182,8 @@ beforeEach(() => {
   gpu.draws.length = 0;
   gpu.cost = null;
   gpu.bench = null;
+  gpu.renderer = '';
+  gpu.made.length = 0;
   // What one test's GPU could hold says nothing about the next one's.
   pacers.webgl2 = new Pacer();
   pacers.webgpu = new Pacer();
@@ -972,6 +985,20 @@ describe('the contacts of the pose on show', () => {
     viewer.dispose();
   });
 
+  it('puts the residue the keyboard cursor stands in in front, as the pointer does, and takes it away with the cursor', () => {
+    const { viewer, host, hooks } = makeStage();
+    viewer.update(input(pose(), { contacts: { pose: 'p1', pairs: [agreeing] } }));
+    frames(300);
+    // The walk goes through the atoms of the pose first (no residue) and then through those of the pocket.
+    for (let i = 0; i < 80 && !hooks.onResidueHover.mock.calls.some(([r]) => r); i += 1) press(host, ']');
+    const keys = hooks.onResidueHover.mock.calls.map(([r]) => r as string | null).filter(Boolean);
+    expect(keys[0]).toMatch(/^A:[A-Z0-9]{2,3}\d+$/);
+    hooks.onResidueHover.mockClear();
+    expect(viewer.clearSelection()).toBe(true);
+    expect(hooks.onResidueHover).toHaveBeenLastCalledWith(null);
+    viewer.dispose();
+  });
+
   it('draws nothing without the pose its pairs belong to, and takes its lines away with them', () => {
     const { viewer, contact } = makeStage();
     viewer.update(input([], { contacts: { pose: 'p1', pairs: [agreeing], spot: 'A:ZN100' } }));
@@ -984,6 +1011,97 @@ describe('the contacts of the pose on show', () => {
     expect(gpu.parts.has('spot')).toBe(false);
     frames(100);
     expect(contact.hidden).toBe(true);
+    viewer.dispose();
+  });
+});
+
+describe('the way into the pocket', () => {
+  const pose = (): ViewerPoseOverlay[] => [{ id: 'p1', label: 'Pose 1', structureText: LIGAND }];
+  /** The scale bar once the view has settled, and the one a moment after it opened, for a stage left alone. */
+  const leftAlone = (): { opening: string; settled: string } => {
+    const { viewer, scaleLabel } = makeStage();
+    viewer.update(input(pose()));
+    frames(120);
+    const opening = scaleLabel.textContent ?? '';
+    frames(1700);
+    const settled = scaleLabel.textContent ?? '';
+    viewer.dispose();
+    return { opening, settled };
+  };
+
+  it('is the whole protein first, and then a flight into the pocket', () => {
+    const { opening, settled } = leftAlone();
+    expect(opening).toBeTruthy();
+    expect(settled).toBeTruthy();
+    expect(settled, 'the pocket is nearer than the whole protein, so the scale bar says less').not.toBe(opening);
+  });
+
+  it('is a cut where motion is reduced: the view opens in the pocket', () => {
+    const { settled } = leftAlone();
+    document.documentElement.setAttribute('data-motion', 'reduce');
+    try {
+      const { viewer, scaleLabel } = makeStage();
+      viewer.update(input(pose()));
+      frames(120);
+      expect(scaleLabel.textContent).toBe(settled);
+      frames(1700);
+      expect(scaleLabel.textContent).toBe(settled);
+      viewer.dispose();
+    } finally {
+      document.documentElement.removeAttribute('data-motion');
+    }
+  });
+
+  it('is not made for a person who has moved the camera before the pause is over', () => {
+    const { opening, settled } = leftAlone();
+    const { viewer, scaleLabel, host } = makeStage();
+    viewer.update(input(pose()));
+    frames(120);
+    press(host, 'ArrowLeft');
+    frames(1700);
+    expect(scaleLabel.textContent, 'they turned the view and it stays the whole protein').toBe(opening);
+    expect(scaleLabel.textContent).not.toBe(settled);
+    viewer.dispose();
+  });
+});
+
+describe('a picture drawn by a software rasteriser', () => {
+  const SWIFTSHADER = 'ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)';
+  const pose = (): ViewerPoseOverlay[] => [{ id: 'p1', label: 'Pose 1', structureText: LIGAND }];
+
+  it('is told so: only a name that says software is taken for it', () => {
+    const real = makeStage();
+    real.viewer.dispose();
+    gpu.renderer = 'ANGLE (NVIDIA, NVIDIA GeForce RTX 4090, OpenGL 4.5)';
+    const gpuStage = makeStage();
+    gpuStage.viewer.dispose();
+    gpu.renderer = SWIFTSHADER;
+    const soft = makeStage();
+    soft.viewer.dispose();
+    expect(gpu.made).toEqual([false, false, true]);
+  });
+
+  it('draws the ribbon of the protein in fewer steps, and the camera goes where it is going at once', () => {
+    const steps = (): number => {
+      const { viewer } = makeStage();
+      viewer.update(input(pose()));
+      frames(50);
+      const n = (gpu.parts.get('receptor') as { ribbonCount: number }).ribbonCount;
+      viewer.dispose();
+      return n;
+    };
+    const full = steps();
+    gpu.renderer = SWIFTSHADER;
+    const soft = steps();
+    expect(soft).toBeGreaterThan(0);
+    expect(soft, 'half the steps in an interval, a little over because of the ends').toBeLessThan(0.6 * full);
+    // A flight at a few frames a second is no flight: the view opens in the pocket, as it does where motion is reduced.
+    const { viewer, scaleLabel } = makeStage();
+    viewer.update(input(pose()));
+    frames(120);
+    const opening = scaleLabel.textContent;
+    frames(1700);
+    expect(scaleLabel.textContent).toBe(opening);
     viewer.dispose();
   });
 });

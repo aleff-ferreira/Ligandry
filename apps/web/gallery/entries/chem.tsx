@@ -11,17 +11,39 @@ import {
   FreezeAssistantPanel,
   golden,
   MoleculeDrawing,
+  PocketDiagram2D,
   RigidAcknowledgement,
   summaries,
   drawingSummary,
   peptideWhatIf,
   type Drawing,
+  type PocketContact,
+  type PocketGeometry,
 } from '../../src/shared/chem';
 import { copy } from '../../src/shared/messages';
 import { Button } from '../../src/shared/ui';
 import type { GalleryEntry } from '../registry';
 
 const GOLDEN = golden();
+
+// A phenol with an amino group, laid in its plane (angstroms, y down), and the three residues that touch it.
+const MAP_CONTACTS: PocketContact[] = [
+  { residue: 'B:SER14', atoms: 'OG · O1', distance_A: 3.0, interaction: 'proximity' },
+  { residue: 'B:LEU17', atoms: 'CD1 · C2', distance_A: 3.6, interaction: 'proximity' },
+  { residue: 'B:TYR110', atoms: 'OH · N1', distance_A: 2.75, interaction: 'proximity' },
+];
+const MAP_GEOMETRY: PocketGeometry = {
+  atoms: [
+    ...Array.from({ length: 6 }, (_, k) => ({ x: 1.4 * Math.cos((k * Math.PI) / 3), y: 1.4 * Math.sin((k * Math.PI) / 3), element: 'C' })),
+    { x: 2.76, y: 0, element: 'O' },
+    { x: -2.76, y: 0, element: 'N' },
+  ],
+  bonds: [
+    { a: 0, b: 1, order: 2 }, { a: 1, b: 2, order: 1 }, { a: 2, b: 3, order: 2 }, { a: 3, b: 4, order: 1 }, { a: 4, b: 5, order: 2 }, { a: 5, b: 0, order: 1 },
+    { a: 0, b: 6, order: 1 }, { a: 3, b: 7, order: 1 },
+  ],
+  residues: { 'B:SER14': { atom: 6, angle: 0 }, 'B:LEU17': { atom: 1, angle: -1.9 }, 'B:TYR110': { atom: 7, angle: Math.PI } },
+};
 const SUMMARIES = summaries();
 const bnz = GOLDEN.benznidazole;
 const mus = GOLDEN.muscone;
@@ -151,4 +173,16 @@ export const chem: GalleryEntry[] = [
       { name: 'read-only', node: <div className="w-[min(46rem,100%)]"><FlexAuditPanel audit={GOLDEN.benznidazoleAfterRun} bands={GOLDEN.bands} limitInfo={GOLDEN.limitInfo} readOnly /></div> },
     ],
   },
+  {
+    id: 'PocketDiagram2D',
+    group: 'Data',
+    owner: 'W7',
+    notes: 'The map of a pose and its pocket (UX_SPEC 6.4). Laid on its plane: the pose as a structural formula, each residue in its direction round it, its spoke on the atom it touches. Without the pose in a plane: the radial layout round a capsule. A residue in front is drawn with its atom ringed.',
+    states: [
+      { name: 'radial', node: <div className="w-[min(34rem,100%)]"><PocketDiagram2D ligandName="benznidazole" contacts={MAP_CONTACTS} /></div> },
+      { name: 'in-its-plane', node: <div className="w-[min(34rem,100%)]"><PocketDiagram2D ligandName="benznidazole" contacts={MAP_CONTACTS} geometry={MAP_GEOMETRY} /></div> },
+      { name: 'residue-in-front', node: <div className="w-[min(34rem,100%)]"><PocketDiagram2D ligandName="benznidazole" contacts={MAP_CONTACTS} geometry={MAP_GEOMETRY} selectedResidue="B:TYR110" onSelectResidue={noop} /></div> },
+    ],
+  },
 ];
+

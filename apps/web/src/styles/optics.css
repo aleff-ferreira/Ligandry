@@ -23,13 +23,13 @@
     --lamp-y: 1.194;
     /* One pixel of the display, and the grain at the display's own resolution. */
     --hair: 1px;
-    --grain-size: 64px;
+    --grain-size: 32px;
     --grain: var(--grain-dark);
   }
   @media (min-resolution: 1.5dppx) {
     :root {
       --hair: 0.5px;
-      --grain-size: 32px;
+      --grain-size: 16px;
     }
   }
   :root[data-theme="light"] {

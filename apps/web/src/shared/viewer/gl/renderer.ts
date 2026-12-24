@@ -13,6 +13,8 @@ import type { Vec3 } from '../types';
 import { BACKDROP_FRAG, CONTACT_FRAG, CYLINDER_VERT, DOT_FRAG, DOT_VERT, FACE_FRAG, FACE_VERT, FRAME_UNIFORMS, HEADER, ROD_FRAG, SCREEN_VERT, SHADING, SPHERE_FRAG, SPHERE_VERT, SWEEP_VERT } from './shaders';
 
 const SIDES = 24;
+/** The sides of the ribbon's ring on a software rasteriser, which draws every vertex on the CPU. */
+const SOFT_SIDES = 12;
 /** The size of the key light's depth map: its texels are as wide as its shadows are soft. */
 const MAP = 640;
 const RIBBON = [4, 4, 4, 4, 4, 4, 4, 4];
@@ -138,6 +140,14 @@ function compile(gl: WebGL2RenderingContext, vertex: string, fragment: string, n
 
 export class Renderer {
   readonly msaa: boolean;
+  /**
+   * A software rasteriser draws every pixel on the CPU, and the whole light costs it a second a frame. A frame in motion on such a machine leaves out
+   * what only the eye at rest asks for (the shadow of the key light, the dark in the creases, the smooth edge of a mesh); the picture at rest, and
+   * every image saved, is drawn whole.
+   */
+  lite = false;
+  /** Whether this renderer was made for a software rasteriser: its ribbon has a ring of fewer sides (a build of the receptor with fewer steps goes with it). */
+  readonly soft: boolean;
   /** Told how long the GPU took over a frame in motion drawn on the canvas, and how many pixels the frame had. */
   onCost?: (ms: number, pixels: number) => void;
   #timing: WebGLSync | null = null;
@@ -170,7 +180,9 @@ export class Renderer {
   #dotCount = 0;
   #dotMirror: Float32Array = new Float32Array(0);
 
-  constructor(gl: WebGL2RenderingContext) {
+  constructor(gl: WebGL2RenderingContext, soft = false) {
+    this.soft = soft;
+    this.lite = soft;
     this.#gl = gl;
     this.msaa = (gl.getParameter(gl.SAMPLES) as number) > 0;
     this.#depth = gl.getParameter(gl.STENCIL_BITS) === 8 && gl.getParameter(gl.DEPTH_BITS) === 24 && !readRendererInfo(gl).software ? new ContactDepth(gl) : null;
@@ -235,7 +247,7 @@ export class Renderer {
       return { points: store(vertices), indices: store(new Uint16Array(indices)), count: indices.length };
     }
     this.#bonds = rings(SIDES, 2, 4);
-    this.#tubes = rings(SIDES, 1, 1);
+    this.#tubes = rings(soft ? SOFT_SIDES : SIDES, 1, 1);
 
     // The box faces: a unit cube scaled by the box's half sizes in the vertex shader.
     const cube = new Float32Array([-1, -1, -1, 1, -1, -1, -1, 1, -1, 1, 1, -1, -1, -1, 1, 1, -1, 1, -1, 1, 1, 1, 1, 1]);
@@ -389,7 +401,8 @@ export class Renderer {
   draw(frame: Frame, target: DrawTarget = {}): void {
     const gl = this.#gl;
     const begun = performance.now();
-    const aa = target.aa ?? this.msaa;
+    const lite = this.lite && !target.refined && target.framebuffer === undefined;
+    const aa = lite ? false : (target.aa ?? this.msaa);
     const { palette } = frame;
     const { bg } = palette;
     const source = target.framebuffer ?? null;
@@ -411,7 +424,7 @@ export class Renderer {
     };
     this.#toKey = null;
     bindMap(0);
-    if (this.#lamp && !palette.forced) {
+    if (this.#lamp && !palette.forced && !lite) {
       const lamp = lampOf(KEY, frame.view, frame.seen, frame.scene, MAP);
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.#lamp);
       gl.viewport(0, 0, MAP, MAP);
@@ -449,7 +462,7 @@ export class Renderer {
     this.#drawGeometry(reader, frame, shows, solid, 0, aa);
     gl.depthMask(false);
     gl.enable(gl.BLEND);
-    const seen = !palette.forced && !!this.#contact && !!this.#depth?.resolve(frame.width, frame.height, source);
+    const seen = !palette.forced && !lite && !!this.#contact && !!this.#depth?.resolve(frame.width, frame.height, source);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     if (seen) {
       gl.disable(gl.DEPTH_TEST);

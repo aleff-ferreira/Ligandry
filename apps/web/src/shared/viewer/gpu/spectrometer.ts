@@ -768,7 +768,7 @@ export class Spectrometer {
     const texture = this.presentation;
     // Each copy is encoded immediately after its render in one queue submission.
     // Only the read buffers need separate ownership while the CPU presents.
-    const copy = (encoder: GPUCommandEncoder) => {
+    const readBack = (encoder: GPUCommandEncoder) => {
       let read = this.spareImages.pop();
       if (read && read.size !== size) { read.destroy(); read = undefined; }
       const buffer = read ?? d.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
@@ -797,7 +797,7 @@ export class Spectrometer {
           // The bus is the slow part here. Show the first smooth picture and the last one.
           if (!last && landed) return;
           paint(texture.createView());
-          const land = copy(encoder);
+          const land = readBack(encoder);
           return () => { landed = land().then(shown => { if (shown) { this.progress(done, last); first(); } }); };
         });
         await landed;
@@ -809,7 +809,7 @@ export class Spectrometer {
         const read = this.counters();
         const encoder = d.createCommandEncoder();
         picture(encoder, aim(0, null), areas, texture.createView(), this.pipes.composite, [], index => encoder.copyBufferToBuffer(s.lists, 0, read, 4 * index, 4));
-        const land = copy(encoder);
+        const land = readBack(encoder);
         d.queue.submit([encoder.finish()]);
         let peak = 0;
         try {

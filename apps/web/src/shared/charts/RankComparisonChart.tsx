@@ -1,10 +1,12 @@
-// RankComparisonChart: SVG rank-concordance scatter plot (Rank A vs Rank B with y = x diagonal)
-// and accessible ChartFrame table twin for COMPARE.
+// RankComparisonChart: the rank-concordance plot of COMPARE (rank in A against rank in B, with the line y = x), and its table twin. It is the
+// same plot as the one that compares two engines (`Scatter`): rank axes with whole-number ticks, a tooltip with every number, a pick that stays,
+// and the arrow keys to walk from dot to dot. The dots are the molecules of two runs, not an engine, so they are drawn in neutral ink.
 // @copy-domains: results
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { formatCount } from '../lib';
 import { copy } from '../messages';
 import { ChartFrame } from './ChartFrame';
+import { Scatter, type ScatterPoint } from './Scatter';
 
 export interface RankComparisonPoint {
   ligand: string;
@@ -19,23 +21,11 @@ export interface RankComparisonChartProps {
 }
 
 export function RankComparisonChart({ nameA, nameB, points }: RankComparisonChartProps) {
-  const [hovered, setHovered] = useState<RankComparisonPoint | null>(null);
+  const [picked, setPicked] = useState<string | null>(null);
+  const dots = useMemo<ScatterPoint[]>(() => points.map((p) => ({ id: p.ligand, label: p.ligand, x: p.rankA, y: p.rankB })), [points]);
   if (points.length === 0) return null;
 
   const maxRank = Math.max(1, ...points.flatMap((p) => [p.rankA, p.rankB]));
-  const span = Math.max(1, maxRank - 1);
-
-  const width = 420;
-  const height = 148;
-  const padX = 28;
-  const padTop = 12;
-  const padBottom = 24;
-  const plotW = width - padX * 2;
-  const plotH = height - padTop - padBottom;
-
-  const toX = (r: number) => padX + ((r - 1) / span) * plotW;
-  const toY = (r: number) => padTop + (1 - (r - 1) / span) * plotH;
-
   const summary = copy('results.compare.chart_summary', {
     n: formatCount(points.length),
     a: nameA,
@@ -58,7 +48,7 @@ export function RankComparisonChart({ nameA, nameB, points }: RankComparisonChar
           {points.slice(0, 50).map((pt) => {
             const delta = pt.rankB - pt.rankA;
             return (
-              <tr key={pt.ligand} className="border-b border-line last:border-0">
+              <tr key={pt.ligand} className="border-b border-line last:border-0" data-selected={pt.ligand === picked ? 'true' : undefined}>
                 <th scope="row" className="py-1.5 pr-3 text-left font-[500] text-ink">
                   {pt.ligand}
                 </th>
@@ -77,61 +67,17 @@ export function RankComparisonChart({ nameA, nameB, points }: RankComparisonChar
 
   return (
     <ChartFrame title={copy('results.compare.chart_title')} summary={summary} table={table}>
-      <div className="space-y-2" data-rank-comparison-chart="">
-        <svg
-          viewBox={`0 0 ${width} ${height}`}
-          className="h-36 w-full select-none overflow-visible"
-          role="img"
-          aria-label={summary}
-          onMouseLeave={() => setHovered(null)}
-        >
-          <line x1={padX} y1={padTop + plotH} x2={padX + plotW} y2={padTop + plotH} stroke="var(--line-2)" strokeWidth={1} />
-          <line x1={padX} y1={padTop} x2={padX} y2={padTop + plotH} stroke="var(--line-2)" strokeWidth={1} />
-          <line
-            x1={padX}
-            y1={padTop + plotH}
-            x2={padX + plotW}
-            y2={padTop}
-            stroke="var(--ink-3)"
-            strokeWidth={1}
-            strokeDasharray="3 3"
-          />
-          {points.map((pt) => {
-            const isHover = hovered?.ligand === pt.ligand;
-            return (
-              <circle
-                key={pt.ligand}
-                cx={toX(pt.rankA)}
-                cy={toY(pt.rankB)}
-                r={isHover ? 4.5 : 3}
-                fill="var(--ink-2)"
-                stroke="var(--bg-1)"
-                strokeWidth={1}
-                className="cursor-pointer"
-                onMouseEnter={() => setHovered(pt)}
-              />
-            );
-          })}
-          <text x={padX} y={height - 6} fill="var(--ink-3)" fontSize={10}>
-            #1
-          </text>
-          <text x={padX + plotW} y={height - 6} textAnchor="end" fill="var(--ink-3)" fontSize={10}>
-            #{formatCount(maxRank)}
-          </text>
-        </svg>
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-3">
-          <span>
-            {nameA} (#1 → #{formatCount(maxRank)})
-          </span>
-          <span>
-            {nameB} (y = x)
-          </span>
-        </div>
-        {hovered ? (
-          <p className="num text-xs text-ink-2">
-            <span className="font-[600] text-ink">{hovered.ligand}</span> · {nameA}: #{formatCount(hovered.rankA)} · {nameB}: #{formatCount(hovered.rankB)}
-          </p>
-        ) : null}
+      <div data-rank-comparison-chart="" data-max-rank={maxRank}>
+        <Scatter
+          points={dots}
+          x={{ label: nameA, unit: copy('results.chart.pair_rank_unit'), integer: true }}
+          y={{ label: nameB, unit: copy('results.chart.pair_rank_unit'), integer: true }}
+          neutral
+          identity
+          selectedId={picked}
+          onSelect={setPicked}
+          ariaLabel={summary}
+        />
       </div>
     </ChartFrame>
   );

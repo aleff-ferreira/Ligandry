@@ -207,7 +207,6 @@ function LaneChart({ lane, width, primary, grown, patterns, uid, draft = NONE, o
   const yTicks = countTicks(yMax, g.plotH > 100 ? 4 : 2);
     const barX = (i: number) => x(bins.edges[i] as number) + gap / 2;
   const barW = (i: number) => Math.max(1, x(bins.edges[i + 1] as number) - x(bins.edges[i] as number) - gap);
-  const gradId = `${uid}-g-${style.key ?? 'x'}`;
   const patId = `${uid}-p-${style.key ?? 'x'}`;
   const angle = style.key ? PATTERN_ANGLE[style.key] : 45;
 
@@ -250,10 +249,6 @@ function LaneChart({ lane, width, primary, grown, patterns, uid, draft = NONE, o
     <div ref={wrapRef} className="relative" data-landscape-lane={style.key ?? s.engine} data-lane-primary={primary || undefined}>
       <svg ref={svgRef} width={width} height={g.height} viewBox={`0 0 ${width} ${g.height}`} className="block max-w-full touch-pan-y select-none" role={primary ? 'group' : 'img'} aria-label={label} data-score-histogram={primary ? 'chart' : 'lane'}>
         <defs>
-          <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0" style={{ stopColor: style.color, stopOpacity: 1 }} />
-            <stop offset="1" style={{ stopColor: style.color, stopOpacity: 0.55 }} />
-          </linearGradient>
           <pattern id={patId} width="7" height="7" patternUnits="userSpaceOnUse" patternTransform={`rotate(${angle})`}>
             <line x1="0" y1="0" x2="0" y2="7" stroke="currentColor" strokeWidth="2.6" />
           </pattern>
@@ -283,15 +278,31 @@ function LaneChart({ lane, width, primary, grown, patterns, uid, draft = NONE, o
           const dim = selected && !inRange(i);
           return (
             <g key={i} data-landscape-bar={i} data-count={c} style={{ opacity: dim ? 0.32 : 1, transition: 'opacity var(--dur-2)' }}>
+              {/* A bar is the engine's colour, solid: data is not shaded. Its top edge catches the light, a hair of it, as the edge of any plate does. */}
               <rect
                 x={barX(i)}
                 y={g.topBand}
                 width={barW(i)}
                 height={g.plotH}
-                fill={`url(#${gradId})`}
+                fill={style.color}
                 className="forced-colors:hidden print:hidden"
                 style={{ ...barMotion(i), transform: `scaleY(${grown ? k : 0})` }}
               />
+              {c > 0 ? (
+                <line
+                  x1={barX(i)}
+                  x2={barX(i) + barW(i)}
+                  y1={g.topBand}
+                  y2={g.topBand}
+                  stroke="white"
+                  strokeOpacity={0.42}
+                  strokeWidth={1.5}
+                  vectorEffect="non-scaling-stroke"
+                  className="forced-colors:hidden print:hidden"
+                  style={{ ...barMotion(i), transform: `scaleY(${grown ? k : 0})` }}
+                  data-bar-edge=""
+                />
+              ) : null}
               <rect
                 x={barX(i)}
                 y={g.topBand}

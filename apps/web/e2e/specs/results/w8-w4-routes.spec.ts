@@ -23,6 +23,8 @@ const ROUTES = [
 
 test.describe('W4 & W8 routes: accessibility and control honesty', () => {
   test('every W4 and W8 route renders cleanly, passes axe, and leaves zero unexplained disabled controls', async ({ page }) => {
+    // Fifteen routes, each loaded to a quiet network and swept by axe: more than a minute where the machine has other work.
+    test.slow();
     await page.route('**/api/receptors/*/structure*', (route) =>
       route.fulfill({
         status: 200,
