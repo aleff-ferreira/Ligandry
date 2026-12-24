@@ -11,6 +11,13 @@ export function OfflineBanner({ enabled }: { enabled: boolean }) {
   if (!data) return null;
   const declared = data.work_offline === true;
   if (!declared && data.online !== false) return null;
+  if (declared && import.meta.env.VITE_LIGANDRY_HOSTED === '1') {
+    return (
+      <output className="block border-b border-line bg-surface-2 px-[var(--gutter)] py-1 text-sm text-ink-2" data-state="offline">
+        {copy('ui.hosted.offline')}
+      </output>
+    );
+  }
   return (
     <output className="block border-b border-line bg-surface-2 px-[var(--gutter)] py-1 text-sm text-ink-2" data-state="offline">
       {declared ? copy('ui.state.offline_switch') : copy('ui.state.offline', { since: data.checked_at ? formatClock(data.checked_at) : '' })}

@@ -3,7 +3,7 @@
 // no dashboard tile (AC-HOME-04); the Workbench Bridge is a Settings choice and shows the fixed panels of 2.5.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { api, asAppError, homeQuery, keys, unwrap, type HomeDoc } from '../../shared/api';
+import { api, asAppError, homeQuery, keys, statusQuery, unwrap, type HomeDoc } from '../../shared/api';
 import { formatBytes, formatCount, formatPercent, formatRelative, formatAbsolute } from '../../shared/lib';
 import { copy, copyCode } from '../../shared/messages';
 import { useBreadcrumb, useFixRunner, useUiStore } from '../../shared/shell';
@@ -182,6 +182,7 @@ function Drafts({ home }: { home: HomeDoc }) {
 }
 
 function Engines({ home }: { home: HomeDoc }) {
+  const { data } = useQuery(statusQuery(false));
   return (
     <div>
       <h2 className="mb-2 legend">{copy('ui.home.engines')}</h2>
@@ -192,7 +193,11 @@ function Engines({ home }: { home: HomeDoc }) {
           {home.engines.map((e) => (
             <li key={e.id} className="flex min-h-9 items-center gap-3">
               <EngineChip engine={e.id} full />
-              <StatusPill kind={ENGINE_STATE[e.state] ?? 'info'} word={copyCode('engines', 'state', e.state, undefined, e.state)} />
+              {e.state === 'check_again' && data?.engines?.find((item) => item.id === e.id)?.has_selftest === false ? (
+                <StatusPill kind="info" word={copy('engines.state.no_selftest')} />
+              ) : (
+                <StatusPill kind={ENGINE_STATE[e.state] ?? 'info'} word={copyCode('engines', 'state', e.state, undefined, e.state)} />
+              )}
             </li>
           ))}
         </ul>
@@ -293,7 +298,7 @@ function Bridge({ home }: { home: HomeDoc }) {
 const WORKFLOW_STEPS = [
   { step: '1', title: () => copy('ui.home.workflow.1.title'), body: () => copy('ui.home.workflow.1.body'), action: () => copy('ui.home.workflow.1.action'), to: '/targets' },
   { step: '2', title: () => copy('ui.home.workflow.2.title'), body: () => copy('ui.home.workflow.2.body'), action: () => copy('ui.home.workflow.2.action'), to: '/molecules' },
-  { step: '3', title: () => copy('ui.home.workflow.3.title'), body: () => copy('ui.home.workflow.3.body'), action: () => copy('ui.home.workflow.3.action'), to: '/engines' },
+  { step: '3', title: () => import.meta.env.VITE_LIGANDRY_HOSTED === '1' ? copy('ui.hosted.docking') : copy('ui.home.workflow.3.title'), body: () => import.meta.env.VITE_LIGANDRY_HOSTED === '1' ? copy('ui.hosted.docking_note') : copy('ui.home.workflow.3.body'), action: () => copy('ui.home.workflow.3.action'), to: '/engines' },
   { step: '4', title: () => copy('ui.home.workflow.4.title'), body: () => copy('ui.home.workflow.4.body'), action: () => copy('ui.home.workflow.4.action'), to: '/screens/new' },
 ] as const;
 
@@ -304,7 +309,7 @@ function WorkflowStrip() {
         <h2 id="home-workflow-title" className="legend">
           {copy('ui.home.workflow_title')}
         </h2>
-        <p className="text-xs text-ink-3">{copy('ui.home.workflow_subtitle')}</p>
+        <p className="text-xs text-ink-3">{import.meta.env.VITE_LIGANDRY_HOSTED === '1' ? copy('ui.hosted.workflow') : copy('ui.home.workflow_subtitle')}</p>
       </div>
       <ol className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {WORKFLOW_STEPS.map((s) => (
@@ -378,6 +383,12 @@ export function HomePage() {
   const bridge = layout === 'workbench' && homeKind === 'bridge';
   return (
     <div className="content-gutter mx-auto w-full max-w-[var(--layout-content-max)] space-y-6 py-6">
+      {import.meta.env.VITE_LIGANDRY_HOSTED === '1' && (
+        <section className="panel-well flex flex-wrap items-baseline gap-x-4 gap-y-1 px-4 py-3 text-sm">
+          <strong>{copy('ui.home.hosted')}</strong>
+          <span className="text-ink-2">{copy('ui.home.hosted_note')}</span>
+        </section>
+      )}
       <AttentionStrip items={data.attention} more={data.attention_more} />
       {bridge ? (
         <Bridge home={data} />

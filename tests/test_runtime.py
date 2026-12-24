@@ -154,3 +154,13 @@ def test_serve_uses_the_prefix_option(tmp_path, monkeypatch):
     import os
     assert os.environ["LIGANDRY_HOME"] == str(tmp_path / "px") and started["port"] == 9123
     monkeypatch.delenv("LIGANDRY_HOME")
+
+
+def test_python_smoke_check_cannot_pass_with_a_traceback_or_timeout():
+    import sys
+    from ligandry.runtime import probe_report
+
+    failed = probe_report([sys.executable, "-c", "raise RuntimeError('allocation failed')"])
+    assert not failed.health.ok and not failed.health.version and "allocation failed" in failed.tail
+    assert not probe_report([sys.executable, "-c", "import time; time.sleep(10)"], timeout=0.15).health.ok
+    assert probe_report([sys.executable, "-c", "print('runtime ready')"]).health.ok

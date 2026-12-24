@@ -71,8 +71,10 @@ button {
 .nav {
   min-height: 72px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 22px;
+  gap: 12px 22px;
+  padding-block: 8px;
 }
 .wordmark {
   display: flex;
@@ -93,8 +95,39 @@ button {
   border-left: 1px solid var(--line);
   padding-left: 22px;
 }
-.account {
+.lang-switch {
   margin: 0 0 0 auto;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.lang-switch button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  color: var(--muted);
+  padding: 5px 9px;
+  font-size: 12.5px;
+  font-weight: 550;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.lang-switch button:hover {
+  color: var(--ink);
+  border-color: var(--accent);
+}
+.lang-switch button[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #10211c;
+  font-weight: 650;
+}
+.account {
+  margin: 0;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -464,6 +497,9 @@ footer a {
     padding-left: 12px;
     font-size: 9px;
   }
+  .lang-switch {
+    margin-left: 0;
+  }
   .account span {
     display: none;
   }
@@ -525,3 +561,8 @@ footer a {
   font-size: 13px;
   color: var(--muted);
 }
+
+.full-bench {display:flex;align-items:center;flex-wrap:wrap;gap:1rem 2rem;margin-bottom:1rem}
+.full-bench div {flex:1 1 26rem}
+.full-bench p {margin:0;max-width:86ch}
+.full-bench a {text-align:center;text-decoration:none}

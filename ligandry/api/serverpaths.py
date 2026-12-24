@@ -12,6 +12,7 @@ Routes that read a path today: `POST /api/libraries/paths`, the drafts (`target.
 
 from __future__ import annotations
 
+import os
 from typing import Any, List, Optional
 
 from .errors import Fix, LigandryError
@@ -21,6 +22,8 @@ CODE = "E_SERVER_PATHS_OFF"
 
 def allowed() -> bool:
     """Settings, Advanced, `allow_server_paths`. Unreadable settings leave the default, which is on."""
+    if os.environ.get("LIGANDRY_HOSTED") == "1":
+        return False
     try:
         from .. import settings
         return bool(settings.allow_server_paths())

@@ -101,12 +101,31 @@ const ToastContext = createContext<{ toast: (text: string) => void } | null>(nul
 export function ToastProvider({ children, durationMs = 3000 }: { children: ReactNode; durationMs?: number }) {
   const [items, setItems] = useState<ToastItem[]>([]);
   const counter = useRef(0);
+  const timers = useRef(new Map<number, number>());
+  useEffect(() => {
+    const pending = timers.current;
+    return () => {
+      for (const timer of pending.values()) window.clearTimeout(timer);
+      pending.clear();
+    };
+  }, []);
   const toast = useCallback(
     (text: string) => {
       counter.current += 1;
       const id = counter.current;
       setItems((list) => [...list.slice(-2), { id, text }]);
-      window.setTimeout(() => setItems((list) => list.filter((t) => t.id !== id)), durationMs);
+      // At most three messages are mounted. Retire the timer of the one just displaced.
+      const pending = timers.current;
+      const stale = pending.get(id - 3);
+      if (stale !== undefined) {
+        window.clearTimeout(stale);
+        pending.delete(id - 3);
+      }
+      const timer = window.setTimeout(() => {
+        pending.delete(id);
+        setItems((list) => list.filter((t) => t.id !== id));
+      }, durationMs);
+      pending.set(id, timer);
     },
     [durationMs],
   );

@@ -56,6 +56,7 @@ export interface StageInput {
   cube: boolean;
   /** Draw the receptor as a dot surface instead of the cartoon tube. */
   surface: boolean;
+  envelope?: boolean;
   activeHandle: BoxHandleId;
   /** What the measure tool measures between the picked atoms. */
   measure: MeasureMode;

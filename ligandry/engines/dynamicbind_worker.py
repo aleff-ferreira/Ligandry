@@ -12,6 +12,31 @@ import tempfile
 
 
 def run_step(script, arguments, working, environment, *, esm=False):
+    if environment.get("LIGANDRY_HOSTED") == "1" and (esm or script.name == "screening.py"):
+        # CUDA must name its own threads in /proc/self/task. A subprocess
+        # inherits its parent's Landlock grants, which refer to the wrong PID.
+        # Keep both GPU steps in this disposable, already confined process.
+        import contextlib
+        import gc
+        import runpy
+        import torch
+
+        print("Starting", script.name, flush=True)
+        if not torch.cuda.is_available():
+            raise RuntimeError("DynamicBind could not initialise the workstation GPU")
+        original = (sys.argv, sys.path, Path.cwd())
+        try:
+            sys.path = environment["PYTHONPATH"].split(os.pathsep) + sys.path
+            sys.argv = [str(script), *map(str, arguments)]
+            os.chdir(working)
+            with torch.serialization.safe_globals([argparse.Namespace]) if esm else contextlib.nullcontext():
+                runpy.run_path(str(script), run_name="__main__")
+        finally:
+            sys.argv, sys.path, previous = original
+            os.chdir(previous)
+            gc.collect()
+            torch.cuda.empty_cache()
+        return
     if esm:
         # The publisher checkpoint holds an argparse Namespace as well as tensors.
         # Add only that class to the allowlist for this checkpoint loader.
@@ -34,7 +59,10 @@ def embedding_directory(esm: Path, fasta: Path) -> Path:
     for model in (esm, regression):
         stamp = model.stat()
         fingerprint.update(f"{model.name}:{stamp.st_size}:{stamp.st_mtime_ns}".encode())
-    return esm.parent.parent / "embedding-cache" / fingerprint.hexdigest()
+    # Do not write a user's embeddings into the shared, read-only runtime.
+    # Hosted caches are within the account retention boundary.
+    base = Path(os.environ["LIGANDRY_DATA"]) / "cache" if os.environ.get("LIGANDRY_HOSTED") == "1" else esm.parent.parent
+    return base / "embedding-cache" / fingerprint.hexdigest()
 
 
 def embeddings_for(source: Path, esm: Path, fasta: Path, work: Path, env: dict[str, str]) -> Path:
@@ -95,8 +123,12 @@ def main():
     env["PYTHONPATH"] = os.pathsep.join(import_paths)
     env.setdefault("OMP_NUM_THREADS", "3")
 
+    if receptor.suffix.lower() not in (".pdb", ".cif"):
+        raise ValueError("DynamicBind requires a PDB or CIF receptor structure.")
     clean = work/"protein_only.pdb"
     run_step(source/"clean_pdb.py", [receptor, clean, "--no_fix"], work, env)
+    if not clean.is_file() or not clean.stat().st_size:
+        raise ValueError("DynamicBind could not read the receptor structure.")
     with ligands.open(newline="") as handle:
         values = [row["ligand"] for row in csv.DictReader(handle)]
     if not values or any(not value.strip() for value in values):

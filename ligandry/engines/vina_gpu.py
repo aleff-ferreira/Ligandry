@@ -13,7 +13,9 @@ here, an OpenCL ICD and libdevice for PoCL. Its output keeps the Meeko `REMARK` 
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -117,7 +119,11 @@ class VinaGPU(Engine):
         link, source = job.workdir / "OpenCL", executable.parent / "OpenCL"
         if source.is_dir() and not link.exists():
             job.workdir.mkdir(parents=True, exist_ok=True)
-            link.symlink_to(source, target_is_directory=True)
+            if os.environ.get("LIGANDRY_HOSTED") == "1":
+                # The web sandbox forbids symlink creation.
+                shutil.copytree(source, link)
+            else:
+                link.symlink_to(source, target_is_directory=True)
         return job.workdir
 
     def brings_opencl(self, prefix: Path) -> bool:

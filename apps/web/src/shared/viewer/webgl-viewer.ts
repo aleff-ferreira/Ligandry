@@ -29,6 +29,7 @@ import {
   type Viewport,
 } from './camera';
 import { createCssReader, parseColor, type CssReader, type RGB } from './color';
+import type { Spectrometer } from './gpu/spectrometer';
 import { readRendererInfo } from './gl/info';
 import { makeFrame, slabFeatherOf, slabNearOf } from './gl/frame';
 import { Renderer, type Frame } from './gl/renderer';
@@ -40,13 +41,13 @@ import { poseNames } from './poseNames';
 import { rolesKey } from './roles';
 import { pickNearest } from './picking';
 import { POCKET_CUTOFF, STICK_RESIDUES } from './limits';
-import { buildPocket, buildPose, buildReceptor, CYLINDER_FLOATS, LAYER, LAYER_COUNT, pocketNames, POSE_LAYERS, selectPocket, type PartData, type PickSet, type PoseBuild, type ReceptorBuild } from './scene';
+import { buildEnvelope, buildPocket, buildPose, buildReceptor, CYLINDER_FLOATS, LAYER, LAYER_COUNT, pocketNames, POSE_LAYERS, selectPocket, type PartData, type PickSet, type PoseBuild, type ReceptorBuild } from './scene';
 import { parseStructure, type Structure } from './structure';
 import { createDotSurface } from './surface';
 import { engines as engineTokens, themeColors } from '../theme';
 import { engineKey } from '../ui';
 import { flipRows, matteOverWhiteAndBlack, publicationRatio, scaleBarBox, withFullAlpha, type SnapshotVariant } from './snapshot';
-import { CameraRig, Fade } from './tween';
+import { CameraRig, Fade, CAMERA_OMEGA, smoothDamp } from './tween';
 import type { BoxHandleId, GlViewer, GlViewerOptions, MeasureMode, PickInfo, SceneInfo, StageInput, Vec3, ViewerBox, ViewerPoseOverlay } from './types';
 
 /** A number as CSS or SVG wants it (no locale, one decimal); on-screen numbers go through shared/lib/format instead. */
@@ -55,6 +56,7 @@ const r0 = (v: number): string => String(Math.round(v));
 
 const FADE_SECONDS = 0.24;
 const SURFACE_BUDGET_MS = 6;
+const DENSE_SURFACE_BUDGET = 20_000;
 const SURFACE_ATOMS_PER_STEP = 40;
 const HOLD_MS = 450;
 const CLICK_SLOP = 4;
@@ -105,10 +107,13 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
   const doc = host.ownerDocument;
 
   // ---- context ----------------------------------------------------------------------------------------------------
-  const context = canvas.getContext('webgl2', { antialias: true, alpha: false, depth: true, stencil: false, powerPreference: 'high-performance', preserveDrawingBuffer: false });
+  const attributes: WebGLContextAttributes = { antialias: true, alpha: false, depth: true, powerPreference: 'high-performance', preserveDrawingBuffer: false };
+  const context = canvas.getContext('webgl2', { ...attributes, stencil: true }) ?? canvas.getContext('webgl2', attributes);
   if (!context) throw new Error('viewer: WebGL 2 is not available');
   const gl: WebGL2RenderingContext = context;
-  let renderer: Renderer | null;
+  type Backend = Renderer | Spectrometer;
+  let renderer: Backend | null;
+  host.dataset.renderer = 'webgl2';
   try {
     renderer = new Renderer(gl);
   } catch (error) {
@@ -181,7 +186,8 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
   let hover: Pick | null = null;
   let surface: ReturnType<typeof createDotSurface> | null = null;
   let surfaceWanted = false;
-  let surfaceDots = new Float32Array(0);
+  let envelope: PartData | null = null;
+  let surfaceDots: Float32Array[] = [];
 
   const layerAlpha = new Float32Array(LAYER_COUNT).fill(1);
   layerAlpha[LAYER.SELECTION] = SELECTION_ALPHA;
@@ -193,6 +199,10 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
   let framed = false;
   let pendingFrame: { which: 'pocket' | 'protein'; resetAngles: boolean } | null = { which: 'protein', resetAngles: true };
   let focusRadius = 20;
+  let focusGoal = focusRadius;
+  let focusSpeed = 0;
+  let pocketView = false;
+  const section = new Fade(0);
 
   const sceneBounds = (): BoundingSphere => {
     const spheres: BoundingSphere[] = [];
@@ -220,7 +230,15 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
   /** Points the camera at the pocket or at the whole scene. `resetAngles` also returns it to the default angle of view. */
   const frame = (which: 'pocket' | 'protein', immediate: boolean, resetAngles = false): void => {
     const target = which === 'pocket' ? (pocketSphere() ?? sceneBounds()) : sceneBounds();
-    focusRadius = Math.max(8, target.radius);
+    // The eight angstrom margin is for framing. Do not keep that entire
+    // thickness of foreground protein in front of a focused ligand.
+    pocketView = which === 'pocket';
+    const ligand = pocketView && poses.some((p) => !p.leaving && p.part.sphereCount > 0);
+    focusGoal = ligand ? Math.max(4, target.radius - 7) : Math.max(8, target.radius);
+    if (immediate || reducedMotion()) {
+      focusRadius = focusGoal;
+      focusSpeed = 0;
+    }
     const next = frameSphere(target, viewport, resetAngles ? { yaw: DEFAULT_YAW, pitch: DEFAULT_PITCH } : { yaw: rig.goal.yaw, pitch: rig.goal.pitch });
     rig.setGoal(clampCamera(next, limits()), immediate || reducedMotion());
     framed = true;
@@ -254,6 +272,13 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
       frame(wanted.which, !framed, wanted.resetAngles || !framed);
     }
     if (rig.step(dt, reducedMotion())) moving = true;
+    if (focusRadius !== focusGoal) {
+      [focusRadius, focusSpeed] = smoothDamp(focusRadius, focusSpeed, focusGoal, CAMERA_OMEGA, dt);
+      if (reducedMotion() || Math.abs(focusRadius - focusGoal) < 0.005) {
+        focusRadius = focusGoal;
+        focusSpeed = 0;
+      } else moving = true;
+    }
     for (let i = poses.length - 1; i >= 0; i -= 1) {
       const entry = poses[i]!;
       if (entry.fade.step(dt, fadeSeconds)) moving = true;
@@ -264,20 +289,26 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
         layerAlpha[entry.layer] = 1;
       }
     }
+    // A dense van der Waals envelope needs a cut through the pocket itself.
+    // Slide the depth plane with the camera. Never move or rescale atoms.
+    section.to(envelope && pocketView && poses.some((p) => !p.leaving) ? 1 : 0, reducedMotion());
+    if (section.step(dt, fadeSeconds)) moving = true;
     if (surface && stepSurface()) moving = true;
-    drawNow();
+    drawNow(!moving && !drag && !gesture);
     if (moving && !raf) raf = win.requestAnimationFrame(tick);
   }
 
   /** Receptor parts nearer than this are faded out: the focus plane minus the radius of what is being looked at. */
-  const slabNear = (): number => slabNearOf(rig.current.distance, focusRadius);
-  const slabFeather = (): number => slabFeatherOf(focusRadius);
+  const slabNear = (): number => slabNearOf(rig.current.distance, focusRadius, section.opacity);
+  const slabFeather = (): number => slabFeatherOf(focusRadius, section.opacity);
 
   /** Everything one frame needs, for a target of `width` by `height` pixels at `ratio` device pixels per CSS pixel. */
   const buildFrame = (width: number, height: number, ratio: number, pal: Palette, dragging: boolean): Frame =>
-    makeFrame({ camera: rig.current, viewport, bounds: sceneBounds(), palette: pal, layerAlpha, focusRadius, width, height, ratio, box: boxShown, dragging });
+    makeFrame({ camera: rig.current, viewport, bounds: sceneBounds(), palette: pal, layerAlpha, focusRadius, section: section.opacity, width, height, ratio, box: boxShown, dragging });
 
-  function drawNow(): void {
+  const hiddenParts = () => envelope ? ['receptor', 'pocket'] : [];
+
+  function drawNow(refined = true): void {
     if (!renderer || lost) return;
     const width = Math.max(1, Math.round(viewport.width * dpr));
     const height = Math.max(1, Math.round(viewport.height * dpr));
@@ -285,7 +316,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
       canvas.width = width;
       canvas.height = height;
     }
-    renderer.draw(buildFrame(width, height, dpr, palette, drag !== null));
+    renderer.draw(buildFrame(width, height, dpr, palette, drag !== null), { refined, hide: hiddenParts() });
     frames += 1;
     host.dataset.frame = String(frames);
     updateOverlays();
@@ -351,7 +382,8 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     const toBlob = (c: HTMLCanvasElement) => new Promise<Blob | null>((resolve) => c.toBlob((blob) => resolve(blob), 'image/png'));
     if (variant === 'theme') {
       drawNow();
-      return toBlob(canvas);
+      if ('surface' in renderer && renderer.surface.dataset.presentation === 'copy') await renderer.ready;
+      return toBlob('surface' in renderer ? renderer.surface : canvas);
     }
     const gpu = renderer;
     const longest = Math.max(viewport.width, viewport.height);
@@ -359,9 +391,12 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     const width = Math.max(1, Math.round(viewport.width * ratio));
     const height = Math.max(1, Math.round(viewport.height * ratio));
     const base = variant === 'transparent' ? palette : printPalette();
-    const hide = variant === 'publication' ? ['selection'] : [];
-    const draw = (bg: RGB) => flipRows(gpu.renderToPixels(buildFrame(width, height, ratio, withBackground(base, bg), false), { hide }), width, height);
-    const pixels = variant === 'transparent' ? matteOverWhiteAndBlack(draw(WHITE), draw(BLACK)) : withFullAlpha(draw(WHITE));
+    const hide = hiddenParts();
+    if (variant === 'publication') hide.push('selection');
+    const draw = async (bg: RGB) => flipRows(await gpu.renderToPixels(buildFrame(width, height, ratio, withBackground(base, bg), false), { hide }), width, height);
+    const pixels = variant !== 'transparent' ? withFullAlpha(await draw(WHITE)) :
+      'surface' in gpu ? flipRows(await gpu.renderToPixels(buildFrame(width, height, ratio, base, false), { hide, transparent: true }), width, height) :
+        matteOverWhiteAndBlack(...await Promise.all([draw(WHITE), draw(BLACK)]));
     const out = doc.createElement('canvas');
     out.width = width;
     out.height = height;
@@ -603,19 +638,30 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     stopSurface();
     const s = receptorStructure;
     if (!s || s.count === 0 || !renderer) return;
+    if (input?.envelope) {
+      envelope = buildEnvelope(s);
+      renderer.setPart('envelope', envelope);
+      hooks.onSurface({ state: 'done', fraction: 1 });
+      request();
+      return;
+    }
     const heavy: number[] = [];
     for (let i = 0; i < s.count; i += 1) if (s.z[i] !== 1) heavy.push(i);
-    surface = createDotSurface({ xyz: s.xyz, z: s.z, emit: heavy });
-    surfaceDots = new Float32Array(0);
-    renderer.setDots(surfaceDots);
+    surface = createDotSurface({ xyz: s.xyz, z: s.z, emit: heavy, density: heavy.length <= DENSE_SURFACE_BUDGET ? 3 : 1 });
+    surfaceDots = [];
+    renderer.setDots(new Float32Array(0));
     hooks.onSurface({ state: 'working', fraction: 0 });
     request();
   }
 
   function stopSurface(): void {
+    envelope = null;
+    candidates = null;
+    cursorAt = -1;
+    renderer?.setPart('envelope', null);
     surface = null;
-    surfaceDots = new Float32Array(0);
-    renderer?.setDots(surfaceDots);
+    surfaceDots = [];
+    renderer?.setDots(new Float32Array(0));
     hooks.onSurface({ state: 'idle', fraction: 0 });
   }
 
@@ -627,10 +673,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     do {
       const slice = surface.step(SURFACE_ATOMS_PER_STEP);
       if (slice.points.length > 0) {
-        const merged = new Float32Array(surfaceDots.length + slice.points.length);
-        merged.set(surfaceDots, 0);
-        merged.set(slice.points, surfaceDots.length);
-        surfaceDots = merged;
+        surfaceDots.push(slice.points);
         renderer.appendDots(slice.points);
       }
       last = slice;
@@ -655,8 +698,9 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     const slabbedT = Math.max(0, slabNear() - 0.5 * slabFeather()) / cosine;
     let best: { set: PickSet; index: number; t: number } | null = null;
     const sets: { set: PickSet; minT: number }[] = [];
-    if (receptor) sets.push({ set: receptor.part.picks, minT: slabbedT });
-    if (pocket) sets.push({ set: pocket.picks, minT: slabbedT });
+    if (receptor && !envelope) sets.push({ set: receptor.part.picks, minT: slabbedT });
+    if (pocket && !envelope) sets.push({ set: pocket.picks, minT: slabbedT });
+    if (envelope) sets.push({ set: envelope.picks, minT: slabbedT });
     for (const p of poses) if (!p.leaving) sets.push({ set: p.part.picks, minT: 0 });
     for (const { set, minT } of sets) {
       const hit = pickNearest(ray, set.centers, set.radii, set.count, minRadius, minT);
@@ -834,13 +878,14 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
   }
 
   function candidateList(): Candidate[] {
-    if (!candidates) candidates = candidateOrder(livePoses().map((p) => p.part.picks.count), pocket?.picks.centers ?? new Float32Array(0), pocket?.picks.count ?? 0, pocketFocus, heteroPicks());
+    const target = envelope ?? pocket;
+    if (!candidates) candidates = candidateOrder(livePoses().map((p) => p.part.picks.count), target?.picks.centers ?? new Float32Array(0), target?.picks.count ?? 0, pocketFocus, envelope ? undefined : heteroPicks());
     return candidates;
   }
 
   function pickOf(c: Candidate): Pick | null {
     const live = livePoses();
-    const set = c.group < live.length ? live[c.group]!.part.picks : c.group === live.length ? pocket?.picks : receptor?.part.picks;
+    const set = c.group < live.length ? live[c.group]!.part.picks : c.group === live.length ? (envelope ?? pocket)?.picks : receptor?.part.picks;
     if (!set || c.index >= set.count) return null;
     return { set, index: c.index, info: set.describe(c.index) };
   }
@@ -948,6 +993,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
       const quick = e.timeStamp - gesture.at < 700;
       if (gesture.mode !== 'pinch' && gesture.moved < CLICK_SLOP && quick && e.type === 'pointerup' && e.button === 0) clickAt(x, y);
       gesture = null;
+      request();
     } else if (pointers.size === 1) {
       gesture = { ...(gesture ?? { mode: 'orbit', startX: 0, startY: 0, moved: 99, at: 0, lastDistance: 0 }), mode: 'orbit', moved: 99 };
     }
@@ -1102,8 +1148,17 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
   };
 
   // ---- lifecycle events -------------------------------------------------------------------------------------------
+  const replay = (renderer: Backend) => {
+    if (receptor) renderer.setPart('receptor', receptor.part);
+    if (pocket) renderer.setPart('pocket', pocket);
+    for (const p of poses) renderer.setPart(`pose:${p.id}`, p.part);
+    if (envelope) renderer.setPart('envelope', envelope);
+    if (selectionPart) renderer.setPart('selection', selectionPart);
+    for (const points of surfaceDots) renderer.appendDots(points);
+  };
   const onContextLost = (e: Event): void => {
     e.preventDefault();
+    if (renderer && 'surface' in renderer) return;
     lost = true;
     if (raf) win.cancelAnimationFrame(raf);
     raf = 0;
@@ -1113,6 +1168,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
   };
 
   const onContextRestored = (): void => {
+    if (renderer && 'surface' in renderer) return;
     try {
       renderer = new Renderer(gl);
     } catch {
@@ -1120,11 +1176,8 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
       return;
     }
     lost = false;
-    if (receptor) renderer.setPart('receptor', receptor.part);
-    if (pocket) renderer.setPart('pocket', pocket);
-    for (const p of poses) renderer.setPart(`pose:${p.id}`, p.part);
-    if (selectionPart) renderer.setPart('selection', selectionPart);
-    if (surfaceDots.length > 0) renderer.setDots(surfaceDots);
+    host.dataset.renderer = 'webgl2';
+    replay(renderer);
     // The overlay goes at once; the canvas is redrawn as soon as it is on screen (a hidden viewer draws nothing).
     readyAnnounced = false;
     hooks.onRenderer?.(readRendererInfo(gl));
@@ -1241,7 +1294,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
       // A tooltip that is showing a pose's atom says the pose's name as it is now.
       if (reconciled.renamed) syncTooltip();
       for (const id of HANDLE_IDS) els.handles[id].dataset.active = String(id === next.activeHandle);
-      if (next.surface !== surfaceWanted) {
+      if (next.surface !== surfaceWanted || next.envelope !== previous?.envelope) {
         surfaceWanted = next.surface;
         if (surfaceWanted) startSurface();
         else stopSurface();
@@ -1307,6 +1360,25 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     },
   };
   hooks.onRenderer?.(readRendererInfo(gl));
+  if (win.navigator?.gpu && !forcedQuery.matches) {
+    const fallback = () => {
+      if (disposed || !renderer || !('surface' in renderer)) return;
+      renderer.dispose();
+      renderer = null;
+      onContextRestored();
+    };
+    void import('./gpu/spectrometer').then(m => m.openBench(canvas, fallback)).then(next => {
+      if (!next) return;
+      if (disposed || lost || !renderer) return next.dispose();
+      replay(next);
+      renderer.dispose();
+      renderer = next;
+      canvas.after(next.surface);
+      host.dataset.renderer = 'webgpu';
+      hooks.onRenderer?.({ renderer: 'WebGPU', vendor: '', software: false });
+      request();
+    }).catch(fallback);
+  }
   return api;
 }
 

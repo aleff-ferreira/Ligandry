@@ -1,3 +1,4 @@
+// @copy-sections: flex.mode flex.rules
 // What differs from the recommended defaults, across the steps (UX_SPEC 4.7: "every default is visible, carries its provenance
 // when it differs, and resets with one click"), as pure functions over the documents the server sent. The settings tray lists these,
 // resets one or all of them, and Undo takes a reset back. Nothing here holds a default of an engine: those come from its schema and
@@ -128,7 +129,7 @@ export function flexDefaultOf(key: string, now: unknown, changed: readonly strin
 export function flexLabelText(key: string): string {
   if (key === 'mode') return copy('flex.mode.legend');
   if (key === 'freeze') return copy('flex.rules.pattern.title');
-  return copyCode('flex', `rules.${key}`, 'title', undefined, key);
+  return copyCode('flex.rules', key, 'title', undefined, key);
 }
 
 /** A Flexibility option's value in words: the catalogue's own label for each value, never the raw one. */
@@ -138,9 +139,9 @@ export function flexValueText(key: string, value: unknown): string {
     return (value as { min_ring_size?: number }).min_ring_size === 5 ? copy('flex.rules.ring_opening.five') : copy('flex.rules.ring_opening.six');
   }
   if (key === 'freeze') return copy('flex.rules.pattern.count', { count: Array.isArray(value) ? value.length : 0 });
-  if (key === 'mode') return copyCode('flex', `mode.${String(value)}`, 'title', undefined, String(value));
+  if (key === 'mode') return copyCode('flex.mode', String(value), 'title', undefined, String(value));
   if (value === null || value === undefined) return '';
-  if (typeof value === 'string' || typeof value === 'boolean') return copyCode('flex', `rules.${key}`, String(value), undefined, String(value));
+  if (typeof value === 'string' || typeof value === 'boolean') return copyCode('flex.rules', key, String(value), undefined, String(value));
   return JSON.stringify(value);
 }
 

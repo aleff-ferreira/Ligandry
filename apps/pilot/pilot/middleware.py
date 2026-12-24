@@ -1,4 +1,13 @@
 from django.http import HttpResponse, HttpResponsePermanentRedirect
+from django.utils import translation
+from django.utils.cache import patch_vary_headers
+
+from .i18n import (
+    django_lang_code,
+    normalize_lang,
+    resolve_request_language,
+    set_language_cookie,
+)
 
 
 class PrivateResponse:
@@ -18,7 +27,16 @@ class PrivateResponse:
             return HttpResponse(status=400)
         if size > 16 * 1024:
             return HttpResponse(status=413)
-        response = self.get_response(request)
+        lang = resolve_request_language(request)
+        request.aw_lang = lang
+        translation.activate(django_lang_code(lang))
+        try:
+            response = self.get_response(request)
+        finally:
+            translation.deactivate()
+        if request.method in ("GET", "HEAD") and normalize_lang(request.GET.get("lang")):
+            set_language_cookie(response, request, lang)
+        patch_vary_headers(response, ("Accept-Language", "Cookie"))
         response["Cache-Control"] = "private, no-store, no-transform"
         response["X-Robots-Tag"] = "noindex, nofollow"
         response["Content-Security-Policy"] = (

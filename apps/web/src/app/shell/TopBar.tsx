@@ -3,7 +3,7 @@
 // to Why; it never opens documentation).
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { HelpCircle, Moon, Search, Sun } from 'lucide-react';
+import { CircleUserRound, HelpCircle, Moon, Search, Sun } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { installCurrentQuery, statusQuery, type StatusDoc } from '../../shared/api';
 import { formatBytes, formatPercent } from '../../shared/lib';
@@ -124,6 +124,11 @@ export function TopBar({ onPalette, onWhy, signedIn }: { onPalette: () => void; 
       >
         {isLight ? <Moon size={18} /> : <Sun size={18} />}
       </IconButton>
+      {import.meta.env.VITE_LIGANDRY_HOSTED === '1' && (
+        <IconButton label={copy('ui.topbar.account')} variant="ghost" onClick={() => window.location.assign('/ligandry/')}>
+          <CircleUserRound size={18} />
+        </IconButton>
+      )}
       <IconButton label={copy('ui.topbar.why_label')} variant="ghost" onClick={onWhy}>
         <HelpCircle size={18} />
       </IconButton>

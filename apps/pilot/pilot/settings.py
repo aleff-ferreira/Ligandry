@@ -27,6 +27,7 @@ TEMPLATES = [
             "context_processors": [
                 "django.template.context_processors.request",
                 "django.contrib.auth.context_processors.auth",
+                "pilot.i18n.i18n_context",
             ]
         },
     }
@@ -49,9 +50,12 @@ AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
 ]
+BENCH_COOKIE = "__Host-ligandry-workbench"
+BENCH_HOST = "ligandry.amazoniaworks.com"
 LOGIN_URL = "/ligandry/entrar/"
 LOGIN_REDIRECT_URL = "/ligandry/"
 LANGUAGE_CODE = "pt-br"
+USE_I18N = True
 TIME_ZONE = "America/Porto_Velho"
 USE_TZ = True
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
