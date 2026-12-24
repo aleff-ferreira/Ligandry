@@ -1,4 +1,6 @@
 // From structures to instances: the ribbon, the pocket residues and the pose, with the right slots and layers.
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { vdwRadius } from './elements';
 import { DEMO_BOX, demoLigandPdb, demoReceptorPdb, pdbAtom } from './fixtures';
@@ -101,6 +103,25 @@ describe('buildReceptor', () => {
   it('bounds what it draws', () => {
     expect(built.part.radius).toBeGreaterThan(10);
     expect(built.part.radius).toBeLessThan(60);
+  });
+});
+
+describe('buildReceptor of a model that holds nucleic acids besides its protein', () => {
+  // The first residues of a real protein (the sample receptor), which the test of a full backbone classes, and as many nucleotides
+  // again, each a C4' and nothing else: they have no N, C or O to class by, and must not decide how the protein is classed.
+  const protein = readFileSync(resolve(__dirname, '../../../../../ligandry/samples/tr.pdb'), 'utf8')
+    .split('\n')
+    .filter((line) => line.startsWith('ATOM  ') && line[21] === 'A' && Number(line.slice(22, 26)) <= 180)
+    .join('\n');
+  const nucleotides = Array.from({ length: 220 }, (_, i) => pdbAtom(90_000 + i, "C4'", 'DA', 'N', i + 1, [200 + 6 * i, 0, 0], 'C', 'HETATM')).join('\n');
+
+  it('classes the protein as it does without them', () => {
+    const alone = buildReceptor(parseStructure(protein)).part.ribbon;
+    const withThem = buildReceptor(parseStructure(`${protein}\n${nucleotides}`)).part.ribbon;
+    expect(alone.length).toBeGreaterThan(0);
+    expect(withThem.length).toBeGreaterThan(alone.length);
+    // (A comparison of two arrays of seventy thousand numbers would print all of them when it fails.)
+    expect(withThem.subarray(0, alone.length).every((value, i) => value === alone[i])).toBe(true);
   });
 });
 

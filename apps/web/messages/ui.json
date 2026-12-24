@@ -1362,7 +1362,7 @@
   },
   "ui.viewer.cleared": "Selection cleared.",
   "ui.viewer.contact_label": "{residue} {atom} to {ligand}: {distance} Å",
-  "ui.viewer.contact_spot": "{residue}: {count} contacts within the cutoff, the nearest {distance} Å. Distance only, not a hydrogen-bond claim.",
+  "ui.viewer.contact_spot": "{residue}: contacts within the cutoff {count}, the nearest {distance} Å. Distance only, not a hydrogen-bond claim.",
   "ui.viewer.measure": "Measure",
   "ui.viewer.measure_distance": "Distance",
   "ui.viewer.measure_angle": "Angle",

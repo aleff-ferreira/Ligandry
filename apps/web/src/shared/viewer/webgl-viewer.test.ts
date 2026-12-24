@@ -8,6 +8,7 @@ import { Pacer, pacers } from './pacing';
 import { atomAt, parseStructure } from './structure';
 import { formatDecimal } from '../lib';
 import { vdistance } from './math';
+import { LAYER } from './scene';
 import { createGlViewer } from './webgl-viewer';
 import type { GlViewer, StageElements, StageInput, ViewerPoseOverlay } from './types';
 
@@ -103,8 +104,8 @@ const contexts = { created: 0, released: 0 };
 
 function makeStage(width = 800, height = 600): Stage {
   const host = document.createElement('div');
-  Object.defineProperty(host, 'clientWidth', { value: width });
-  Object.defineProperty(host, 'clientHeight', { value: height });
+  Object.defineProperty(host, 'clientWidth', { value: width, configurable: true });
+  Object.defineProperty(host, 'clientHeight', { value: height, configurable: true });
   host.tabIndex = 0;
   document.body.appendChild(host);
   const canvas = document.createElement('canvas');
@@ -985,6 +986,22 @@ describe('the contacts of the pose on show', () => {
     viewer.dispose();
   });
 
+  it('says the atom of the pose by the server\'s name for it, as the table does, whatever the file calls the atom', () => {
+    const { viewer, contact } = makeStage();
+    viewer.update(input(pose(), { contacts: { pose: 'p1', pairs: [{ ...agreeing, ligandAtom: 'O21' }], spot: 'A:ZN100' } }));
+    frames(400);
+    expect(contact.textContent).toBe(`A:ZN100 ZN to O21: ${formatDecimal(apart, 2)} Å`);
+    viewer.dispose();
+  });
+
+  it('draws the dashes on the layer of their pose, so that the pose and its lines are shown and hidden together, and not with the box', () => {
+    const { viewer } = makeStage();
+    viewer.update(input(pose(), { contacts: { pose: 'p1', pairs: [agreeing] } }));
+    // A cylinder is twelve numbers; the tenth is its layer.
+    expect(lines()!.cylinders[9]).toBe(LAYER.POSE);
+    viewer.dispose();
+  });
+
   it('puts the residue the keyboard cursor stands in in front, as the pointer does, and takes it away with the cursor', () => {
     const { viewer, host, hooks } = makeStage();
     viewer.update(input(pose(), { contacts: { pose: 'p1', pairs: [agreeing] } }));
@@ -1034,6 +1051,33 @@ describe('the way into the pocket', () => {
     expect(opening).toBeTruthy();
     expect(settled).toBeTruthy();
     expect(settled, 'the pocket is nearer than the whole protein, so the scale bar says less').not.toBe(opening);
+  });
+
+  it('ends in the pocket when the first picture is only possible after the pause: what was never drawn is not drawn after the pocket', () => {
+    const { settled } = leftAlone();
+    const observers: Array<() => void> = [];
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) {
+        observers.push(callback);
+      }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    });
+    try {
+      // A host with no room (a tab that was open in the background, a panel not yet laid out) draws nothing for a while.
+      const { viewer, scaleLabel, host } = makeStage(0, 0);
+      viewer.update(input(pose()));
+      frames(600);
+      Object.defineProperty(host, 'clientWidth', { value: 800, configurable: true });
+      Object.defineProperty(host, 'clientHeight', { value: 600, configurable: true });
+      for (const callback of observers) callback();
+      frames(1700);
+      expect(scaleLabel.textContent, 'the pocket, and not the whole protein a moment after it').toBe(settled);
+      viewer.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('is a cut where motion is reduced: the view opens in the pocket', () => {

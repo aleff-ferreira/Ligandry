@@ -373,14 +373,18 @@ function Molecule({ id, ligand }: { id: string; ligand: string }) {
     () => (activeTab === "contacts" && receptorText && poseFile && contactPairs.length > 0 ? pocketGeometry(poseFile, receptorText, contactPairs) : null),
     [activeTab, receptorText, poseFile, contactPairs],
   );
-  const spot = hoverResidue ?? selectedContactResidue;
+  // A pick is in front only while the pairs it was made among are there: under another cutoff it may have none.
+  const pickedStillHere = selectedContactResidue !== null && contactPairs.some((p) => p.residue === selectedContactResidue);
+  const spot = hoverResidue ?? (pickedStillHere ? selectedContactResidue : null);
   const poseOnShow = effectivePose?.pose_id ?? null;
   const viewerContacts = useMemo(
     () => (poseOnShow && contactPairs.length > 0 ? { pose: poseOnShow, pairs: contactPairs, spot } : null),
     [poseOnShow, contactPairs, spot],
   );
-  // A residue that was in front when the rows it was in were replaced (another pose, another cutoff) is in front no longer.
+  // A residue that was in front when the rows it was in were replaced (another pose, another cutoff) is in front no longer, and
+  // a residue picked among the contacts of one pose is not picked among those of another pose or another molecule.
   useEffect(() => setHoverResidue(null), [poseOnShow, contactCutoff]);
+  useEffect(() => setSelectedContactResidue(null), [poseOnShow, ligand]);
   /** A residue picked (or put down again) in the view, the table or the map. */
   const pickResidue = (residue: string | null, where: "view" | "table" | "map") => {
     const next = residue && residue !== selectedContactResidue ? residue : null;
@@ -1020,6 +1024,15 @@ function Molecule({ id, ligand }: { id: string; ligand: string }) {
       ? picked
       : filteredContacts.filter((c) => c.residue === activeContactResidue)
     : filteredContacts;
+  // A row is the pair of atoms it shows: a pick that narrows the table to one residue keeps that residue's first row, and with it the focus.
+  const rowKeys = new Map<(typeof displayedContacts)[number], string>();
+  const rowsSeen = new Map<string, number>();
+  for (const c of displayedContacts) {
+    const base = `${c.residue}|${c.atoms}`;
+    const again = rowsSeen.get(base) ?? 0;
+    rowsSeen.set(base, again + 1);
+    rowKeys.set(c, again === 0 ? base : `${base}#${again}`);
+  }
   // The view, the map and the table are one investigation when there is a pose to look at: the view stands beside them.
   const together = Boolean(effectivePose && stageOn.current);
   const contactsTabContent = (
@@ -1128,11 +1141,11 @@ function Molecule({ id, ligand }: { id: string; ligand: string }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {displayedContacts.map((c, idx) => {
+                  {displayedContacts.map((c) => {
                     const inter = describeInteraction(c.interaction);
                     return (
                       <tr
-                        key={`${c.residue}-${idx}`}
+                        key={rowKeys.get(c)}
                         className="border-b border-line last:border-0 data-[spot]:bg-hover"
                         data-contact-row={c.residue}
                         data-spot={spot === c.residue ? "" : undefined}

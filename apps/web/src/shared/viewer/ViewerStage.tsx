@@ -172,11 +172,14 @@ export const ViewerStage = forwardRef<ViewerStageHandle, ViewerStageProps>(funct
     viewerRef.current?.update(stageInput);
   }, [stageInput]);
 
-  // The page asks the camera to go to a contact: each request once, as it arrives.
-  const lookRef = useRef(props.look ?? null);
+  // The page asks the camera to go to a contact: each request once, as it arrives. One that was made before this view was mounted
+  // was made to another view (the page keeps its last request): it is not made again to this one.
+  const staleLook = useRef(props.look ?? null);
+  const lookRef = useRef<typeof props.look | null>(null);
   useEffect(() => {
-    lookRef.current = props.look ?? null;
-    if (props.look) viewerRef.current?.look(props.look.residue);
+    if (!props.look || props.look === staleLook.current) return;
+    lookRef.current = props.look;
+    viewerRef.current?.look(props.look.residue);
   }, [props.look]);
 
   // Full screen: the whole frame (canvas, legend and words), so what is saved or shown is what is read. Leaving is the

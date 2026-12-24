@@ -75,7 +75,14 @@ export function contactPairsForViewer(doc: PoseContactsDoc): ViewerContact[] {
     const ligandElement =
       typeof element === "string" && element ? element : typeof named === "string" ? named.match(/^([A-Za-z]{1,2})(?=\d|$)/)?.[1] : undefined;
     if (!ligandElement) continue;
-    out.push({ residue: siteLabel(chain, resname, resnum), atom, ligandElement, ligandIndex: typeof index === "number" ? index : -1, distance });
+    out.push({
+      residue: siteLabel(chain, resname, resnum),
+      atom,
+      ligandElement,
+      ligandIndex: typeof index === "number" ? index : -1,
+      ...(typeof named === "string" && named ? { ligandAtom: named } : {}),
+      distance,
+    });
   }
   return out;
 }

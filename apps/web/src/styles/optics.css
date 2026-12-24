@@ -184,7 +184,12 @@
     /* The instruments of a stage hang close over it. */
     .bg-glass {
       --h: 5px;
-      backdrop-filter: blur(10px);
+    }
+    /* Whoever asks for less transparency gets none of the blur: the plain tint stays, as it is for .glass in base.css. */
+    @media (prefers-reduced-transparency: no-preference) {
+      .bg-glass {
+        backdrop-filter: blur(10px);
+      }
     }
     /* The stage is the deepest cut on the bench, and its rim shades what lies in it. */
     [data-viewer-stage] > div.pointer-events-none {

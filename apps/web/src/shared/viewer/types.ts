@@ -70,6 +70,8 @@ export interface ViewerContact {
   /** The element of the pose's atom, and where the server counts it (the PDB form of the pose, which an SDF only matches by order). */
   ligandElement: string;
   ligandIndex: number;
+  /** The server's name for the pose's atom (`O3`): the table says it, so the label says it, whatever the viewer calls the atom in the file it holds. */
+  ligandAtom?: string;
   /** In angstroms, as the server prints it (two decimals). */
   distance: number;
 }
@@ -147,6 +149,8 @@ export interface PickInfo {
   atom: string;
   residue: string;
   chain: string;
+  /** The file gave the residue no chain: `chain` is then the letter the reader lends it, which the page's names for residues do not carry. */
+  blankChain?: boolean;
   seq: number;
   xyz: Vec3;
   /** The number the backbone is coloured by at this residue (a residue pick on a coloured receptor), else null. */

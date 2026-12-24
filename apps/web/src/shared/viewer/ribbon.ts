@@ -9,6 +9,8 @@ import type { Vec3 } from './types';
 /** Two frames: centre and half width; the direction of the width and half thickness; tangent and slot; two slopes, twist, layer. */
 export const RIBBON_FLOATS = 32;
 
+/** Two C-alphas nearer than this are one residue written twice, in angstroms. */
+const COINCIDENT = 0.05;
 const TUBE = 0.23;
 const WIDE = 1.02;
 const THICK = 0.2;
@@ -96,7 +98,17 @@ const slopeAt = ({ points, slopes }: Path, i: number, t: number): Vec3 =>
  * Appends the ribbon of one unbroken stretch of C-alphas to `out`. `slotOf` names the colour of a residue; `sub` is the
  * number of steps between two residues.
  */
-export function sweepRibbon(out: number[], trace: Vec3[], classes: ArrayLike<number>, slotOf: (i: number) => number, sub: number, layer: number): void {
+export function sweepRibbon(out: number[], given: Vec3[], givenClasses: ArrayLike<number>, givenSlot: (i: number) => number, sub: number, layer: number): void {
+  // A C-alpha written twice (an alternate location kept as a second record) leaves a stretch with no direction, and a class nobody
+  // gave is a coil: neither may reach the frames.
+  const kept: number[] = [];
+  given.forEach((p, i) => {
+    const before = given[kept[kept.length - 1]!];
+    if (!before || vlength(vsub(p, before)) > COINCIDENT) kept.push(i);
+  });
+  const trace = kept.map((i) => given[i]!);
+  const classes = kept.map((i) => givenClasses[i] ?? COIL);
+  const slotOf = (i: number): number => givenSlot(kept[i]!);
   const n = trace.length;
   if (n < 2) return;
   const last = n - 1;

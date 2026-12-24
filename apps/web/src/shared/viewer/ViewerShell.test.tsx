@@ -22,6 +22,7 @@ vi.mock('./webgl-viewer', () => ({
       zoomBy: vi.fn(),
       snapshot: vi.fn(async () => null),
       clearSelection: vi.fn(() => false),
+      look: vi.fn(() => true),
       refreshTheme: vi.fn(),
       dispose: vi.fn(),
     };
@@ -147,6 +148,38 @@ describe('the grid points the box announcement states (F221)', () => {
     screen.getByRole('button', { name: 'Centre' }).focus();
     await user.keyboard('{ArrowUp}');
     await waitFor(() => expect(document.querySelector('[data-live-region="polite"]')?.textContent).toBe(`Box now ${shown} by 12.0 by 12.0 angstrom, ${points} points on the long axis`));
+  });
+});
+
+describe('a request for the camera to go to a contact', () => {
+  const asked = { residue: 'A:ZN100', nonce: 1 };
+
+  it('is made once, to the view that was there when it came', async () => {
+    const view = render(<ViewerShell webgl2Available structureText={SAMPLE_PDB} box={BOX} />);
+    const first = await controller();
+    await waitFor(() => expect(first.viewer.update).toHaveBeenCalled());
+    view.rerender(<ViewerShell webgl2Available structureText={SAMPLE_PDB} box={BOX} look={asked} />);
+    await waitFor(() => expect(first.viewer.look).toHaveBeenCalledWith('A:ZN100'));
+    expect(first.viewer.look).toHaveBeenCalledTimes(1);
+  });
+
+  it('is made to a view that was not up yet when it came, as soon as it is', async () => {
+    const view = render(<ViewerShell webgl2Available structureText={SAMPLE_PDB} box={BOX} />);
+    view.rerender(<ViewerShell webgl2Available structureText={SAMPLE_PDB} box={BOX} look={asked} />);
+    const made = await controller();
+    await waitFor(() => expect(made.viewer.look).toHaveBeenCalledWith('A:ZN100'));
+  });
+
+  it('is not made again to a view mounted after it: the page keeps its last request, and that was made to another view', async () => {
+    const view = render(<ViewerShell webgl2Available structureText={SAMPLE_PDB} box={BOX} look={asked} />);
+    const first = await controller();
+    await waitFor(() => expect(first.viewer.update).toHaveBeenCalled());
+    view.unmount();
+    mocks.created.length = 0;
+    render(<ViewerShell webgl2Available structureText={SAMPLE_PDB} box={BOX} look={asked} />);
+    const second = await controller();
+    await waitFor(() => expect(second.viewer.update).toHaveBeenCalled());
+    expect(second.viewer.look).not.toHaveBeenCalled();
   });
 });
 

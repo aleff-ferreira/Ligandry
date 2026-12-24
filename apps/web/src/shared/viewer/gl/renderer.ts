@@ -630,7 +630,8 @@ export class Renderer {
     gl.uniform1f(this.#cylinder.u.uPixelRadius!, box.edgePx * 0.5 * frame.dpr);
     // Inked like a reticle: firm arms at the corners and a fine line between them, and firm all along while it is edited.
     const arm = 0.16 * Math.min(...box.half) + 0.6;
-    const edited = clamp((box.edgePx - 1.4) / 0.7, 0, 1);
+    // Under forced colours the wire is as firm everywhere as it is when edited: there is no shade to dim it into.
+    const edited = frame.palette.forced ? 1 : clamp((box.edgePx - 1.4) / 0.7, 0, 1);
     gl.bindVertexArray(this.#edges.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.#edges.buffer);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, box.edges);

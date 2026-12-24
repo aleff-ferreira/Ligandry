@@ -29,7 +29,7 @@ import {
   type Viewport,
 } from './camera';
 import { createCssReader, parseColor, type CssReader, type RGB } from './color';
-import { contactRadius, contactView, dashes, nearestOf, pairsToDraw, placeContacts, residueKey, type PlacedContact } from './contacts';
+import { contactRadius, contactView, dashes, keyOfResidue, nearestOf, pairsToDraw, placeContacts, type PlacedContact } from './contacts';
 import type { Spectrometer } from './gpu/spectrometer';
 import { readRendererInfo } from './gl/info';
 import { makeFrame, slabFeatherOf, slabNearOf } from './gl/frame';
@@ -812,6 +812,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
         candidates = null;
         cursorAt = -1;
         hover = null;
+        reportHover();
         syncTooltip();
         refineProbe();
       };
@@ -993,7 +994,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
   const residueOf = (pick: Pick | null): string | null => {
     const info = pick?.info;
     if (!info || info.kind !== 'atom' || info.pose) return null;
-    return `${info.chain ? `${info.chain}:` : ''}${info.residue.replace(' ', '')}`;
+    return `${info.chain && !info.blankChain ? `${info.chain}:` : ''}${info.residue.replace(' ', '')}`;
   };
 
   /** The residue the pointer is over or, with none, the one the keyboard cursor stands in: either puts it in front for the page. */
@@ -1013,7 +1014,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
       return;
     }
     const pose = poses.find((p) => p.id === input?.contacts?.pose);
-    const text = copy('ui.viewer.contact_label', { residue: labelled.contact.residue, atom: labelled.contact.atom, ligand: pose?.structure.names[labelled.ligandAtom] ?? labelled.contact.ligandElement, distance: formatDecimal(labelled.contact.distance, 2) });
+    const text = copy('ui.viewer.contact_label', { residue: labelled.contact.residue, atom: labelled.contact.atom, ligand: labelled.contact.ligandAtom ?? pose?.structure.names[labelled.ligandAtom] ?? labelled.contact.ligandElement, distance: formatDecimal(labelled.contact.distance, 2) });
     if (tag.textContent !== text) tag.textContent = text;
   }
 
@@ -1036,9 +1037,9 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
       const cylinders: number[] = [];
       for (const pair of pairsToDraw(placedContacts, spotted)) {
         const front = pair.contact.residue === spotted;
-        cylinders.push(...dashes(pair, pose.structure, s, front ? SPOT_RADIUS : CONTACT_RADIUS, front ? SLOT.INK : SLOT.INK2, LAYER.BOX));
+        cylinders.push(...dashes(pair, pose.structure, s, front ? SPOT_RADIUS : CONTACT_RADIUS, front ? SLOT.INK : SLOT.INK2, pose.layer));
       }
-      const at = spotted ? s.residues.findIndex((r) => residueKey(r.chain, r.name, r.seq, r.icode) === spotted) : -1;
+      const at = spotted ? s.residues.findIndex((r) => keyOfResidue(r) === spotted) : -1;
       contactParts = { contacts: cylinders.length > 0 ? linesPart(cylinders) : null, spot: at >= 0 ? buildPocket(s, [at], SPOT_SCALE) : null };
       labelled = spotted ? nearestOf(placedContacts, spotted) : null;
     }
@@ -1593,6 +1594,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
         // keyboard walk are rebuilt from the new part (its pick set is a new object).
         candidates = null;
         hover = null;
+        reportHover();
         reportInfo();
       }
       if (next.measure !== measureMode) {
@@ -1603,6 +1605,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
         clearSelectionQuietly();
         candidates = null;
         hover = null;
+        reportHover();
         // Until the person has moved the camera themselves, it keeps following what the scene now holds.
         if (!userMoved) reframe = true;
       }
@@ -1615,7 +1618,11 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
           win.clearTimeout(arrivalTimer);
           arrivalTimer = win.setTimeout(() => {
             arrivalTimer = 0;
-            if (!disposed && !userMoved) frame('pocket', false);
+            if (disposed || userMoved) return;
+            // The whole protein may not have been drawn yet (a tab in the background draws nothing, a host of no width waits): the pocket
+            // takes its place, as a cut, so that it is never the pocket that is overwritten by the protein a moment later.
+            if (pendingFrame) pendingFrame = { which: 'pocket', resetAngles: pendingFrame.resetAngles, immediate: true };
+            else frame('pocket', false);
           }, ARRIVAL_PAUSE_MS);
         } else {
           if (pocketWanted && receptor) arrived = true;

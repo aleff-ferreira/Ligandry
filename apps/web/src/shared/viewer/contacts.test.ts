@@ -2,7 +2,7 @@
 // the camera that shows one across the view.
 import { describe, expect, it } from 'vitest';
 import { basisOf, eyeOf, fitDistance, MIN_DISTANCE, type CameraState } from './camera';
-import { AGREES, blockers, contactRadius, contactView, dashes, nearestOf, pairsToDraw, placeContacts, residueKey } from './contacts';
+import { AGREES, blockers, contactRadius, contactView, dashes, keyOfResidue, nearestOf, pairsToDraw, placeContacts, residueKey } from './contacts';
 import { demoLigandPdb, demoReceptorPdb, pdbAtom } from './fixtures';
 import { vadd, vcross, vdistance, vdot, vlength, vnormalize, vscale, vsub } from './math';
 import { atomAt, parseStructure } from './structure';
@@ -30,7 +30,7 @@ describe('placing the server\'s pairs in the files', () => {
 
   it('leaves out a pair the files do not agree with: a line that disagreed with its number would be worse than none', () => {
     expect(placeContacts(receptor, ligand, [pair({ distance: round2(apart) + 0.05 })]), 'another distance').toHaveLength(0);
-    expect(placeContacts(receptor, ligand, [pair({ distance: round2(apart) + AGREES / 2 })]), 'a distance within the rounding').toHaveLength(1);
+    expect(placeContacts(receptor, ligand, [pair({ distance: apart + AGREES / 2 })]), 'a distance within the rounding').toHaveLength(1);
     expect(placeContacts(receptor, ligand, [pair({ ligandElement: 'N' })]), 'another element').toHaveLength(0);
     expect(placeContacts(receptor, ligand, [pair({ residue: 'B:ZN100' })]), 'a residue the file does not have').toHaveLength(0);
     expect(placeContacts(receptor, ligand, [pair({ atom: 'CA' })]), 'an atom the residue does not have').toHaveLength(0);
@@ -41,6 +41,37 @@ describe('placing the server\'s pairs in the files', () => {
     const text = [pdbAtom(1, 'O1', 'LIG', 'L', 1, vadd(at, [2, 0, 0]), 'O', 'HETATM'), pdbAtom(2, 'O2', 'LIG', 'L', 1, vsub(at, [2, 0, 0]), 'O', 'HETATM')].join('\n');
     const twins = parseStructure(text);
     for (const index of [0, 1]) expect(placeContacts(receptor, twins, [pair({ distance: 2, ligandIndex: index })])[0]!.ligandAtom).toBe(index);
+  });
+
+  it('takes the server\'s own atom when the file has it so, though another atom of the element is a hair nearer to the number', () => {
+    const at = atomAt(receptor, zinc);
+    // The server's atom (the second) is 2.004 away and the other 2.000: both are within the tolerance of the server's 2.00, and
+    // the nearer to the number is not the one the server meant.
+    const text = [pdbAtom(1, 'O1', 'LIG', 'L', 1, vadd(at, [2, 0, 0]), 'O', 'HETATM'), pdbAtom(2, 'O2', 'LIG', 'L', 1, vsub(at, [2.004, 0, 0]), 'O', 'HETATM')].join('\n');
+    expect(placeContacts(receptor, parseStructure(text), [pair({ distance: 2, ligandIndex: 1 })])[0]!.ligandAtom).toBe(1);
+    expect(placeContacts(receptor, parseStructure(text), [pair({ distance: 2, ligandIndex: 0 })])[0]!.ligandAtom).toBe(0);
+  });
+
+  it('never takes an atom of a protein for the pose\'s: a file of the complex holds both', () => {
+    const at = atomAt(receptor, zinc);
+    const text = [pdbAtom(1, 'OG', 'SER', 'B', 5, vadd(at, [2, 0, 0]), 'O'), pdbAtom(2, 'O1', 'LIG', 'L', 1, vsub(at, [2.001, 0, 0]), 'O', 'HETATM')].join('\n');
+    // The server's count (0) lands on the serine's oxygen in this file, which holds a protein too: it is not the pose's atom.
+    expect(placeContacts(receptor, parseStructure(text), [pair({ distance: 2, ligandIndex: 0 })]).map((p) => p.ligandAtom)).toEqual([1]);
+  });
+
+  it('is exact to the hundredth the server prints: a distance the files give 0.0095 off is not that distance', () => {
+    expect(placeContacts(receptor, ligand, [pair({ distance: apart + 0.0095 })])).toHaveLength(0);
+    expect(placeContacts(receptor, ligand, [pair({ distance: apart + 0.005 })])).toHaveLength(1);
+  });
+
+  it('finds a residue of a file that gave no chain by the name the page gives it, which has none', () => {
+    const blank = parseStructure(demoReceptorPdb().split('\n').map((line) => (/^(ATOM|HETATM)/.test(line) ? `${line.slice(0, 21)} ${line.slice(22)}` : line)).join('\n'));
+    const residue = blank.residues[blank.residueOf[zinc]!]!;
+    expect(residue.blankChain).toBe(true);
+    expect(keyOfResidue(residue)).toBe('ZN100');
+    expect(placeContacts(blank, ligand, [pair({ residue: 'ZN100' })])).toHaveLength(1);
+    expect(placeContacts(blank, ligand, [pair({ residue: 'A:ZN100' })]), 'the chain the reader lent it is not the file\'s').toHaveLength(0);
+    expect(keyOfResidue(receptor.residues[receptor.residueOf[zinc]!]!)).toBe('A:ZN100');
   });
 
   it('keys a residue as the page does', () => {

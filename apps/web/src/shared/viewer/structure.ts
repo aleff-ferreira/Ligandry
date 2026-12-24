@@ -10,6 +10,8 @@ export interface ResidueInfo {
   seq: number;
   icode: string;
   chain: string;
+  /** The file gave no chain: `chain` is the letter the reader lends it so that its residues can be told apart from a chain's. */
+  blankChain?: boolean;
   /** Atom index range [start, end). */
   start: number;
   end: number;
@@ -171,14 +173,15 @@ export function parseStructure(raw: string | null | undefined): Structure {
     const atomName = line.slice(12, 16).trim();
     const type = pdbqtType(line);
     const z = type ? elementFromAutoDockType(type) || elementFromPdb(atomName, line.slice(12, 14), '', isHet) : elementFromPdb(atomName, line.slice(12, 14), line.slice(76, 78), isHet);
-    const chain = line.slice(21, 22).trim() || 'A';
+    const given = line.slice(21, 22).trim();
+    const chain = given || 'A';
     const seq = Number(line.slice(22, 26)) || 0;
     const icode = line.slice(26, 27).trim();
     const key = `${chain}|${seq}|${icode}|${resName}|${isHet ? 1 : 0}`;
     if (key !== previousKey) {
       const last = residues[residues.length - 1];
       if (last) last.end = xs.length / 3;
-      residues.push({ name: resName, seq, icode, chain, start: xs.length / 3, end: xs.length / 3, hetero: isHet });
+      residues.push({ name: resName, seq, icode, chain, ...(given ? {} : { blankChain: true }), start: xs.length / 3, end: xs.length / 3, hetero: isHet });
       previousKey = key;
       if (!isHet && !chains.includes(chain)) chains.push(chain);
     }

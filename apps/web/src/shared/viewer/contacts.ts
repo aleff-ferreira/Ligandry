@@ -4,11 +4,15 @@
 import { isMetal, symbolOf, vdwRadius } from './elements';
 import { PITCH_LIMIT, basisOf, fitDistance, type CameraLimits, type CameraState, type Viewport } from './camera';
 import { clamp, vadd, vcross, vdistance, vdot, vlength, vnormalize, vscale, vsub } from './math';
-import { atomAt, type Structure } from './structure';
+import { atomAt, isPolymerResidue, type ResidueInfo, type Structure } from './structure';
 import type { Vec3, ViewerContact } from './types';
 
-/** How far the distance between two atoms of the files may be from the server's, which has two decimals, and still be that distance. */
-export const AGREES = 0.01;
+/**
+ * How far the distance between two atoms of the files may be from the server's, which has two decimals, and still be that
+ * distance: half a step of the last decimal (0.005), and the difference between the three decimals of the PDB form the server
+ * reads and the four of the SDF the view holds (0.0015 at most). A line then measures what its label says to the hundredth.
+ */
+export const AGREES = 0.0065;
 
 export interface PlacedContact {
   contact: ViewerContact;
@@ -22,20 +26,24 @@ export interface PlacedContact {
   measured: number;
 }
 
-/** A residue as the page keys it: `A:LEU399`. */
 /** The radius of what is looked at when a contact of this length is the subject, in angstroms. */
 export const contactRadius = (length: number): number => Math.max(4.5, 0.75 * length + 3);
 
+/** A residue as the page keys it: `A:LEU399`, or `LEU399` where the file gave no chain. */
 export const residueKey = (chain: string, name: string, seq: string | number, icode = ''): string => `${chain ? `${chain}:` : ''}${name}${seq}${icode}`;
+
+/** The key of a residue of a file, with the chain the file gave it: none, where the reader only lent it one. */
+export const keyOfResidue = (r: ResidueInfo): string => residueKey(r.blankChain ? '' : r.chain, r.name, r.seq, r.icode);
 
 /**
  * Where the pairs are in the two files. A pair whose atoms are not in the files, or whose distance the files do not give, is left
- * out. The pose's atom is the one of the element the server names whose distance to the receptor's atom is the server's; where two
- * atoms of the pose do equally well, the one the server counts as its own wins.
+ * out. The pose's atom is the one the server counts as its own where that atom has the element the server names and the distance
+ * the server printed; else the atom of that element whose distance is the server's, the nearest to the server's count where
+ * two do equally well. An atom of a protein or a nucleic acid in the file is never the pose's (a complex holds both).
  */
 export function placeContacts(receptor: Structure, ligand: Structure, pairs: readonly ViewerContact[]): PlacedContact[] {
   const residues = new Map<string, number>();
-  receptor.residues.forEach((r, i) => residues.set(residueKey(r.chain, r.name, r.seq, r.icode), i));
+  receptor.residues.forEach((r, i) => residues.set(keyOfResidue(r), i));
   const out: PlacedContact[] = [];
   for (const contact of pairs) {
     const ri = residues.get(contact.residue);
@@ -51,17 +59,27 @@ export function placeContacts(receptor: Structure, ligand: Structure, pairs: rea
     if (receptorAtom < 0) continue;
     const a = atomAt(receptor, receptorAtom);
     const element = contact.ligandElement.toUpperCase();
-    let best = -1;
-    let bestError = Infinity;
-    for (let i = 0; i < ligand.count; i += 1) {
-      if (symbolOf(ligand.z[i]!).toUpperCase() !== element) continue;
+    /** How far atom `i` is from being the pose's atom of this pair: its distance to the receptor's atom against the server's; infinite if it cannot be. */
+    const off = (i: number): number => {
+      if (symbolOf(ligand.z[i]!).toUpperCase() !== element) return Infinity;
+      const residue = ligand.residues[ligand.residueOf[i]!];
+      if (residue && isPolymerResidue(residue.name)) return Infinity;
       const error = Math.abs(vdistance(a, atomAt(ligand, i)) - contact.distance);
-      if (error > AGREES) continue;
-      const closer = error < bestError - 0.002;
-      const tied = Math.abs(error - bestError) <= 0.002 && Math.abs(i - contact.ligandIndex) < Math.abs(best - contact.ligandIndex);
-      if (best < 0 || closer || tied) {
-        best = i;
-        bestError = error;
+      return error > AGREES ? Infinity : error;
+    };
+    // The server's own atom, where the file has it as the server counted it and it gives the server's distance, is the pose's atom.
+    let best = contact.ligandIndex >= 0 && contact.ligandIndex < ligand.count && off(contact.ligandIndex) < Infinity ? contact.ligandIndex : -1;
+    if (best < 0) {
+      let bestError = Infinity;
+      for (let i = 0; i < ligand.count; i += 1) {
+        const error = off(i);
+        if (error === Infinity) continue;
+        const closer = error < bestError - 0.002;
+        const tied = Math.abs(error - bestError) <= 0.002 && Math.abs(i - contact.ligandIndex) < Math.abs(best - contact.ligandIndex);
+        if (best < 0 || closer || tied) {
+          best = i;
+          bestError = error;
+        }
       }
     }
     if (best < 0) continue;

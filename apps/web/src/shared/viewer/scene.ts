@@ -150,7 +150,7 @@ function residueLabel(s: Structure, residueIndex: number): string {
 
 function describeAtom(s: Structure, atom: number, pose: string | null): PickInfo {
   const residue = s.residues[s.residueOf[atom]!]!;
-  return { kind: 'atom', element: symbolOf(s.z[atom]!), atom: s.names[atom]!, residue: residueLabel(s, s.residueOf[atom]!), chain: residue.chain, seq: residue.seq, xyz: atomXyz(s, atom), pose };
+  return { kind: 'atom', element: symbolOf(s.z[atom]!), atom: s.names[atom]!, residue: residueLabel(s, s.residueOf[atom]!), chain: residue.chain, ...(residue.blankChain ? { blankChain: true } : {}), seq: residue.seq, xyz: atomXyz(s, atom), pose };
 }
 
 /** Indices of the atoms of a residue range, optionally without hydrogens. */
@@ -244,6 +244,8 @@ export function buildReceptor(s: Structure, colorBy: Pick<ViewerColorBy, 'min' |
   // The whole model is classed at once: a strand of one chain can be paired with a strand of another.
   const stretches: { atoms: number[]; slot: number; first: number; nucleic: boolean }[] = [];
   const backbone: Backbone[] = [];
+  /** Where in `backbone` the residues of proteins are: a nucleotide has no N, C or O to class by, and must not thin out the test of a model that has them. */
+  const protein: number[] = [];
   let chainNumber = 0;
   for (const [, trace] of traces) {
     const slot = SLOT.CHAIN0 + (chainNumber % 4);
@@ -253,13 +255,18 @@ export function buildReceptor(s: Structure, colorBy: Pick<ViewerColorBy, 'min' |
       const joined = before !== undefined && vdistance(atomXyz(s, before), atomXyz(s, a)) <= (trace.nucleic ? NUCLEIC_BREAK : PROTEIN_BREAK);
       if (joined) stretches[stretches.length - 1]!.atoms.push(a);
       else stretches.push({ atoms: [a], slot, first: backbone.length, nucleic: trace.nucleic });
+      if (!trace.nucleic) protein.push(backbone.length);
       backbone.push(backboneOf(s, a, joined));
       b.mark(atomXyz(s, a), 0.4);
       b.pick(s.xyz[3 * a]!, s.xyz[3 * a + 1]!, s.xyz[3 * a + 2]!, 1.1, picked.length);
       picked.push({ kind: 'residue', atom: a });
     });
   }
-  const classes = assignSecondary(backbone);
+  // The model is classed by its protein alone; whatever else the trace runs through is a coil.
+  const classes = new Uint8Array(backbone.length).fill(COIL);
+  assignSecondary(protein.map((i) => backbone[i]!)).forEach((kind, k) => {
+    classes[protein[k]!] = kind;
+  });
   for (const { atoms, slot, first, nucleic } of stretches) {
     // The slot of a residue: the chain's tint, or the ramp colour of the value its C-alpha (or C4') carries.
     const slotOf = (i: number): number => (colorBy ? rampSlot(s.bfactor[atoms[i]!] ?? 0, colorBy.min, colorBy.max) : slot);

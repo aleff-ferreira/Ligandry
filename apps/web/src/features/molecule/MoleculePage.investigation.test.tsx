@@ -19,7 +19,7 @@ vi.mock('../../shared/shell', async (importOriginal) => ({
 }));
 
 interface StageProps {
-  contacts?: { pose: string; pairs: Array<{ residue: string; atom: string; ligandElement: string; ligandIndex: number; distance: number }>; spot?: string | null } | null;
+  contacts?: { pose: string; pairs: Array<{ residue: string; atom: string; ligandElement: string; ligandIndex: number; ligandAtom?: string; distance: number }>; spot?: string | null } | null;
   look?: { residue: string; nonce: number } | null;
   onResidueHover?: (residue: string | null) => void;
   onResidueClick?: (residue: string | null) => void;
@@ -71,11 +71,13 @@ function mount() {
     residues: [
       { chain: 'A', resname: 'LEU', resnum: 399, icode: null, min_distance_A: 3.31, atoms_within: 2, ligand_atoms: [1, 2] },
       { chain: 'A', resname: 'TYR', resnum: 110, icode: null, min_distance_A: 2.75, atoms_within: 2, ligand_atoms: [3] },
+      { chain: 'A', resname: 'ASP', resnum: 112, icode: null, min_distance_A: 3.4, atoms_within: 1, ligand_atoms: [21] },
     ],
     pairs: [
       pair('TYR', 110, 'OH', 'O3', 'O', 20, 2.75),
       pair('TYR', 110, 'CE1', 'C8', 'C', 7, 3.62),
       pair('LEU', 399, 'CD1', 'C2', 'C', 1, 3.31),
+      pair('ASP', 112, 'OD1', 'O4', 'O', 21, 3.4),
     ],
   } as never);
   const root = createRootRoute({ component: () => <Outlet /> });
@@ -133,9 +135,10 @@ describe('one 3D view for the whole page', () => {
     expect(pose).toBe('lig_a-1');
     expect(spot ?? null).toBeNull();
     expect(pairs).toEqual([
-      { residue: 'A:TYR110', atom: 'OH', ligandElement: 'O', ligandIndex: 20, distance: 2.75 },
-      { residue: 'A:TYR110', atom: 'CE1', ligandElement: 'C', ligandIndex: 7, distance: 3.62 },
-      { residue: 'A:LEU399', atom: 'CD1', ligandElement: 'C', ligandIndex: 1, distance: 3.31 },
+      { residue: 'A:TYR110', atom: 'OH', ligandElement: 'O', ligandIndex: 20, ligandAtom: 'O3', distance: 2.75 },
+      { residue: 'A:TYR110', atom: 'CE1', ligandElement: 'C', ligandIndex: 7, ligandAtom: 'C8', distance: 3.62 },
+      { residue: 'A:LEU399', atom: 'CD1', ligandElement: 'C', ligandIndex: 1, ligandAtom: 'C2', distance: 3.31 },
+      { residue: 'A:ASP112', atom: 'OD1', ligandElement: 'O', ligandIndex: 21, ligandAtom: 'O4', distance: 3.4 },
     ]);
   });
 });
@@ -211,7 +214,59 @@ describe('a residue in front of the person', () => {
     // The table lists every residue again, so its rows are new ones.
     expect(within(rowOf(container, 'A:TYR110')).getByRole('button', { name: 'A:TYR110' }).getAttribute('aria-pressed')).toBe('false');
     expect(stage.props.contacts?.spot ?? null).toBeNull();
-    expect(Array.from(container.querySelectorAll('[data-contact-row]')).map((r) => r.getAttribute('data-contact-row'))).toEqual(['A:LEU399', 'A:TYR110']);
+    expect(Array.from(container.querySelectorAll('[data-contact-row]')).map((r) => r.getAttribute('data-contact-row'))).toEqual(['A:LEU399', 'A:TYR110', 'A:ASP112']);
+  });
+
+  it('keeps the focus on the row the person was on when Enter picks it and the table narrows to that residue', async () => {
+    const { container } = await open();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('tab', { name: 'Contacts' }));
+    // The third row of the table: the narrowed table has a first row of that residue and no third of its own.
+    const button = within(rowOf(container, 'A:ASP112')).getByRole('button', { name: 'A:ASP112' });
+    button.focus();
+    await user.keyboard('{Enter}');
+    expect(stage.props.contacts?.spot).toBe('A:ASP112');
+    const focused = document.activeElement as HTMLElement;
+    expect(focused.isConnected, 'the button the person is on is still in the page').toBe(true);
+    expect(focused.textContent).toBe('A:ASP112');
+    expect(focused.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('lets go of a residue picked among the contacts of a cutoff that no longer has it: nothing is in front that no row says', async () => {
+    const { container, qc } = await open();
+    qc.setQueryData(poseContactsQuery(RUN, LIGAND, 'lig_a-1', 3.5).queryKey, {
+      pose_id: 'lig_a-1',
+      cutoff_A: 3.5,
+      residues: [{ chain: 'A', resname: 'LEU', resnum: 399, icode: null, min_distance_A: 3.31, atoms_within: 1, ligand_atoms: [1] }],
+      pairs: [pair('LEU', 399, 'CD1', 'C2', 'C', 1, 3.31)],
+    } as never);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('tab', { name: 'Contacts' }));
+    await user.click(within(rowOf(container, 'A:TYR110')).getByRole('button', { name: 'A:TYR110' }));
+    expect(stage.props.contacts?.spot).toBe('A:TYR110');
+    await user.click(screen.getByRole('button', { name: '3.5 Å' }));
+    expect(Array.from(container.querySelectorAll('[data-contact-row]')).map((r) => r.getAttribute('data-contact-row'))).toEqual(['A:LEU399']);
+    expect(stage.props.contacts?.spot ?? null, 'the view does not draw a residue thick that the table does not list').toBeNull();
+  });
+
+  it('does not carry a pick over to another molecule and back', async () => {
+    const { container, router, qc } = await open();
+    qc.setQueryData(resultQuery(RUN, 'lig_b').queryKey, { ligand: 'lig_b', status: 'done', smiles: 'CCN', scores: [], engines: {}, contacts: [] } as never);
+    qc.setQueryData(posesQuery(RUN, 'lig_b').queryKey, { ligand: 'lig_b', poses: [], engines: {} } as never);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('tab', { name: 'Contacts' }));
+    await user.click(within(rowOf(container, 'A:TYR110')).getByRole('button', { name: 'A:TYR110' }));
+    expect(stage.props.contacts?.spot).toBe('A:TYR110');
+    act(() => {
+      void router.navigate({ to: '/screens/$id/results/$ligand', params: { id: RUN, ligand: 'lig_b' } });
+    });
+    await screen.findByRole('heading', { name: 'lig_b' });
+    act(() => {
+      void router.navigate({ to: '/screens/$id/results/$ligand', params: { id: RUN, ligand: LIGAND } });
+    });
+    await screen.findByRole('heading', { name: LIGAND });
+    await waitFor(() => expect(stage.props.contacts).toBeTruthy());
+    expect(stage.props.contacts?.spot ?? null).toBeNull();
   });
 
   it('is picked in the view without the camera moving: the person put the camera where it is', async () => {
@@ -222,6 +277,6 @@ describe('a residue in front of the person', () => {
     expect(stage.props.look ?? null).toBeNull();
     expect(Array.from(container.querySelectorAll('[data-contact-row]')).map((r) => r.getAttribute('data-contact-row'))).toEqual(['A:LEU399']);
     act(() => stage.props.onResidueClick?.(null));
-    expect(container.querySelectorAll('[data-contact-row]')).toHaveLength(2);
+    expect(container.querySelectorAll('[data-contact-row]')).toHaveLength(3);
   });
 });

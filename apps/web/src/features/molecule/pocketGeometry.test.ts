@@ -1,7 +1,7 @@
 // The pocket map's geometry: the pose on its own plane, and the direction of each residue that touches it.
 import { describe, expect, it } from "vitest";
 import type { ViewerContact } from "../../shared/viewer";
-import { pocketGeometry, principalAxes } from "./pocketGeometry";
+import { clearestView, pocketGeometry, principalAxes } from "./pocketGeometry";
 
 /** A number in a column of fixed width, written by hand: number formatting for people lives in shared/lib/format. */
 const fixed = (x: number, width: number, decimals: number) => {
@@ -118,5 +118,16 @@ describe("the pose in its plane", () => {
     expect(pocketGeometry("ATOM  ", receptor(), pairs)).toBeNull();
     expect(pocketGeometry(POSE, "", pairs)).toBeNull();
     expect(pocketGeometry(sdf([["C", 0, 0, 0]], []), receptor(), [])).toBeNull();
+  });
+});
+
+describe("the view of a large molecule", () => {
+  it("is looked for in fewer directions the more atoms there are, so that a peptide never holds the page up", () => {
+    const atoms = Array.from({ length: 400 }, (_, i): [number, number, number] => [Math.cos(i * 0.7) * (5 + (i % 9)), Math.sin(i * 0.7) * (5 + (i % 7)), (i * 0.13) % 25]);
+    const started = performance.now();
+    const view = clearestView(atoms, [0, 0, 1]);
+    // 400 atoms in 400 directions took close to three seconds; the budget takes a tenth of a second of an idle machine.
+    expect(performance.now() - started).toBeLessThan(1200);
+    expect(Math.hypot(...view)).toBeCloseTo(1, 6);
   });
 });

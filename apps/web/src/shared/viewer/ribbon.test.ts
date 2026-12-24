@@ -212,6 +212,36 @@ describe('sweepRibbon', () => {
   });
 });
 
+describe('sweepRibbon with input it was not made for', () => {
+  const finite = (steps: [Frame, Frame][]): boolean => steps.flat().every((f) => [...f.at, ...f.side, ...f.along, f.width, f.thickness, f.widening, f.twist].every(Number.isFinite));
+
+  it('draws a residue the classes do not reach as a coil, which is round and slender: a class nobody gave is no band', () => {
+    const whole = sweep(helix(10), all(10, COIL));
+    const short = sweep(helix(10), all(4, COIL));
+    expect(short).toHaveLength(whole.length);
+    for (const [i, [f]] of short.entries()) expect(f.width, `step ${i}`).toBeCloseTo(whole[i]![0].width, 9);
+  });
+
+  it('leaves out a C-alpha written twice: a stretch with no direction has no frame to give', () => {
+    const doubled: Vec3[] = [...helix(6).flatMap((p): Vec3[] => [p, [...p] as Vec3])];
+    const steps = sweep(doubled, all(doubled.length, COIL));
+    expect(steps.length).toBeGreaterThan(0);
+    expect(finite(steps)).toBe(true);
+    expect(sweep(helix(6), all(6, COIL))).toHaveLength(steps.length);
+  });
+
+  it('names the colour of a residue by the residue it is, though one before it was left out', () => {
+    const doubled: Vec3[] = [helix(3)[0]!, [...helix(3)[0]!] as Vec3, helix(3)[1]!, helix(3)[2]!];
+    const out: number[] = [];
+    sweepRibbon(out, doubled, all(4, COIL), (i) => 100 + i, 4, 0);
+    const slots = new Set(stepsOf(out).map(([f]) => f.slot));
+    expect(slots.has(100)).toBe(true);
+    expect(slots.has(101), 'the written-twice residue has no colour of its own').toBe(false);
+    expect(slots.has(102)).toBe(true);
+    expect(slots.has(103)).toBe(true);
+  });
+});
+
 describe('the ribbon of a receptor', () => {
   const lines = (chain: string, from: number, to: number): string[] =>
     helixRecords(chain, 1, 1, 20, [0, 0, 0]).lines.filter((line) => Number(line.slice(22, 26)) >= from && Number(line.slice(22, 26)) <= to);

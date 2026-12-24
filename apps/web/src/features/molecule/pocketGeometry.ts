@@ -70,6 +70,11 @@ function directions(count: number): V[] {
   });
 }
 
+/** The directions the map's view is looked for in: at most, at least, and as many as a budget of pairs of atoms allows (about a tenth of a second). */
+const MOST_VIEWS = 400;
+const LEAST_VIEWS = 24;
+const PAIR_BUDGET = 3_000_000;
+
 /**
  * The direction to look at a pose along, so that its atoms lie least on top of each other. Every pair of atoms is judged by what is left of
  * its distance in the picture: a bond seen end-on, or a ring seen edge-on, is a pair whose atoms fall together. The plane the pose extends
@@ -78,6 +83,8 @@ function directions(count: number): V[] {
  */
 export function clearestView(atoms: readonly V[], flat: V): V {
   const n = atoms.length;
+  // Every direction costs every pair of atoms: a big molecule (a peptide) is looked at from fewer directions, so that the page is never held up.
+  const views = Math.max(LEAST_VIEWS, Math.min(MOST_VIEWS, 40 + 6 * n, Math.floor(PAIR_BUDGET / Math.max(1, (n * (n - 1)) / 2))));
   const aside = (d: V): [V, V] => {
     const helper: V = Math.abs(d[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
     const u = norm(cross(d, helper));
@@ -100,7 +107,7 @@ export function clearestView(atoms: readonly V[], flat: V): V {
   };
   let best = flat;
   let least = cost(flat);
-  for (const d of directions(Math.min(400, 40 + 6 * n))) {
+  for (const d of directions(views)) {
     const c = cost(d);
     if (c < least - 1e-9) {
       least = c;

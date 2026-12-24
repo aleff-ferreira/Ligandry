@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { lookAt, transform, vadd, vcross, vdistance, vdot, vlength, vnormalize, vscale, type Mat4 } from '../math';
 import type { Vec3 } from '../types';
+import { SHADING } from '../gl/shaders';
 import bench from './bench.wgsl?raw';
 import { enough, FIRST, KEY, KEY_RADIUS, lampOf, sampleOf, SET, SETTLED, SKY, SKY_LEAN, type Lamp, type Sphere } from './light';
 
@@ -160,5 +161,16 @@ describe('lampOf', () => {
       const [x2, y2] = at(lamp.toMap, vadd(at(eye, seen.center), aside));
       expect(Math.hypot(x2 - x, y2 - y) * size).toBeCloseTo(1, 1);
     }
+  });
+});
+
+describe('the highlight of the key', () => {
+  // `microfacet` of the WGSL carries the cosine and leaves the 1/pi of the distribution out (a2 over d squared is pi times it); the
+  // shade then scales it by pi once more. The GLSL writes the same product in one line, and must end with the same factor: the two
+  // renderers show one highlight, and only the one with the pi was ever judged by eye.
+  it('is scaled by pi in the WGSL and in the GLSL, as one product', () => {
+    expect(bench).toMatch(/gloss = microfacet\(n,v,l,a2,f0\)\*PI\*keyShare\*shadow;/);
+    expect(SHADING).toMatch(/vec3 gloss = .*\* \(1\.0 - uAmbient\) \* step\(0\.0, nl\) \* key \* PI;/);
+    expect(SHADING).toMatch(/const float PI = 3\.14159265;/);
   });
 });

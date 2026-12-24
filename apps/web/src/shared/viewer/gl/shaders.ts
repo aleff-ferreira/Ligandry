@@ -42,6 +42,7 @@ uniform sampler2DShadow uKeyMap;
 uniform mat4 uToKey;
 uniform float uTexel;
 
+const float PI = 3.14159265;
 const float SATIN = 0.0;
 const float ENAMEL = 1.0;
 const float METAL = 2.0;
@@ -95,7 +96,7 @@ vec3 shade(vec3 colour, float kind, vec3 p, vec3 n) {
   float lit = saturate(nl);
   float d = (a2 - 1.0) * nh * nh + 1.0;
   float g = 0.5 / (lit * sqrt(nv * nv * (1.0 - a2) + a2) + max(nv, 0.02) * sqrt(lit * lit * (1.0 - a2) + a2) + 1e-5);
-  vec3 gloss = (f0 + (1.0 - f0) * pow(1.0 - saturate(dot(v, h)), 5.0)) * g * a2 / (d * d) * (1.0 - uAmbient) * step(0.0, nl) * key;
+  vec3 gloss = (f0 + (1.0 - f0) * pow(1.0 - saturate(dot(v, h)), 5.0)) * g * a2 / (d * d) * (1.0 - uAmbient) * step(0.0, nl) * key * PI;
   vec3 fresnel = f0 + (max(vec3(1.0 - rough * 3.2), f0) - f0) * pow(1.0 - nv, 5.0);
   gloss += fresnel * uAmbient * (1.0 + LEAN * dot(reflect(-v, n), SKY)) / (1.0 + LEAN * 0.6666667);
   vec3 body = kind == METAL ? vec3(0.0) : base * (1.0 - 0.6 * fresnel);
