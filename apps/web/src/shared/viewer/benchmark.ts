@@ -46,13 +46,16 @@ function syntheticDrawer(gl: WebGL2RenderingContext) {
   const protein = parseStructure(syntheticProteinPdb());
   const centre: [number, number, number] = [protein.bounds!.center[0], protein.bounds!.center[1], protein.bounds!.center[2]];
   const ligand = parseStructure(demoLigandPdb(centre));
-  const receptor = buildReceptor(protein);
+  // What the viewer would draw in this browser: on a software rasteriser it builds a lighter ribbon and leaves out, for a frame in motion, what only
+  // the eye at rest asks for. The test scene is made the same way, so the number the Doctor reports is the cost of the view as this browser has it.
+  const soft = readRendererInfo(gl).software;
+  const receptor = buildReceptor(protein, null, soft);
   const pose = buildPose(ligand, 'test', LAYER.POSE, SLOT.CARBON_POSE);
   const selected = selectPocket(protein, { ligand: ligand.xyz, box: null });
   const pocket = buildPocket(protein, selected.residues);
   const box: ViewerBox = { center: centre, size: [20, 18, 22] };
 
-  const renderer = new Renderer(gl);
+  const renderer = new Renderer(gl, soft);
   renderer.setPart('receptor', receptor.part);
   renderer.setPart('pocket', pocket);
   renderer.setPart('pose', pose.part);
