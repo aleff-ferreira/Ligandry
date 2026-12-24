@@ -58,6 +58,18 @@ test.describe('the molecule page as one investigation', () => {
     await expect(page.locator('[data-viewer-stage]')).toHaveAttribute('data-gl', 'ready');
   });
 
+  test('stepping to the next molecule keeps the same 3D view, and its camera, while the numbers of the next one come', async ({ page }) => {
+    await open(page);
+    await page.evaluate(() => {
+      (window as unknown as { __stage: Element | null }).__stage = document.querySelector('[data-viewer-stage]');
+    });
+    await page.getByRole('button', { name: /^Next/ }).first().click();
+    await expect(page.getByRole('heading', { name: 'nifurtimox' })).toBeVisible();
+    await expect(page.locator('[data-viewer-stage][data-gl="ready"]')).toBeVisible();
+    const same = await page.evaluate(() => (window as unknown as { __stage: Element | null }).__stage === document.querySelector('[data-viewer-stage]'));
+    expect(same, 'the canvas, the context and the camera are the same ones').toBe(true);
+  });
+
   test('a residue picked in the table is in front in the map and in the view, and the view says its contact', async ({ page }) => {
     await open(page);
     await page.getByRole('tab', { name: 'Contacts' }).click();

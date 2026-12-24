@@ -51,9 +51,14 @@ const pair = (resname: string, resnum: number, atom: string, ligand: string, ele
 
 function mount() {
   window.scrollTo = (() => undefined) as typeof window.scrollTo;
+  // The files of the molecule never come in this file: what is under test is what the page does with what it has.
+  vi.stubGlobal('fetch', () => new Promise(() => undefined));
+  // The view of the test before this one was taken out of the page after its test, not before: count from here.
+  stage.mounts = 0;
+  stage.unmounts = 0;
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, refetchOnMount: false, refetchOnWindowFocus: false } } });
   qc.setQueryData(runQuery(RUN).queryKey, { id: RUN, name: 'Investigation', status: 'finished' } as never);
-  qc.setQueryData(resultsQuery(RUN, { q: undefined }).queryKey, { columns: [], rows: [{ ligand: LIGAND, rank: 1, status: 'done' }], total: 1 } as never);
+  qc.setQueryData(resultsQuery(RUN, { q: undefined }).queryKey, { columns: [], rows: [{ ligand: LIGAND, rank: 1, status: 'done' }, { ligand: 'lig_b', rank: 2, status: 'done' }], total: 2 } as never);
   qc.setQueryData(resultQuery(RUN, LIGAND).queryKey, { ligand: LIGAND, status: 'done', smiles: 'CCO', scores: [], engines: {}, contacts: [] } as never);
   qc.setQueryData(posesQuery(RUN, LIGAND).queryKey, {
     ligand: LIGAND,
@@ -86,10 +91,11 @@ function mount() {
       </TooltipProvider>
     </QueryClientProvider>,
   );
-  return { ...view, router };
+  return { ...view, router, qc };
 }
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   stage.props = null as unknown as StageProps;
   stage.mounts = 0;
   stage.unmounts = 0;
@@ -131,6 +137,29 @@ describe('one 3D view for the whole page', () => {
       { residue: 'A:TYR110', atom: 'CE1', ligandElement: 'C', ligandIndex: 7, distance: 3.62 },
       { residue: 'A:LEU399', atom: 'CD1', ligandElement: 'C', ligandIndex: 1, distance: 3.31 },
     ]);
+  });
+});
+
+describe('stepping to the next molecule', () => {
+  it('keeps the view while the numbers of the next molecule are on their way, and the view is the same one when they come', async () => {
+    const { container, router, qc } = await open();
+    const first = container.querySelector('[data-viewer-stub]');
+    expect(first).not.toBeNull();
+    act(() => {
+      void router.navigate({ to: '/screens/$id/results/$ligand', params: { id: RUN, ligand: 'lig_b' } });
+    });
+    // lig_b has nothing yet: its name, a skeleton where its numbers will be, and the view.
+    expect(await screen.findByRole('heading', { name: 'lig_b' })).toBeTruthy();
+    expect(container.querySelector('[data-molecule-scores]')).toBeNull();
+    expect(container.querySelector('[data-viewer-stub]'), 'the very same view').toBe(first);
+    expect([stage.mounts, stage.unmounts]).toEqual([1, 0]);
+    act(() => {
+      qc.setQueryData(resultQuery(RUN, 'lig_b').queryKey, { ligand: 'lig_b', status: 'done', smiles: 'CCN', scores: [], engines: {}, contacts: [] } as never);
+      qc.setQueryData(posesQuery(RUN, 'lig_b').queryKey, { ligand: 'lig_b', poses: [], engines: {} } as never);
+    });
+    await waitFor(() => expect(container.querySelector('[data-molecule-scores]')).not.toBeNull());
+    expect(container.querySelector('[data-viewer-stub]')).toBe(first);
+    expect([stage.mounts, stage.unmounts]).toEqual([1, 0]);
   });
 });
 

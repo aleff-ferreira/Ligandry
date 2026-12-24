@@ -516,10 +516,11 @@ function Molecule({ id, ligand }: { id: string; ligand: string }) {
     return (
       <div className="content-gutter mx-auto w-full max-w-[var(--layout-content-max)] space-y-6 py-6" data-molecule-detail={ligand}>
         <span className="sr-only">MOLECULE</span>
+        {/* The view is the second child here as it is in the page itself: React keeps it, and its canvas, when the numbers come. */}
+        {stage}
         <h1 className="page-title">{ligand}</h1>
         <Skeleton lines={6} label={copy("ui.state.loading")} />
         {stageOn.current ? <StageSlot host={stageHost} /> : null}
-        {stage}
       </div>
     );
   }

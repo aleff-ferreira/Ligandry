@@ -7,21 +7,24 @@ const assets = [...shell.matchAll(/(?:src|href)="\/?(assets\/[^"]+\.(?:js|css))"
 const shellFiles = (extension) => assets.filter((p) => p.endsWith(extension)).map((p) => resolve(root, p));
 export default [
   {
+    // 7.65 kB on 2026-12-23, 5.53 kB before: the finer surface around the pocket (a region of the grid, a depth field, the depth below the surface for the clear section). The limit was 7 kB.
     name: 'Probe surface worker and graphics layer, on demand',
     path: [resolve(root, 'assets/probe.worker-*.js'), resolve(root, 'assets/probe-layer-*.js')],
-    limit: '7 KB',
+    limit: '7.8 KB',
     gzip: true,
   },
-  { name: 'WebGPU optics and shaders, lazy', path: resolve(root, 'assets/spectrometer-*.js'), limit: '12 KB', gzip: true },
+  // 17.18 kB on 2026-12-23, 11.62 kB before: the light (key and sky accumulated over 136 pictures, a shadow map from each), the ribbon swept in the vertex stage, the
+  // visibility bitmask, the clear section with its depth lines, the contact dots, the engraved stage. Shader text is compacted at build time. The limit was 12 kB.
+  { name: 'WebGPU optics and shaders, lazy', path: resolve(root, 'assets/spectrometer-*.js'), limit: '17.4 KB', gzip: true },
   { name: 'Shell JavaScript loaded on first paint', path: shellFiles('.js'), limit: '260 KB', gzip: true },
   { name: 'Shell CSS', path: shellFiles('.css'), limit: '40 KB', gzip: true },
   {
-    "name": "the 3D viewer's WebGL layer, loaded only when a viewer opens (UX_SPEC 6.5, 9.2): the controller and the renderer chunk it shares with the Doctor's drawing test (the test's own chunk, benchmark-*, loads only on the Doctor); measured 31.49 KB gzip on 2026-12-18 with the frame governor, 29.91 KB before it",
+    "name": "the 3D viewer's WebGL layer, loaded only when a viewer opens (UX_SPEC 6.5, 9.2): the controller and the renderer chunk it shares with the Doctor's drawing test (the test's own chunk, benchmark-*, loads only on the Doctor); measured 34.35 kB gzip on 2026-12-23 with the ribbon, the light, the contacts and the software tier (31.49 kB on 2026-12-18 with the frame governor, 29.91 kB before it)",
     "path": [
       resolve(root, 'assets/webgl-viewer-*.js'),
       resolve(root, 'assets/renderer-*.js')
     ],
-    "limit": "31.5 KB",
+    "limit": "34.7 KB",
     "gzip": true
   },
   {
