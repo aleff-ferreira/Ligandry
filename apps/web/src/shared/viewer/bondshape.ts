@@ -63,13 +63,17 @@ export interface Length {
   end: 0 | 1 | null;
 }
 
+/** The cosine of the widest a neck is let to open round its atom, 50 degrees from the bond: wider reads as a trumpet, not as a join. */
+const REACH_FLOOR = Math.cos((50 * Math.PI) / 180);
+
 /**
  * How far round its atom a neck may reach without running into the neck of another bond: the cosine of half the smallest
- * angle between the bonds of the atom, whose unit directions are `directions`. Necks that never meet leave no crease in the
- * light on the atom. A lone bond opens as wide as it likes; bonds closer than a right angle do meet.
+ * angle between the bonds of the atom, whose unit directions are `directions`, and never wider than `REACH_FLOOR` allows.
+ * Necks that never meet leave no crease in the light on the atom. A lone bond, and bonds at a wide angle, open to 50
+ * degrees; bonds nearer than 100 degrees stop half way between them; bonds closer than a right angle do meet.
  */
 export function neckRoom(directions: Vec3[]): number {
-  let room = 0.42;
+  let room = REACH_FLOOR;
   for (let i = 1; i < directions.length; i += 1) {
     for (let j = 0; j < i; j += 1) room = Math.max(room, Math.sqrt(Math.max(0, 1 + vdot(directions[i]!, directions[j]!)) / 2));
   }

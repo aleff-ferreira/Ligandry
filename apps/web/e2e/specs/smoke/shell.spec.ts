@@ -5,6 +5,8 @@ import { main, open, signIn } from '../../helpers';
 
 test.describe('shell', () => {
   test('every route of 2.3 renders its screen inside the shell', async ({ page }) => {
+    // It visits every route in turn, each loading its own chunks: 47 s on a busy machine (load 40 to 70) and over the 60 s of an ordinary test at load 100, so it gets three times as long.
+    test.slow();
     await signIn(page, '/', { state: 'screens' });
     const routes: [string, string][] = [
       ['/examples', 'Examples'],

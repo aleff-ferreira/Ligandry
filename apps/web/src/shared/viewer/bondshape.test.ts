@@ -69,20 +69,28 @@ describe('neckRoom', () => {
   /** How far round the atom a neck may reach, in degrees from its bond, where the atom has bonds in these directions. */
   const reach = (...bonds: number[]): number => (Math.acos(neckRoom(bonds.map(at))) * 180) / Math.PI;
 
-  it('lets the neck of a lone bond open wide, and those of two bonds in line as wide', () => {
-    expect(reach(0)).toBeGreaterThan(60);
+  it('opens the neck of a lone bond to 50 degrees and no wider, and those of two bonds in line as far', () => {
+    expect(reach(0)).toBeCloseTo(50, 6);
     expect(reach(0, 180)).toBe(reach(0));
     expect(reach()).toBe(reach(0));
   });
 
-  it('stops a neck half way to the next bond, so that two never run into each other', () => {
-    expect(reach(0, 120)).toBeCloseTo(60, 6);
-    expect(reach(0, 109.5)).toBeCloseTo(54.75, 6);
-    expect(reach(0, 120, 240)).toBeCloseTo(60, 6);
+  it('opens no neck wider than 50 degrees where there is room for more: a join, not a trumpet', () => {
+    expect(reach(0, 120)).toBeCloseTo(50, 6);
+    expect(reach(0, 109.5)).toBeCloseTo(50, 6);
+    expect(reach(0, 120, 240)).toBeCloseTo(50, 6);
+  });
+
+  it('stops a neck half way to the next bond where the bonds are nearer than 100 degrees, so that two never run into each other', () => {
+    expect(reach(0, 98)).toBeCloseTo(49, 6);
+    expect(reach(0, 90)).toBeCloseTo(45, 6);
   });
 
   it('goes by the closest two bonds of the atom', () => {
+    // 120 and 220 are 100 degrees apart, 120 and 215 are 95, 120 and 210 are 90 (and 0 is 140 or more from all three).
     expect(reach(0, 120, 220)).toBeCloseTo(50, 6);
+    expect(reach(0, 120, 215)).toBeCloseTo(47.5, 6);
+    expect(reach(0, 120, 210)).toBeCloseTo(45, 6);
   });
 
   it('narrows no neck any further for the tight angles of a small ring', () => {

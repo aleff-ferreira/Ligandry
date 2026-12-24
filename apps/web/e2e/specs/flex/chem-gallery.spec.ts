@@ -3,7 +3,7 @@
 import { expect, test } from '@playwright/test';
 import { expectNoSeriousAxeViolations } from '../../helpers';
 
-const ENTRIES = ['MoleculeDrawing', 'BondList', 'FlexBadge', 'FlexHeadline', 'RigidAcknowledgement', 'FreezeAssistant', 'FlexAuditPanel'] as const;
+const ENTRIES = ['MoleculeDrawing', 'BondList', 'FlexBadge', 'FlexHeadline', 'RigidAcknowledgement', 'FreezeAssistant', 'FlexAuditPanel', 'PocketDiagram2D'] as const;
 
 interface ManifestEntry {
   id: string;
@@ -11,7 +11,7 @@ interface ManifestEntry {
   states: string[];
 }
 
-test('the seven chemistry components are in the gallery, each with its states @gallery', async ({ page }) => {
+test('the eight chemistry components are in the gallery, each with its states @gallery', async ({ page }) => {
   await page.goto('/__gallery');
   const manifest = await page.evaluate(() => (window as unknown as { __ligandryGallery?: ManifestEntry[] }).__ligandryGallery ?? []);
   const mine = manifest.filter((e) => e.owner === 'W7').map((e) => e.id);
