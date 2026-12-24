@@ -17,6 +17,9 @@ async function manifest(page: Page): Promise<ManifestEntry[]> {
 }
 
 test('every entry is listed, has states and renders @gallery', async ({ page }) => {
+  // It waits for the dev server to compile every entry's modules on first use: 48 s on the baseline and 55 s on this branch at a load
+  // of 75 on the machine, against the 60 s of an ordinary test, so it gets three times as long.
+  test.slow();
   await page.goto('/__gallery');
   const entries = await manifest(page);
   expect(entries.length).toBeGreaterThan(20);
