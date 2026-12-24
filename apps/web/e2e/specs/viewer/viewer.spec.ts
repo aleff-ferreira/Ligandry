@@ -293,11 +293,15 @@ test.describe('the 3D viewer', () => {
   });
 
   test('toggling the surface draws dots, and the toggle says it is on', async ({ page }) => {
+    await countFramesAsked(page);
     await openPocket(page);
     const before = await inkOf(page);
     await page.getByRole('button', { name: 'Surface' }).click();
     await expect(page.getByRole('button', { name: 'Surface' })).toHaveAttribute('aria-pressed', 'true');
-    await expect.poll(async () => (await inkOf(page)).edges, { timeout: 60_000 }).toBeGreaterThan(before.edges * 1.05);
+    // The surface fades in over some twenty frames. A page that draws them in software takes a second or two for each, and a screenshot
+    // waits for frames of its own: it looks once the viewer is at rest, and does not ask for a picture of a stage that is still drawing.
+    await atRest(page);
+    await expect.poll(async () => (await inkOf(page)).edges, { timeout: 30_000 }).toBeGreaterThan(before.edges * 1.05);
     await page.getByText('van der Waals', { exact: true }).click();
     await expect(page.getByText('Heavy atoms at their van der Waals radii.', { exact: false })).toBeVisible();
     await page.getByText('Contact dots', { exact: true }).click();
