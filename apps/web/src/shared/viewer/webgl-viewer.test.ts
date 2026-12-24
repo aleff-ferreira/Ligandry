@@ -3,8 +3,11 @@
 // gives back to the page. What only a real context can show (an image target the GPU cannot make, a context the browser takes
 // away) is left to the browser specs in e2e/specs/viewer. Time is faked, so a fade runs in frames this file steps by hand.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { demoLigandPdb, demoReceptorPdb } from './fixtures';
+import { DEMO_BOX, demoLigandPdb, demoReceptorPdb } from './fixtures';
 import { Pacer, pacers } from './pacing';
+import { atomAt, parseStructure } from './structure';
+import { formatDecimal } from '../lib';
+import { vdistance } from './math';
 import { createGlViewer } from './webgl-viewer';
 import type { GlViewer, StageElements, StageInput, ViewerPoseOverlay } from './types';
 
@@ -16,6 +19,8 @@ const gpu = vi.hoisted(() => ({
   /** The renderer cannot be made (a shader that does not compile, a driver that refuses): its constructor throws, as the real one does. */
   failConstruct: false,
   failProbe: false,
+  /** The GPU has room for the whole probe surface and not for the finer one beside it. */
+  failFiner: false,
   /** Every frame the renderer was asked for: its pixels, and whether it was the settled picture. */
   draws: [] as { width: number; height: number; refined: boolean }[],
   /** How long the GPU says a frame in motion of so many pixels took (null: it says nothing). */
@@ -40,7 +45,7 @@ vi.mock('./gl/renderer', () => ({
       else gpu.parts.delete(id);
     }
     setProbe(mesh: unknown): void {
-      if (mesh && gpu.failProbe) throw new Error('Mesh allocation failed');
+      if (mesh && (gpu.failProbe || (gpu.failFiner && (mesh as { fine?: object }).fine))) throw new Error('Mesh allocation failed');
       this.setPart('probe', mesh);
     }
     setDots(): void {}
@@ -74,6 +79,8 @@ interface Stage {
   host: HTMLElement;
   canvas: HTMLCanvasElement;
   tooltip: HTMLElement;
+  /** The label on the contact of the residue in front. */
+  contact: HTMLElement;
   hooks: { onBoxCommit: ReturnType<typeof vi.fn>; onLifecycle: ReturnType<typeof vi.fn>; onInfo: ReturnType<typeof vi.fn>; onSurface: ReturnType<typeof vi.fn>; onAnnounce: ReturnType<typeof vi.fn>; onHandleSelect: ReturnType<typeof vi.fn>; onRenderer: ReturnType<typeof vi.fn> };
   /** The sentences the live region was given, in order. */
   said: () => string[];
@@ -119,6 +126,7 @@ function makeStage(width = 800, height = 600): Stage {
   const span = () => document.createElement('span');
   const svg = (tag: 'line' | 'text') => document.createElementNS('http://www.w3.org/2000/svg', tag);
   const tooltip = span();
+  const contact = span();
   const elements = {
     host,
     swatchRoot: host,
@@ -129,10 +137,11 @@ function makeStage(width = 800, height = 600): Stage {
     triad: { x: { line: svg('line'), label: svg('text') }, y: { line: svg('line'), label: svg('text') }, z: { line: svg('line'), label: svg('text') } },
     hud: span(),
     tooltip,
+    contact,
   } as unknown as StageElements;
   const hooks = { onBoxCommit: vi.fn(), onLifecycle: vi.fn(), onInfo: vi.fn(), onSurface: vi.fn(), onAnnounce: vi.fn(), onHandleSelect: vi.fn(), onRenderer: vi.fn() };
   const viewer = createGlViewer({ elements, hooks });
-  return { viewer, host, canvas, tooltip, hooks, said: () => hooks.onAnnounce.mock.calls.map((call) => String(call[0])) };
+  return { viewer, host, canvas, tooltip, contact, hooks, said: () => hooks.onAnnounce.mock.calls.map((call) => String(call[0])) };
 }
 
 const input = (poses: ViewerPoseOverlay[], extra: Partial<StageInput> = {}): StageInput => ({
@@ -158,6 +167,7 @@ beforeEach(() => {
   gpu.failImage = false;
   gpu.failConstruct = false;
   gpu.failProbe = false;
+  gpu.failFiner = false;
   gpu.draws.length = 0;
   gpu.cost = null;
   gpu.bench = null;
@@ -759,5 +769,221 @@ describe('probe surface lifetime', () => {
     expect(WorkerDouble.requests[1]!.terminate).toHaveBeenCalledOnce();
     expect(hooks.onSurface).not.toHaveBeenCalled();
     expect(gpu.parts.has('probe')).toBe(false);
+  });
+
+  describe('the finer surface around the pocket', () => {
+    const whole = { ...mesh, spacing: 0.64 };
+    const finer = { ...mesh, vertices: Float32Array.of(0, 0, 1.1, 0, 0, 1), spacing: 0.2 };
+    const pose = (structureText = LIGAND): ViewerPoseOverlay[] => [{ id: OPAQUE_ID, label: 'rank 1', structureText }];
+    const done = (extra: object = {}) => ({ state: 'done', fraction: 1, spacing: 0.64, ...extra });
+    /** A viewer with the whole surface on show. */
+    const surfaced = async (poses = pose(), extra: Partial<StageInput> = {}, shown = whole) => {
+      const stage = makeStage();
+      stage.viewer.update(input(poses, { ...projection, ...extra }));
+      expect(WorkerDouble.requests).toHaveLength(1);
+      await WorkerDouble.requests[0]!.onmessage?.({ data: { mesh: shown } });
+      return stage;
+    };
+
+    it('is asked for once, around the pose, when the whole one is on show', async () => {
+      const { viewer, hooks } = await surfaced();
+      expect(hooks.onSurface).toHaveBeenLastCalledWith(done());
+      expect(WorkerDouble.requests).toHaveLength(2);
+      const [first, second] = WorkerDouble.requests.map((w) => w.postMessage.mock.calls);
+      expect(second).toHaveLength(1);
+      const { xyz, z, region } = second![0]![0] as { xyz: Float32Array; z: Uint8Array; region: { center: number[]; radius: number } };
+      expect({ xyz, z }).toEqual(first![0]![0]);
+      expect(region.radius).toBe(16);
+      const atoms = parseStructure(LIGAND);
+      region.center.forEach((x, axis) => expect(x).toBeCloseTo(atoms.xyz.filter((_, i) => i % 3 === axis).reduce((sum, v) => sum + v, 0) / atoms.count, 4));
+      viewer.update(input(pose(), projection));
+      expect(WorkerDouble.requests).toHaveLength(2);
+      viewer.dispose();
+    });
+
+    it('is worked out around the box where there is no pose', async () => {
+      const { viewer } = await surfaced([], { box: DEMO_BOX });
+      expect(WorkerDouble.requests).toHaveLength(2);
+      expect(WorkerDouble.requests[1]!.postMessage.mock.calls[0]![0].region).toEqual({ center: DEMO_BOX.center, radius: 16 });
+      viewer.dispose();
+    });
+
+    it('is drawn with the whole one, and the page is told how fine it is', async () => {
+      const { viewer, hooks } = await surfaced();
+      const worker = WorkerDouble.requests[1]!;
+      hooks.onSurface.mockClear();
+      await worker.onmessage?.({ data: { fraction: 0.5 } });
+      expect(hooks.onSurface, 'the whole surface is on show, so nothing is in the making').not.toHaveBeenCalled();
+      await worker.onmessage?.({ data: { mesh: finer } });
+      expect(hooks.onSurface.mock.calls).toEqual([[done({ fine: 0.2 })]]);
+      expect(gpu.parts.get('probe')).toMatchObject({ ...whole, fine: finer });
+      expect(worker.terminate).toHaveBeenCalledOnce();
+      viewer.dispose();
+    });
+
+    it('is there after a context loss, also when it arrives in the meantime', async () => {
+      const { viewer, canvas } = await surfaced();
+      canvas.dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
+      gpu.parts.clear();
+      await WorkerDouble.requests[1]!.onmessage?.({ data: { mesh: finer } });
+      canvas.dispatchEvent(new Event('webglcontextrestored'));
+      expect(gpu.parts.get('probe')).toMatchObject({ ...whole, fine: finer });
+      expect(WorkerDouble.requests).toHaveLength(2);
+      viewer.dispose();
+    });
+
+    it('leaves the whole one as it is when it cannot be worked out', async () => {
+      for (const fail of [(w: WorkerDouble) => w.onmessage?.({ data: { mesh: null } }), (w: WorkerDouble) => w.onerror?.()]) {
+        WorkerDouble.requests = [];
+        const { viewer, hooks } = await surfaced();
+        const shown = gpu.parts.get('probe');
+        await fail(WorkerDouble.requests[1]!);
+        expect(hooks.onSurface).toHaveBeenLastCalledWith(done());
+        expect(gpu.parts.get('probe')).toBe(shown);
+        viewer.dispose();
+      }
+    });
+
+    it('gives way to the whole one alone when the GPU has no room for both', async () => {
+      const { viewer, hooks } = await surfaced();
+      gpu.failFiner = true;
+      await WorkerDouble.requests[1]!.onmessage?.({ data: { mesh: finer } });
+      expect(hooks.onSurface).toHaveBeenLastCalledWith(done());
+      expect(gpu.parts.get('probe')).toMatchObject({ ...whole, fine: undefined });
+      viewer.dispose();
+    });
+
+    it('is given up with the surface, the protein or the viewer, and a late answer changes nothing', async () => {
+      const ends: ((stage: Stage) => void)[] = [
+        ({ viewer }) => viewer.update(input(pose())),
+        ({ viewer }) => viewer.update(input(pose(), { ...projection, structureText: LIGAND_ELSEWHERE })),
+        ({ viewer }) => viewer.dispose(),
+      ];
+      for (const end of ends) {
+        WorkerDouble.requests = [];
+        const stage = await surfaced();
+        const worker = WorkerDouble.requests[1]!;
+        end(stage);
+        expect(worker.terminate).toHaveBeenCalled();
+        stage.hooks.onSurface.mockClear();
+        gpu.log.length = 0;
+        await worker.onmessage?.({ data: { mesh: finer } });
+        expect(stage.hooks.onSurface).not.toHaveBeenCalled();
+        expect(gpu.log).toEqual([]);
+        stage.viewer.dispose();
+      }
+    });
+
+    it('is not asked for where the whole one is fine enough', async () => {
+      const { viewer } = await surfaced(pose(), {}, { ...mesh, spacing: 0.28 });
+      expect(WorkerDouble.requests).toHaveLength(1);
+      viewer.dispose();
+    });
+
+    it('waits for a pocket to look at', async () => {
+      const { viewer } = await surfaced([]);
+      expect(WorkerDouble.requests).toHaveLength(1);
+      viewer.update(input(pose(), projection));
+      expect(WorkerDouble.requests).toHaveLength(2);
+      viewer.dispose();
+    });
+
+    it('is asked for again when the pose is far from the last one, and only then', async () => {
+      const { viewer, hooks } = await surfaced();
+      viewer.update(input(pose(LIGAND_ELSEWHERE), projection));
+      expect(WorkerDouble.requests, 'six angstroms away is still in the ball').toHaveLength(2);
+      viewer.update(input(pose(demoLigandPdb([6.5, 0, 6])), projection));
+      expect(WorkerDouble.requests).toHaveLength(3);
+      const [, old, next] = WorkerDouble.requests;
+      expect(old!.terminate).toHaveBeenCalledOnce();
+      await old!.onmessage?.({ data: { mesh: finer } });
+      expect(hooks.onSurface).toHaveBeenLastCalledWith(done());
+      await next!.onmessage?.({ data: { mesh: finer } });
+      expect(hooks.onSurface).toHaveBeenLastCalledWith(done({ fine: 0.2 }));
+      viewer.dispose();
+    });
+  });
+});
+
+describe('the contacts of the pose on show', () => {
+  const pose = (): ViewerPoseOverlay[] => [{ id: 'p1', label: 'Pose 1', structureText: LIGAND }];
+  const receptor = parseStructure(RECEPTOR);
+  const ligand = parseStructure(LIGAND);
+  const zinc = receptor.names.indexOf('ZN');
+  const oxygen = ligand.names.indexOf('O1');
+  const apart = Math.round(vdistance(atomAt(receptor, zinc), atomAt(ligand, oxygen)) * 100) / 100;
+  const agreeing = { residue: 'A:ZN100', atom: 'ZN', ligandElement: 'O', ligandIndex: oxygen, distance: apart };
+  const disagreeing = { ...agreeing, distance: apart + 0.4 };
+  const lines = () => gpu.parts.get('contacts') as { cylinderCount: number; cylinders: Float32Array } | undefined;
+
+  it('draws a pair as dashes when the files agree with its distance, and a pair they do not agree with not at all', () => {
+    const only = makeStage();
+    only.viewer.update(input(pose(), { contacts: { pose: 'p1', pairs: [agreeing] } }));
+    const dashes = lines()!.cylinderCount;
+    expect(dashes).toBeGreaterThanOrEqual(3);
+    expect(gpu.parts.has('spot')).toBe(false);
+    only.viewer.dispose();
+    gpu.parts.clear();
+    const both = makeStage();
+    both.viewer.update(input(pose(), { contacts: { pose: 'p1', pairs: [agreeing, disagreeing] } }));
+    expect(lines()!.cylinderCount).toBe(dashes);
+    both.viewer.dispose();
+    gpu.parts.clear();
+    const wrong = makeStage();
+    wrong.viewer.update(input(pose(), { contacts: { pose: 'p1', pairs: [disagreeing] } }));
+    expect(lines()).toBeUndefined();
+    wrong.viewer.dispose();
+  });
+
+  it('draws the residue in front again, thicker, and says its contact on a label that rides on the line', () => {
+    const { viewer, contact } = makeStage();
+    viewer.update(input(pose(), { contacts: { pose: 'p1', pairs: [agreeing, { ...agreeing, distance: apart + 0.01 }], spot: null } }));
+    frames(400);
+    expect(contact.hidden).not.toBe(false);
+    const thin = lines()!.cylinders[6]!;
+    const pairs = [agreeing];
+    viewer.update(input(pose(), { contacts: { pose: 'p1', pairs, spot: 'A:ZN100' } }));
+    frames(400);
+    const spot = gpu.parts.get('spot') as { sphereCount: number; spheres: Float32Array };
+    expect(spot.sphereCount).toBeGreaterThan(0);
+    expect(lines()!.cylinders[6]!, 'the line of the residue in front is thicker').toBeGreaterThan(thin);
+    expect(contact.textContent).toBe(`A:ZN100 ZN to ${ligand.names[oxygen]}: ${formatDecimal(apart, 2)} Å`);
+    expect(contact.hidden).toBe(false);
+    viewer.update(input(pose(), { contacts: { pose: 'p1', pairs, spot: null } }));
+    expect(gpu.parts.has('spot')).toBe(false);
+    frames(100);
+    expect(contact.hidden).toBe(true);
+    viewer.dispose();
+  });
+
+  it('turns the camera to the contact of a residue on request, and says no to a residue that has none', () => {
+    const { viewer, contact, host } = makeStage();
+    viewer.update(input(pose(), { contacts: { pose: 'p1', pairs: [agreeing], spot: 'A:ZN100' } }));
+    frames(300);
+    const before = contact.style.transform;
+    expect(viewer.look('A:LEU1')).toBe(false);
+    expect(viewer.look('A:ZN100')).toBe(true);
+    const drawn = Number(host.dataset.frame);
+    frames(1200);
+    expect(Number(host.dataset.frame)).toBeGreaterThan(drawn);
+    // The middle of the contact is at the middle of the view: the label stands a little right of it and above.
+    expect(contact.style.transform).toBe('translate3d(408px, 272px, 0)');
+    expect(contact.style.transform).not.toBe(before);
+    viewer.dispose();
+  });
+
+  it('draws nothing without the pose its pairs belong to, and takes its lines away with them', () => {
+    const { viewer, contact } = makeStage();
+    viewer.update(input([], { contacts: { pose: 'p1', pairs: [agreeing], spot: 'A:ZN100' } }));
+    expect(lines()).toBeUndefined();
+    expect(viewer.look('A:ZN100')).toBe(false);
+    viewer.update(input(pose(), { contacts: { pose: 'p1', pairs: [agreeing], spot: 'A:ZN100' } }));
+    expect(lines()).toBeDefined();
+    viewer.update(input(pose(), { contacts: null }));
+    expect(lines()).toBeUndefined();
+    expect(gpu.parts.has('spot')).toBe(false);
+    frames(100);
+    expect(contact.hidden).toBe(true);
+    viewer.dispose();
   });
 });

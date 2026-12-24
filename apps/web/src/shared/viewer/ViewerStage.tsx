@@ -35,6 +35,10 @@ export interface ViewerStageProps {
   onAnnounce: (text: string) => void;
   onSurfaceToggle: () => void;
   onSurfaceResult?: (progress: SurfaceProgress) => void;
+  onResidueHover?: (residue: string | null) => void;
+  onResidueClick?: (residue: string | null) => void;
+  /** Turns the camera to the contact of a residue; a new `nonce` asks again. */
+  look?: { residue: string; nonce: number } | null;
   /** The image the person asked for, or null when it could not be made. */
   onSnapshot: (blob: Blob | null, variant: SnapshotVariant) => void;
   onRenderer?: (info: RendererInfo) => void;
@@ -77,6 +81,7 @@ export const ViewerStage = forwardRef<ViewerStageHandle, ViewerStageProps>(funct
   const scaleLabelRef = useRef<HTMLSpanElement>(null);
   const hudRef = useRef<HTMLDivElement>(null);
   const tooltipRef = useRef<HTMLDivElement>(null);
+  const contactRef = useRef<HTMLDivElement>(null);
   const triggerRefs = useRef<Partial<Record<Panel, HTMLButtonElement | null>>>({});
   const viewerRef = useRef<GlViewer | null>(null);
   const [measure, setMeasure] = useState<MeasureMode>('distance');
@@ -113,6 +118,8 @@ export const ViewerStage = forwardRef<ViewerStageHandle, ViewerStageProps>(funct
       },
       onAnnounce: (text) => latest.current.onAnnounce(text),
       onRenderer: (info) => latest.current.onRenderer?.(info),
+      onResidueHover: (residue) => latest.current.onResidueHover?.(residue),
+      onResidueClick: (residue) => latest.current.onResidueClick?.(residue),
     }),
     [],
   );
@@ -132,7 +139,7 @@ export const ViewerStage = forwardRef<ViewerStageHandle, ViewerStageProps>(funct
     let viewer: GlViewer | null = null;
     const handles = Object.fromEntries(HANDLE_IDS.map((id) => [id, handleRefs.current[id]])) as Record<BoxHandleId, HTMLElement>;
     const triad = Object.fromEntries(AXES.map((axis) => [axis, { line: triadRefs.current[axis]?.line, label: triadRefs.current[axis]?.label }])) as StageElements['triad'];
-    const elements: StageElements = { host, swatchRoot: root, canvas, handles, scaleBar: bar, scaleLabel: label, triad, hud, tooltip };
+    const elements: StageElements = { host, swatchRoot: root, canvas, handles, scaleBar: bar, scaleLabel: label, triad, hud, tooltip, contact: contactRef.current ?? undefined };
     import('./webgl-viewer')
       .then(({ createGlViewer }) => {
         if (cancelled) return;
@@ -145,6 +152,8 @@ export const ViewerStage = forwardRef<ViewerStageHandle, ViewerStageProps>(funct
         }
         viewerRef.current = viewer;
         viewer.update(inputRef.current);
+        // A turn to a contact asked for before the view was up is made as soon as it is.
+        if (lookRef.current) viewer.look(lookRef.current.residue);
       })
       .catch((error) => {
         // The renderer's chunk did not load, or the first update threw: the person is told the view could not start, and the
@@ -162,6 +171,13 @@ export const ViewerStage = forwardRef<ViewerStageHandle, ViewerStageProps>(funct
   useEffect(() => {
     viewerRef.current?.update(stageInput);
   }, [stageInput]);
+
+  // The page asks the camera to go to a contact: each request once, as it arrives.
+  const lookRef = useRef(props.look ?? null);
+  useEffect(() => {
+    lookRef.current = props.look ?? null;
+    if (props.look) viewerRef.current?.look(props.look.residue);
+  }, [props.look]);
 
   // Full screen: the whole frame (canvas, legend and words), so what is saved or shown is what is read. Leaving is the
   // browser's own Escape; the state follows the document, never the other way round.
@@ -302,6 +318,7 @@ export const ViewerStage = forwardRef<ViewerStageHandle, ViewerStageProps>(funct
           ))}
         </svg>
         <div ref={tooltipRef} hidden className="absolute left-0 top-0 w-max max-w-[min(26rem,90%)] rounded-1 border border-line-2 bg-glass px-2 py-1 font-mono text-xs tabular-nums text-ink shadow-pop" data-viewer-tooltip="" />
+        <div ref={contactRef} hidden className="absolute left-0 top-0 w-max max-w-[min(26rem,90%)] rounded-1 border border-line-2 bg-glass px-2 py-1 font-mono text-xs tabular-nums text-ink shadow-pop" data-viewer-contact="" />
         {HANDLE_IDS.map((id) => (
           <span
             key={id}

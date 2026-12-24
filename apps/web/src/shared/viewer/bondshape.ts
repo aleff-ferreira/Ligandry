@@ -52,3 +52,57 @@ export function inPlanePerpendicular(a: Vec3, c: Vec3, neighbour: Vec3 | null): 
   const helper: Vec3 = Math.abs(axis[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
   return vnormalize(vcross(axis, helper));
 }
+
+/** One length of a bond that flows into its atoms: `from` and `to` are parts of the bond; the squared radius is `waist² + flare (s - at)²`. */
+export interface Length {
+  from: number;
+  to: number;
+  flare: number;
+  at: number;
+  /** The atom whose colour it takes; null for the straight part, whose colour changes half way. */
+  end: 0 | 1 | null;
+}
+
+/**
+ * How far round its atom a neck may reach without running into the neck of another bond: the cosine of half the smallest
+ * angle between the bonds of the atom, whose unit directions are `directions`. Necks that never meet leave no crease in the
+ * light on the atom. A lone bond opens as wide as it likes; bonds closer than a right angle do meet.
+ */
+export function neckRoom(directions: Vec3[]): number {
+  let room = 0.42;
+  for (let i = 1; i < directions.length; i += 1) {
+    for (let j = 0; j < i; j += 1) room = Math.max(room, Math.sqrt(Math.max(0, 1 + vdot(directions[i]!, directions[j]!)) / 2));
+  }
+  return Math.min(room, Math.SQRT1_2);
+}
+
+/**
+ * A single bond that flows into its atoms (`ra` and `rb`, `length` apart): at each end a hyperboloid that touches the sphere
+ * without a crease, at the angle its `neckRoom` allows, and runs out into a straight stick of radius `waist`. The atoms stay
+ * where they are and as large as they are. Where there is no room for the straight part, the two necks meet at one waist.
+ * Null where the spheres are too thin or too close even for that: such a bond is a plain stick.
+ */
+export function fillet(ra: number, rb: number, length: number, waist: number, roomA: number, roomB: number): Length[] | null {
+  const ea = ra * ra - waist * waist;
+  const eb = rb * rb - waist * waist;
+  if (!(ea > 0 && eb > 0)) return null;
+  // How far from its atom each neck ends.
+  let sa = ea / (ra * roomA);
+  let sb = eb / (rb * roomB);
+  if (sa + sb > length) {
+    sa = (length * Math.sqrt(ea)) / (Math.sqrt(ea) + Math.sqrt(eb));
+    sb = length - sa;
+  }
+  // Where it begins: on the sphere, and three hundredths of an angstrom further in, where the end is hidden.
+  const xa = ea / sa;
+  const xb = eb / sb;
+  if (!(xa < 0.8 * sa && xb < 0.8 * sb)) return null;
+  const inside = 0.03;
+  const lengths: Length[] = [
+    { from: (xa - inside) / length, to: sa / length, flare: xa / (sa - xa), at: sa - xa + inside, end: 0 },
+    { from: 1 - sb / length, to: 1 - (xb - inside) / length, flare: xb / (sb - xb), at: 0, end: 1 },
+  ];
+  // The straight part reaches a hair into both necks, so that no gap opens between them.
+  if (length - sa - sb > 1e-6) lengths.push({ from: (sa - 0.002) / length, to: 1 - (sb - 0.002) / length, flare: 0, at: 0, end: null });
+  return lengths;
+}

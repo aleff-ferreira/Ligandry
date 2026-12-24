@@ -30,8 +30,10 @@ try {
       globalThis.HTMLCanvasElement.prototype.getContext = function (type, ...rest) { return type === 'webgpu' ? null : getContext.call(this, type, ...rest); };
     }
     const { openBench } = await import('/src/shared/viewer/gpu/spectrometer.ts');
+    const { FIRST, sampleOf, SETTLED } = await import('/src/shared/viewer/gpu/light.ts');
     const { buildPalette } = await import('/src/shared/viewer/palette.ts');
     const { makeFrame } = await import('/src/shared/viewer/gl/frame.ts');
+    const { LAYER } = await import('/src/shared/viewer/scene.ts');
     const canvas = globalThis.document.createElement('canvas');
     let lost = 0;
     const renderer = await openBench(canvas, () => lost++, !hardware);
@@ -39,7 +41,9 @@ try {
     try {
       const width = 65, height = 65;
       const palette = buildPalette(() => null, true);
-      // Fully saturated primaries in forced-colour mode isolate blend maths.
+      // Fully saturated primaries in forced-colour mode, seen through clear air, isolate blend maths.
+      const { fog } = palette;
+      palette.fog = 0;
       const colours = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
       colours.forEach((value, i) => palette.data.set(value, (16 + i) * 3));
       palette.bg = [0, 0, 0];
@@ -49,13 +53,38 @@ try {
         viewport: { width, height }, ratio: 1, palette, box: null, dragging: false });
       const ids = Array.from({ length: 16 }, (_, i) => i);
       const layer = i => 2 + i % 8;
-      const scene = (order, opaque = -1, radius = .4) => {
+      // Every picture of a settled frame has a ray of its own, up to 1.2 pixels from the middle of a pixel. All those of the
+      // centre pixel meet a sphere of .9 whole, also the farthest.
+      const scene = (order, opaque = -1, radius = .9) => {
         for (const id of ids) renderer.setPart(String(id), null);
         for (const i of order) renderer.setPart(String(i), {
-          spheres: new Float32Array([0, 0, 8 - i, radius, 16 + i % 3, i === opaque ? 1 : layer(i)]),
-          tube: new Float32Array(), cylinders: new Float32Array(),
+          spheres: new Float32Array([0, 0, 8 - i, radius, 16 + i % 3, i === opaque ? LAYER.RECEPTOR : layer(i)]),
+          ribbon: new Float32Array(), cylinders: new Float32Array(),
         });
       };
+      // What the canvas says it was given of a settled frame, in order: the pictures its mean held, and whether it was the last.
+      let told = [];
+      const { progress } = renderer;
+      renderer.progress = (done, last) => { told.push({ done, last }); progress.call(renderer, done, last); };
+      // A settled frame that takes more than six seconds is content with fewer pictures, as happens in software. Its clock
+      // stands still there, so that every one has them all and can be compared with another.
+      if (!hardware) {
+        const { settled } = renderer;
+        renderer.settled = async (...args) => {
+          performance.now = () => 0;
+          try { return await settled.apply(renderer, args); } finally { delete performance.now; }
+        };
+      }
+      // Waits for the settled frame asked for last. `ready` is its first appearance, `turn` its end.
+      const settle = async () => {
+        await renderer.ready;
+        await renderer.turn;
+        const { settled, pictures } = renderer.surface.dataset;
+        if (settled !== 'true' || Number(pictures) !== SETTLED) throw Error('A settled frame ended after ' + pictures + ' of ' + SETTLED + ' pictures');
+      };
+      // Only ever more light: the first mean has smooth edges, every other one holds more pictures, and the last says so.
+      const deepens = means => means.length > 0 && means[0].done >= FIRST
+        && means.every(({ done, last }, i) => (!i || done > means[i - 1].done) && last === (i === means.length - 1));
       const centre = pixels => Array.from(pixels.slice(4 * 2112, 4 * 2113));
       const check = (actual, expected) => {
         if (actual.some((v, i) => Math.abs(v - expected[i]) > 1)) throw Error(JSON.stringify({ actual, expected }));
@@ -99,7 +128,8 @@ try {
       const denseDifferentBytes = denseReversed.reduce((n, byte, i) => n + Number(byte !== dense[i]), 0);
       if (denseDifferentBytes) throw Error('Dense transparency changed ' + denseDifferentBytes + ' bytes');
       // Force the first visible frame through the overflow path. Each
-      // unsuccessful pass must stay private, even on a direct swapchain.
+      // unsuccessful pass must stay private, even on a direct swapchain,
+      // and what is shown only ever gains light.
       renderer.target.grid = 1;
       const context = renderer.context;
       const direct = 'getCurrentTexture' in context;
@@ -107,11 +137,20 @@ try {
       const publish = context[method].bind(context);
       let publications = 0;
       context[method] = (...args) => { publications++; return publish(...args); };
+      told = [];
       renderer.draw(frame, { refined: true });
-      await renderer.ready;
+      await settle();
       delete context[method];
       if (lost) throw Error('Unexpected WebGPU error');
-      if (publications !== 1 || renderer.target.grid <= 1) throw Error('Dense frame published ' + publications + ' times');
+      const shown = told.map(({ done }) => done);
+      if (!deepens(told) || publications !== told.length || renderer.target.grid <= 1) throw Error('Dense frame published ' + publications + ' times: ' + JSON.stringify(told));
+      // A view at rest is finished: nothing more is asked of the GPU.
+      const { queue } = renderer.device;
+      const submit = queue.submit.bind(queue);
+      let submissions = 0;
+      queue.submit = (...args) => { submissions++; return submit(...args); };
+      for (let i = 0; i < 12; i++) await new Promise(done => globalThis.requestAnimationFrame(done));
+      if (submissions || publications !== told.length) throw Error('The GPU was given ' + submissions + ' more submissions after the settled frame');
       const readback = globalThis.document.createElement('canvas').getContext('2d', { willReadFrequently: true });
       readback.drawImage(renderer.surface, 0, 0);
       const visible = Array.from(readback.getImageData(32, 32, 1, 1).data);
@@ -135,6 +174,9 @@ try {
       scene(short);
       const asked = performance.now();
       renderer.draw(frame);
+      if (submissions !== 1) throw Error('A frame in motion took ' + submissions + ' submissions');
+      delete queue.submit;
+      if ('settled' in renderer.surface.dataset) throw Error('A frame in motion passes for a settled one');
       // Read in the task that drew it: this is what the single submission put on the canvas.
       const moving = direct ? screen() : null;
       await renderer.ready;
@@ -163,7 +205,7 @@ try {
       // Twice the layers overflow the tiles that held sixteen. The verdict over all tiles holds the picture back again.
       const twice = ids.flatMap(i => [i, i + 16]);
       for (const i of ids) renderer.setPart(String(i + 16), {
-        spheres: new Float32Array([0, 0, 7.5 - i, 9, 16 + (i + 16) % 3, layer(i + 16)]), tube: new Float32Array(), cylinders: new Float32Array(),
+        spheres: new Float32Array([0, 0, 7.5 - i, 9, 16 + (i + 16) % 3, layer(i + 16)]), ribbon: new Float32Array(), cylinders: new Float32Array(),
       });
       motion.shown = 0;
       renderer.draw(frame);
@@ -206,28 +248,40 @@ try {
         check(middle(screen()), reference(ids));
       }
       for (const i of ids) renderer.setPart(String(i + 16), null);
-      // A window being resized asks for a settled picture in every frame, and each is handed to the GPU ray by ray.
-      // The one in flight is finished, the newest follows it, and the ones between are never begun.
+      // A window being resized asks for a settled picture in every frame, and each is handed to the GPU a few rays at a time.
+      // The one in flight is shown once, the newest follows it, and the ones between are never begun.
       scene(short);
       const turned = yaw => makeFrame({ camera: { target: [0, 0, 0], distance: 30, yaw, pitch: 0 },
         bounds: { center: [0, 0, 0], radius: 18 }, focusRadius: 12, layerAlpha, width, height,
         viewport: { width, height }, ratio: 1, palette, box: null, dragging: false });
       renderer.draw(turned(0), { refined: true });
-      await renderer.ready;
+      await settle();
       motion.shown = 0;
+      told = [];
       const began = renderer.sequence;
       renderer.draw(turned(.1), { refined: true });
       // Its first ray is with the GPU once the microtasks of this task have run.
       for (let i = 0; i < 4 && renderer.sequence === began; i++) await Promise.resolve();
       if (renderer.sequence !== began + 1) throw Error('The settled picture did not begin');
       for (const yaw of [.2, .3, .4]) renderer.draw(turned(yaw), { refined: true });
-      await renderer.ready;
+      await settle();
       const newest = screen();
-      motion.settled = motion.shown;
-      if (motion.settled !== 2 || renderer.sequence !== began + 2) throw Error('Four settled pictures in a row: ' + JSON.stringify({ shown: motion.settled, begun: renderer.sequence - began }));
+      const [once, ...rest] = told;
+      motion.begun = renderer.sequence - began;
+      if (motion.begun !== 2 || once.done < FIRST || once.last || !deepens(rest) || motion.shown !== told.length) throw Error('Four settled pictures in a row: ' + JSON.stringify({ begun: motion.begun, shown: motion.shown, told }));
       renderer.draw(turned(.4), { refined: true });
-      await renderer.ready;
+      await settle();
       if (!same(screen(), newest)) throw Error('The newest settled picture is not the one left on screen');
+      // A view that moves again ends the settled picture on its way, which never comes back over the frame in motion.
+      renderer.draw(turned(.5), { refined: true });
+      await renderer.ready;
+      if (renderer.surface.dataset.settled !== 'false') throw Error('The settled picture was over before the view moved');
+      told = [];
+      renderer.draw(turned(.8));
+      await renderer.ready;
+      const moved = screen();
+      await renderer.turn;
+      if (told.length || same(moved, newest) || !same(screen(), moved)) throw Error('A settled picture came back over a frame in motion: ' + JSON.stringify(told));
       // The image of the view "as shown" is drawn off screen with the screen's backdrop. It is the settled picture
       // byte for byte, and it does not depend on what the canvas holds when it is asked for.
       const upright = pixels => {
@@ -237,7 +291,7 @@ try {
       };
       const view = { ...turned(.4), palette: buildPalette(() => null, false) };
       renderer.draw(view, { refined: true });
-      await renderer.ready;
+      await settle();
       const settled = screen();
       renderer.draw({ ...view, width: 33, height: 33 });
       await renderer.ready;
@@ -252,10 +306,10 @@ try {
       const image = renderer.renderToPixels(turned(.6));
       renderer.draw(turned(.7), { refined: true });
       await image;
-      await renderer.ready;
+      await settle();
       const left = screen();
       renderer.draw(turned(.7), { refined: true });
-      await renderer.ready;
+      await settle();
       if (!same(screen(), left)) throw Error('An image ended the settled picture that waited behind another');
       delete context[method];
       delete motion.shown;
@@ -295,7 +349,7 @@ try {
         // Back to the settled picture that was on screen, so that what follows finds the storage and the set it left.
         scene(short);
         renderer.draw(turned(.7), { refined: true });
-        await renderer.ready;
+        await settle();
         if (lost) throw Error('Unexpected WebGPU error with the clock');
       } else if (costs.some(({ gpu }) => gpu !== undefined) || resolved.length) throw Error('A reading of a clock that is not there: ' + JSON.stringify({ costs, resolved }));
       globalThis.GPUCommandEncoder.prototype.resolveQuerySet = resolveQuerySet;
@@ -311,25 +365,26 @@ try {
       const split = await renderer.renderToPixels(shaded);
       const seamBytes = split.reduce((n, byte, i) => n + Number(byte !== lit[i]), 0);
       if (seamBytes) throw Error('Tile boundaries changed ' + seamBytes + ' bytes');
-      // The settled frame reuses a native-size buffer for four subpixel rays.
-      // Compute the coverage of a centred sphere independently from the angular
-      // distance of each ray to its centre. Compare transparent edge pixels too.
+      // The settled frame reuses native-size buffers for all its subpixel rays: a few with a soft edge of half a
+      // pixel, then the ones that light it, which have none. Compute the coverage of a centred sphere independently
+      // from the angular distance of each ray to its centre. Compare transparent edge pixels too.
       const singleRadius = 4;
       scene([0], 0, singleRadius);
       const cutout = await renderer.renderToPixels(frame, { transparent: true });
       if (renderer.target.width !== width || renderer.target.height !== height) throw Error('Supersized intermediate');
       const distance = -(frame.view[14] + frame.view[10] * 8);
-      const footprint = distance / (frame.proj[5] * height);
+      const pixel = 2 * distance / (frame.proj[5] * height);
+      const rays = Array.from({ length: SETTLED }, (_, i) => ({ offset: sampleOf(i < FIRST ? i : i - FIRST).pixel, edge: i < FIRST ? .5 : 1e-3 }));
       const clamp = x => Math.max(0, Math.min(1, x));
       let edgePixels = 0, maxEdgeError = 0;
       for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
         let alpha = 0;
-        for (const [a, b] of [[-1,-3], [3,-1], [1,3], [-3,1]]) {
-          const u = ((x + .5 + a / 8) * 2 / width - 1) / frame.proj[0];
-          const v = ((y + .5 + b / 8) * 2 / height - 1) / frame.proj[5];
+        for (const { offset: [a, b], edge } of rays) {
+          const u = ((x + .5 + a) * 2 / width - 1) / frame.proj[0];
+          const v = ((y + .5 + b) * 2 / height - 1) / frame.proj[5];
           const q = u * u + v * v;
           const separation2 = distance * distance * q / (1 + q);
-          alpha += .25 * clamp(.5 + (singleRadius ** 2 - separation2) / (2 * singleRadius * footprint));
+          alpha += clamp(.5 + (singleRadius ** 2 - separation2) / (2 * singleRadius * edge * pixel)) / SETTLED;
         }
         // renderToPixels follows the bottom-up WebGL readback contract.
         const at = 4 * (x + width * (height - 1 - y));
@@ -346,10 +401,13 @@ try {
       scene([0], 0, singleRadius);
       const repeated = await renderer.renderToPixels(frame, { transparent: true });
       if (repeated.some((b, i) => b !== cutout[i])) throw Error('Settled rendering depends on frame history');
+      // The farthest sphere, opaque, through the air this palette has.
+      scene([15], 15);
+      const forcedRed = centre(await renderer.renderToPixels({ ...frame, palette: { ...palette, fog } }));
       const info = renderer.device.adapterInfo;
       const summary = { vendor: info.vendor, architecture: info.architecture, presentation: renderer.surface.dataset.presentation,
         layers: ids.length, differentBytes, actual: centre(forward), expected: reference(ids), occluded, transparent: centre(png),
-        dense: centre(dense), denseGrid, denseDifferentBytes, seamBytes, publications, visible, motion, clock, edgePixels, maxEdgeError, historyIndependent: true };
+        dense: centre(dense), denseGrid, denseDifferentBytes, seamBytes, shown, visible, motion, clock, edgePixels, maxEdgeError, historyIndependent: true, forcedRed };
       renderer.device.destroy();
       for (let i = 0; i < 50 && !lost; i++) await new Promise(resolve => setTimeout(resolve, 20));
       if (lost !== 1) throw Error('Device loss did not trigger exactly one recovery');
@@ -357,4 +415,6 @@ try {
     } finally { renderer.dispose(); }
   }, [hardware, process.env.LIGANDRY_PRESENTATION === 'copy']);
   console.log(JSON.stringify(report, null, 2));
+  // Under forced colours the person chose the colour, so nothing changes it: no light, and no air. Judged last, when everything else has been told.
+  if (report.forcedRed.join() !== '255,0,0,255') throw Error('Forced colours: pure red was drawn as ' + report.forcedRed);
 } finally { await browser.close(); }

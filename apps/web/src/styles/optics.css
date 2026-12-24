@@ -1,113 +1,215 @@
-/* Light comes from a long source above and to the left. Keep the token as
-   the base coat. All highlights are neutral, including those over data. */
+/* Optics: one lamp over the whole bench, up and to the left, the same that lights the 3D stage (KEY in shared/viewer/gpu/light.ts).
+   Every surface keeps the colour of its token. Light and shade are neutral, lie over it, and never over data.
+   A surface says how high it stands (--h) or how deep it is cut (--d), in px, and the rest follows from the lamp: what stands h
+   over the bench throws a shadow h * --lamp-x to the right and h * --lamp-y down. The lamp is wide, so that shadow is sharp at
+   the foot of the edge and soft at its end: three slices of the edge, one over the other, draw it. */
+@property --h {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --d {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+/* The contour art is lines alone where there is no lamp: with forced colours, with more contrast and on paper. */
+.sheet { display: none; }
+
 @media screen and (forced-colors: none) {
   :root {
-    --edge-light: color-mix(in srgb, var(--ink-1) 12%, transparent);
-    --occlusion: color-mix(in srgb, var(--bg-inset) 82%, transparent);
-    --penumbra: color-mix(in srgb, var(--bg-inset) 52%, transparent);
-    --brushed: linear-gradient(116deg, var(--sheen), transparent 31%, transparent 74%, color-mix(in srgb, var(--bg-3) 22%, transparent));
+    --rod: color-mix(in srgb, white 26%, transparent);
+    --lamp-x: 0.742;
+    --lamp-y: 1.194;
+    /* One pixel of the display, and the grain at the display's own resolution. */
+    --hair: 1px;
+    --grain-size: 64px;
+    --grain: var(--grain-dark);
   }
-  @media (prefers-color-scheme: light) {
-    :root:not([data-theme="dark"]) {
-      --edge-light: var(--sheen);
-      --occlusion: color-mix(in srgb, var(--ink-1) 19%, transparent);
-      --penumbra: color-mix(in srgb, var(--ink-1) 9%, transparent);
+  @media (min-resolution: 1.5dppx) {
+    :root {
+      --hair: 0.5px;
+      --grain-size: 32px;
     }
   }
   :root[data-theme="light"] {
-    --edge-light: var(--sheen);
-    --occlusion: color-mix(in srgb, var(--ink-1) 19%, transparent);
-    --penumbra: color-mix(in srgb, var(--ink-1) 9%, transparent);
+    --grain: var(--grain-light);
   }
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]) {
+      --grain: var(--grain-light);
+    }
+  }
+
   :root:not([data-contrast="more"]) {
-    .app-top {
-      background-image: linear-gradient(to bottom, var(--sheen), transparent 66%);
-      box-shadow: 0 1px 2px var(--occlusion), 0 5px 18px -7px var(--penumbra);
+    /* ---- The bench ---- */
+    .app-main {
+      background-image: var(--grain), radial-gradient(170% 190% at 4% -8%, var(--pool), transparent 88%), linear-gradient(148deg, transparent 40%, color-mix(in srgb, var(--far) 45%, transparent));
+      background-size: var(--grain-size), auto, auto;
     }
-    .app-rail {
-      background-image: linear-gradient(155deg, var(--sheen), transparent 26%), linear-gradient(to left, var(--bg-inset), transparent 5px);
-      box-shadow: inset 1px 0 var(--sheen), 6px 0 16px -10px var(--occlusion);
+    /* The graticule is engraved: one wall of each line is in shade, and the line keeps the colour it had. */
+    .graticule::before {
+      background-image:
+        linear-gradient(var(--groove) var(--hair), var(--grid-major) 0 calc(var(--hair) + 1px), transparent 0),
+        linear-gradient(90deg, var(--groove) var(--hair), var(--grid-major) 0 calc(var(--hair) + 1px), transparent 0),
+        linear-gradient(var(--groove) var(--hair), var(--grid-minor) 0 calc(var(--hair) + 1px), transparent 0),
+        linear-gradient(90deg, var(--groove) var(--hair), var(--grid-minor) 0 calc(var(--hair) + 1px), transparent 0);
     }
-    .app-side {
-      background-image: var(--brushed);
-      box-shadow: inset 1px 0 var(--edge-light), -8px 0 20px -14px var(--occlusion);
+
+    /* The sheets of the contour art, one level on another. */
+    .sheet { display: inline; }
+    .sheet-face { flood-color: var(--sheet); }
+    .sheet-edge { flood-color: var(--lit); flood-opacity: 0.8; }
+    .sheet-shade { flood-color: var(--cast); }
+    /* Its tones are a few steps apart: the grain goes over them, to hide the steps. */
+    .panel:has(> .contour-field)::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: var(--grain) 0 0 / var(--grain-size);
+      pointer-events: none;
     }
-    .panel, [data-pocket-diagram-2d], [data-banner] {
-      background-image: var(--brushed), linear-gradient(to bottom, color-mix(in srgb, var(--bg-2) 52%, transparent), transparent 7rem);
-      box-shadow: inset 0 1px var(--edge-light), inset 1px 0 var(--sheen),
-        inset 0 -1px var(--penumbra), 0 2px 3px -1px var(--occlusion), var(--shadow-panel);
+
+    /* ---- What stands on it ---- */
+    .app-top, .app-rail, .app-side, .panel, [data-banner], [data-here], [data-sentence-bar], [data-run-banner], .app-strip.border-t,
+    :is(.rounded-2, .rounded-3).border:is(.bg-surface-1, .bg-surface-2):not(.shadow-pop, .control, [data-variant]) {
+      --h: 2px;
+      background-image: var(--grain), linear-gradient(148deg, var(--near), transparent 42%, transparent 60%, var(--far));
+      background-size: var(--grain-size), auto;
+      box-shadow:
+        inset 0 var(--hair) var(--lit), inset var(--hair) 0 var(--side), inset 0 calc(-1 * var(--hair)) var(--turned),
+        0 0 calc(0.6 * var(--h)) var(--contact),
+        calc(0.33 * var(--lamp-x) * var(--h)) calc(0.33 * var(--lamp-y) * var(--h)) calc(0.45 * var(--h)) var(--cast),
+        calc(0.67 * var(--lamp-x) * var(--h)) calc(0.67 * var(--lamp-y) * var(--h)) calc(1.1 * var(--h)) var(--cast),
+        calc(var(--lamp-x) * var(--h)) calc(var(--lamp-y) * var(--h)) calc(2.2 * var(--h)) var(--cast);
     }
-    .panel:has(.contour-field) {
-      background-image: radial-gradient(ellipse at 74% 0%, var(--bg-3), transparent 58%), var(--brushed);
+    .panel { --h: 7px; }
+    /* The bars stand higher, and the page passes under them. */
+    .app-top, .app-rail, .app-side {
+      --h: 9px;
+      background-image: var(--grain), linear-gradient(148deg, var(--near), transparent 34%);
     }
-    .panel-well, [data-pocket-diagram-2d] > div:has(> svg), [data-landscape-lane],
-    :is(input, textarea, select).bg-inset, [role="progressbar"] {
-      box-shadow: inset 0 2px 4px -2px var(--occlusion), inset 0 9px 19px -14px var(--penumbra), 0 1px var(--sheen);
+    .app-top, .app-rail { z-index: 11; }
+    .app-rail { position: relative; }
+
+    /* The card one has chosen stands above the others. */
+    label.rounded-2:has(> [role="radio"][data-state="checked"]) { --h: 4px; }
+
+    /* ---- What is cut into it ---- */
+    .panel-well, [data-landscape-lane], .control, :is(.rounded-1, .rounded-2, .rounded-3, .rounded-pill).border.bg-inset, [data-groove], [role="progressbar"], .gauge-bar, .skeleton {
+      --d: 1.5px;
+      box-shadow:
+        inset 0 0 calc(2 * var(--d)) var(--contact),
+        inset calc(0.5 * var(--lamp-x) * var(--d)) calc(0.5 * var(--lamp-y) * var(--d)) calc(0.7 * var(--d)) var(--cast),
+        inset calc(var(--lamp-x) * var(--d)) calc(var(--lamp-y) * var(--d)) calc(2 * var(--d)) var(--cast),
+        inset calc(-1 * var(--hair)) calc(-1 * var(--hair)) var(--side),
+        0 var(--hair) var(--side);
     }
-    .panel-well.reticle, [data-landscape-lane] {
-      background-image: radial-gradient(ellipse at top, color-mix(in srgb, var(--bg-2) 70%, transparent), transparent 90%);
+    .panel-well { --d: 4px; }
+    .gauge-bar, .skeleton { --d: 0.8px; }
+    /* Until a value arrives, its place is an empty slot. */
+    .skeleton { background: var(--bg-inset); }
+    /* What fills a groove is a rod that lies in it. */
+    [role="progressbar"] > div, [data-groove] > [data-orientation] {
+      background-image: linear-gradient(to bottom, var(--rod), transparent 45%, color-mix(in srgb, black 16%, transparent));
     }
-    .app-rail [aria-current="page"], .app-rail a[href="/screens/new"],
-    button:is([data-variant="secondary"], [data-variant="primary"]):enabled {
-      background-image: linear-gradient(to bottom, var(--sheen), transparent 55%, color-mix(in srgb, var(--ink-3) 9%, transparent));
-      box-shadow: inset 0 1px var(--edge-light), 0 1px 2px var(--occlusion), 0 3px 6px -3px var(--penumbra);
+
+    /* ---- Keys ---- */
+    button:is([data-variant="secondary"], [data-variant="primary"], [data-variant="danger"]):enabled, a[data-variant="primary"], .app-rail a[href="/screens/new"], [data-key], kbd {
+      --h: 1.6px;
+      --key-lit: var(--lit);
+      background-image: linear-gradient(to bottom, var(--near), transparent 70%);
+      /* Pressed, a key sinks into the plate, and the edge of the plate throws its shade on it. */
+      box-shadow:
+        inset 0 var(--hair) var(--key-lit), inset 0 calc(-1 * var(--hair)) var(--turned),
+        inset 0 0 calc(2 * var(--d)) var(--contact), inset calc(var(--lamp-x) * var(--d)) calc(var(--lamp-y) * var(--d)) calc(2 * var(--d)) var(--cast),
+        0 0 calc(0.8 * var(--h)) var(--contact),
+        calc(0.5 * var(--lamp-x) * var(--h)) calc(0.5 * var(--lamp-y) * var(--h)) calc(0.6 * var(--h)) var(--cast),
+        calc(var(--lamp-x) * var(--h)) calc(var(--lamp-y) * var(--h)) calc(2 * var(--h)) var(--cast);
+      transition:
+        --h var(--dur-1) var(--ease-out), --d var(--dur-1) var(--ease-out), background-color var(--dur-1) var(--ease-out),
+        border-color var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out), transform var(--dur-2) var(--ease-expo);
     }
-    .app-rail a[href="/screens/new"], a[data-variant="primary"], button[data-variant="primary"]:enabled {
-      background-image: linear-gradient(to bottom, color-mix(in srgb, var(--bg-1) 11%, transparent), transparent 68%);
-      box-shadow: inset 0 1px color-mix(in srgb, var(--bg-1) 20%, transparent), 0 1px 2px var(--occlusion), 0 4px 8px -5px var(--penumbra);
+    /* The primary key is of the ink itself, whose face needs light of its own. */
+    button[data-variant="primary"]:enabled, a[data-variant="primary"], .app-rail a[href="/screens/new"] {
+      --h: 2px;
+      --key-lit: color-mix(in srgb, white 34%, transparent);
+      background-image: linear-gradient(to bottom, color-mix(in srgb, white 13%, transparent), transparent 55%, color-mix(in srgb, black 9%, transparent));
     }
-    button:is([data-variant="secondary"], [data-variant="primary"]):enabled:is(:active, [aria-pressed="true"]) {
-      background-image: none;
-      box-shadow: inset 0 2px 3px var(--occlusion), 0 1px var(--sheen);
+    button:is([data-variant="secondary"], [data-variant="primary"], [data-variant="danger"]):enabled:hover, a[data-variant="primary"]:hover, .app-rail a[href="/screens/new"]:hover, [data-key][role="slider"]:hover {
+      --h: 3px;
+      opacity: 1;
     }
-    [data-viewer-hud], [data-viewer-scale], [data-viewer-panel], [data-landscape-tip] {
-      background-image: var(--brushed);
-      box-shadow: inset 0 1px var(--edge-light), 0 2px 4px var(--occlusion), 0 8px 22px -6px var(--penumbra);
+    button:is([data-variant="secondary"], [data-variant="primary"], [data-variant="danger"]):enabled:is(:active, [aria-pressed="true"]), a[data-variant="primary"]:active, .app-rail a[href="/screens/new"]:active {
+      --h: 0px;
+      --d: 1.5px;
+      --key-lit: transparent;
+      background-image: linear-gradient(to bottom, var(--far), transparent);
     }
-    [data-viewer-hud], [data-viewer-panel] {
-      backdrop-filter: blur(8px);
+    [data-key][role="slider"]:active, kbd { --h: 1px; }
+
+    /* ---- Tables ---- */
+    /* The rows pass under the head, which throws its shade on them as soon as the first one has. */
+    thead.sticky th::after {
+      content: "";
+      position: absolute;
+      inset: 100% 0 auto;
+      height: 7px;
+      background: linear-gradient(var(--cast), transparent);
+      opacity: 0;
+      pointer-events: none;
     }
-    [data-viewer-stage] > div.pointer-events-none {
-      box-shadow: inset 0 0 0 1px var(--penumbra), inset 0 5px 16px -6px var(--occlusion);
-    }
+    thead.sticky th { position: relative; }
     [data-result-row][data-cursor="true"], .row-selected {
-      background-image: linear-gradient(90deg, var(--edge-light), transparent 70%);
+      background-image: linear-gradient(90deg, var(--near), transparent 60%);
+      box-shadow: inset 0 var(--hair) var(--side), inset 0 calc(-1 * var(--hair)) var(--turned);
     }
-    [data-result-row] > :first-child {
-      border-inline-start: 2px solid transparent;
+    .row-selected { box-shadow: inset 2px 0 var(--ink-1), inset 0 var(--hair) var(--side), inset 0 calc(-1 * var(--hair)) var(--turned); }
+    [data-result-row] > :first-child { border-inline-start: 2px solid transparent; }
+    [data-result-row][data-cursor="true"] > :first-child { border-color: var(--focus); }
+
+    /* ---- What floats over everything ---- */
+    .glass, .bg-glass, .shadow-pop, .shadow-modal {
+      --h: 12px;
+      background-image: var(--grain), linear-gradient(148deg, var(--near), transparent 40%);
+      background-size: var(--grain-size), auto;
+      box-shadow:
+        inset 0 var(--hair) var(--lit), inset var(--hair) 0 var(--side),
+        0 0 0 var(--hair) var(--contact),
+        calc(0.33 * var(--lamp-x) * var(--h)) calc(0.33 * var(--lamp-y) * var(--h)) calc(0.6 * var(--h)) var(--cast),
+        calc(0.67 * var(--lamp-x) * var(--h)) calc(0.67 * var(--lamp-y) * var(--h)) calc(1.4 * var(--h)) var(--cast),
+        calc(var(--lamp-x) * var(--h)) calc(var(--lamp-y) * var(--h)) calc(2.8 * var(--h)) var(--cast);
     }
-    [data-result-row][data-cursor="true"] > :first-child {
-      border-color: var(--focus);
+    .shadow-modal { --h: 24px; }
+    /* The instruments of a stage hang close over it. */
+    .bg-glass {
+      --h: 5px;
+      backdrop-filter: blur(10px);
     }
-    [data-diagram-residue] ellipse:not([fill="none"]), [data-diagram-ligand] ellipse,
-    [data-molecule-drawing] [data-highlight="true"] [data-role="stroke"] {
-      filter: drop-shadow(0 1px 1px var(--occlusion));
+    /* The stage is the deepest cut on the bench, and its rim shades what lies in it. */
+    [data-viewer-stage] > div.pointer-events-none {
+      box-shadow: inset 0 0 0 var(--hair) var(--contact), inset 2px 3px 5px var(--cast), inset 5px 8px 16px var(--cast), inset calc(-1 * var(--hair)) calc(-1 * var(--hair)) var(--side);
     }
-    [data-diagram-residue][data-active="true"] ellipse:not([fill="none"]) {
-      stroke: var(--focus);
-    }
-    [data-landscape-bar] rect:first-child {
-      shape-rendering: geometricPrecision;
-    }
-    [data-brush-handle] .grip, [role="progressbar"] > div {
-      filter: drop-shadow(0 1px 1px var(--penumbra));
+    /* Corners without a break where the straight edge ends, so that the light runs around them. */
+    @supports (corner-shape: squircle) {
+      .panel, .panel-well, .glass, .control, .rounded-2, .rounded-3 {
+        corner-shape: superellipse(1.5);
+      }
     }
   }
 }
-@media screen and (prefers-reduced-motion: no-preference) {
-  :root:not([data-motion="reduce"]) {
-    [data-result-row], .app-rail a, [data-variant], [data-diagram-spoke], [data-diagram-residue], [data-bond] [data-role="stroke"] {
-      transition: background-color var(--dur-2) var(--ease-out), border-color var(--dur-2) var(--ease-out),
-        box-shadow var(--dur-2) var(--ease-out), stroke-width var(--dur-2) var(--ease-out), opacity var(--dur-2) var(--ease-out);
-    }
-    [data-viewer-panel], [data-landscape-tip] {
-      animation: optical-settle var(--dur-2) var(--ease-expo);
+
+@supports (animation-timeline: scroll()) {
+  @media screen and (forced-colors: none) {
+    :root:not([data-contrast="more"]) thead.sticky th::after {
+      animation: appear linear both;
+      animation-timeline: scroll(nearest block);
+      animation-range: 0 32px;
     }
   }
 }
-@keyframes optical-settle {
-  from { transform: translateY(3px); }
-  to { transform: translateY(0); }
+@keyframes appear {
+  to { opacity: 1; }
 }
 
 /* Only the edge with more text has a depth mark. The local masks scroll with the text. */
@@ -120,4 +222,9 @@
       linear-gradient(to bottom, var(--ink-3), transparent) top right / .2rem 1.2em scroll no-repeat,
       linear-gradient(to top, var(--ink-3), transparent) bottom right / .2rem 1.2em scroll no-repeat;
   }
+}
+
+/* The ground of the pocket map is that of a saved picture; on the page, the well it lies in is the ground. */
+[data-pocket-diagram-2d] [data-map-ground] {
+  fill: transparent;
 }

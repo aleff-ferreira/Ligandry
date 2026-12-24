@@ -1,8 +1,10 @@
 @import "tailwindcss";
 @import "./tokens.css";
 @import "./fonts.css";
+@import "./materials.css";
 @import "./identity.css";
 @import "./optics.css";
+@import "./motion.css";
 @import "./forced-colors.css";
 
 /* Tailwind mapping (UX_SPEC 8.14): semantic names only; components never write a raw colour. */

@@ -6,6 +6,7 @@ import { useRouter } from '@tanstack/react-router';
 import { Check, Copy } from 'lucide-react';
 import { useId, type AnchorHTMLAttributes, type MouseEvent, type ReactNode } from 'react';
 import type { ProvenanceParts } from '../../entities/figure';
+import { useGlide } from '../lib';
 import { copy, copyCode, hasCopy } from '../messages';
 import { Button, useCopy } from './Button';
 import { cn } from './cn';
@@ -132,18 +133,20 @@ export interface TabsProps {
 }
 
 export function Tabs({ label, value, onChange, tabs, className }: TabsProps) {
+  const here = useGlide(useId());
   return (
     <RadixTabs.Root value={value} onValueChange={onChange} className={className}>
-      <RadixTabs.List aria-label={label} className="flex gap-1 border-b border-line">
+      <RadixTabs.List aria-label={label} className="flex gap-1 border-b border-line" data-glide="">
         {tabs.map((t) => (
           <RadixTabs.Trigger
             key={t.value}
             value={t.value}
             disabled={Boolean(t.disabledReason)}
             title={t.disabledReason}
-            className="-mb-px border-b-2 border-transparent px-3 py-2 text-sm font-[500] text-ink-2 hover:text-ink data-[state=active]:border-ink data-[state=active]:text-ink disabled:text-ink-disabled"
+            className="relative -mb-px border-b-2 border-transparent px-3 py-2 text-sm font-[500] text-ink-2 hover:text-ink data-[state=active]:text-ink disabled:text-ink-disabled"
           >
             {t.label}
+            {t.value === value ? <span ref={here} className="absolute inset-x-0 -bottom-0.5 border-b-2 border-ink" aria-hidden="true" /> : null}
           </RadixTabs.Trigger>
         ))}
       </RadixTabs.List>

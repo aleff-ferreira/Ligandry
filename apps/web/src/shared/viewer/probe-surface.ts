@@ -5,6 +5,13 @@ import { isHydrogen, vdwRadius } from './elements';
 export interface ProbeInput {
   xyz: Float32Array;
   z: Uint8Array;
+  /** Only the surface inside this ball, on as fine a grid as `REGION_GRID` points allow. */
+  region?: Region;
+}
+
+export interface Region {
+  center: [number, number, number];
+  radius: number;
 }
 
 export interface ProbeMesh {
@@ -14,10 +21,24 @@ export interface ProbeMesh {
   /** Index offsets and world bounds of contiguous rows, for pointer occlusion only. */
   rows: Float32Array;
   spacing: number;
+  /** How far below the surface the points of the grid lie. */
+  depth: DepthField;
+  /** The ball this surface is good for, where it is not the whole one. */
+  region?: Region;
 }
+
+/** `(value - DEPTH_ZERO) / DEPTH_STEPS` angstroms below the surface at each grid point, x first; negative outside. */
+export interface DepthField {
+  data: Uint8Array;
+  size: [number, number, number];
+  origin: [number, number, number];
+}
+export const DEPTH_ZERO = 50;
+export const DEPTH_STEPS = 36;
 
 export const PROBE_RADIUS = 1.4;
 const MAX_GRID = 4_800_000;
+const REGION_GRID = 2_600_000;
 const MAX_VERTICES = 480_000;
 const FINE_GRID_WORK = 256; // In atom equivalents at a 0.24 Å pitch.
 const STEPS = [0.12, 0.16, 0.2, 0.24, 0.28, 0.32, 0.36, 0.4, 0.45, 0.5, 0.56, 0.64];
@@ -25,8 +46,13 @@ const STEPS = [0.12, 0.16, 0.2, 0.24, 0.28, 0.32, 0.36, 0.4, 0.45, 0.5, 0.56, 0.
 type Grid = { origin: number[]; spacing: number; nx: number; ny: number; nz: number };
 type Progress = (fraction: number) => void;
 
-function gridFor({ xyz, z }: ProbeInput): Grid | null {
+function gridFor({ xyz, z, region }: ProbeInput): Grid | null {
   if (xyz.length !== 3 * z.length || z.length > 120_000) return null;
+  if (region) {
+    const spacing = STEPS.find((h) => (2 * region.radius / h + 7) ** 3 < REGION_GRID)!;
+    const n = Math.ceil(2 * region.radius / spacing) + 6;
+    return { origin: region.center.map((x) => x - (n - 1) * spacing / 2), spacing, nx: n, ny: n, nz: n };
+  }
   let heavy = 0;
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
   for (let i = 0; i < z.length; ++i) {
@@ -122,15 +148,15 @@ function roll(a: Ball, rim: Cap, caps: Cap[], sample: (x: number, y: number, z: 
 }
 
 function contacts(a: Ball, caps: Cap[], grid: Grid, inside: Uint8Array, dist: Float32Array) {
-  const { nx, ny } = grid;
+  const { nx, ny, nz } = grid;
   const r2 = a.r * a.r;
-  for (let k = Math.ceil(a.z - a.r); k <= a.z + a.r; ++k) {
+  for (let k = Math.max(0, Math.ceil(a.z - a.r)); k <= Math.min(nz - 1, a.z + a.r); ++k) {
     const z = k - a.z;
-    for (let j = Math.ceil(a.y - a.r); j <= a.y + a.r; ++j) {
+    for (let j = Math.max(0, Math.ceil(a.y - a.r)); j <= Math.min(ny - 1, a.y + a.r); ++j) {
       const y = j - a.y, row = z * z + y * y;
       if (row >= r2) continue;
       const dx = Math.sqrt(r2 - row), offset = (k * ny + j) * nx;
-      radial: for (let i = Math.ceil(a.x - dx); i <= a.x + dx; ++i) {
+      radial: for (let i = Math.max(0, Math.ceil(a.x - dx)); i <= Math.min(nx - 1, a.x + dx); ++i) {
         const q = offset + i;
         inside[q] = 1;
         const x = i - a.x;
@@ -175,10 +201,11 @@ function probeField(input: ProbeInput, grid: Grid, progress: Progress) {
   }
   const balls = ballsFor(input, grid);
   const size = 2 * balls.reduce((r, a) => Math.max(r, a.r), 0);
-  const sx = Math.ceil(nx / size) + 2, sy = Math.ceil(ny / size) + 2;
+  // The atoms around a region lie up to two bins outside its grid.
+  const sx = Math.ceil(nx / size) + 6, sy = Math.ceil(ny / size) + 6;
   const cells = new Map<number, Ball[]>();
   function cell(a: Ball) {
-    return (Math.floor(a.z / size) * sy + Math.floor(a.y / size)) * sx + Math.floor(a.x / size);
+    return ((Math.floor(a.z / size) + 3) * sy + Math.floor(a.y / size) + 3) * sx + Math.floor(a.x / size) + 3;
   }
   for (const a of balls) {
     const id = cell(a);
@@ -283,6 +310,57 @@ function orientNormals(v: Float32Array, indices: Uint32Array, used: number) {
     limit(a, nx, ny, nz, length2);
     limit(b, nx, ny, nz, length2);
     limit(c, nx, ny, nz, length2);
+  }
+}
+
+// Where two hollows meet in a sharp edge, or a film between them ends, no point of the grid lies on the edge and the contour
+// has teeth. The vertices of such an edge, told by the faces around them, move towards the middle of their neighbours, by a cell
+// at most, and take the normal of their faces. Every other vertex stays where the field has it.
+function smoothEdges(v: Float32Array, indices: Uint32Array, used: number, count: number) {
+  const sharp = new Int32Array(count).fill(-1);
+  const edge: number[] = [], faces: number[] = [];
+  const normal = [0, 0, 0];
+  function face(i: number) {
+    const a = 6 * indices[i]!, b = 6 * indices[i + 1]!, c = 6 * indices[i + 2]!;
+    const x = v[b]! - v[a]!, y = v[b + 1]! - v[a + 1]!, z = v[b + 2]! - v[a + 2]!;
+    const u = v[c]! - v[a]!, w = v[c + 1]! - v[a + 1]!, t = v[c + 2]! - v[a + 2]!;
+    normal[0] = y * t - z * w;
+    normal[1] = z * u - x * t;
+    normal[2] = x * w - y * u;
+    return Math.hypot(normal[0]!, normal[1]!, normal[2]!);
+  }
+  for (let i = 0; i < used; i += 3) {
+    const least = 0.8 * face(i);
+    for (let c = 0; c < 3; ++c) {
+      const id = indices[i + c]!, at = 6 * id + 3;
+      if (sharp[id]! < 0 && v[at]! * normal[0]! + v[at + 1]! * normal[1]! + v[at + 2]! * normal[2]! < least) {
+        sharp[id] = edge.length;
+        edge.push(id);
+      }
+    }
+  }
+  for (let i = 0; i < used; i += 3) if (sharp[indices[i]!]! >= 0 || sharp[indices[i + 1]!]! >= 0 || sharp[indices[i + 2]!]! >= 0) faces.push(i);
+  const from = Float32Array.from(edge.flatMap((id) => [v[6 * id]!, v[6 * id + 1]!, v[6 * id + 2]!]));
+  for (let pass = 0; pass <= 6; ++pass) {
+    const sum = new Float32Array(edge.length * 4);
+    for (const i of faces) {
+      if (pass === 6) face(i);
+      for (let c = 0; c < 3; ++c) {
+        const at = 4 * sharp[indices[i + c]!]!;
+        if (at < 0) continue;
+        const b = 6 * indices[i + (c + 1) % 3]!, d = 6 * indices[i + (c + 2) % 3]!;
+        for (let j = 0; j < 3; ++j) sum[at + j] = sum[at + j]! + (pass === 6 ? normal[j]! : v[b + j]! + v[d + j]!);
+        sum[at + 3] = sum[at + 3]! + 2;
+      }
+    }
+    edge.forEach((id, e) => {
+      const to = [0, 1, 2].map((j) => pass === 6 ? sum[4 * e + j]! : (v[6 * id + j]! + sum[4 * e + j]! / sum[4 * e + 3]!) / 2 - from[3 * e + j]!);
+      const length = Math.hypot(to[0]!, to[1]!, to[2]!);
+      for (let j = 0; j < 3; ++j) {
+        if (pass < 6) v[6 * id + j] = from[3 * e + j]! + to[j]! / Math.max(1, length);
+        else if (length) v[6 * id + 3 + j] = to[j]! / length;
+      }
+    });
   }
 }
 
@@ -427,27 +505,101 @@ function contour(field: Float32Array, grid: Grid, progress: Progress): ProbeMesh
           cap(n);
         }
       }
+      // A cell more on every side, for the vertices of an edge that move.
       if (used > before) rows.push(
         before,
-        origin[0]! + lo * spacing, origin[1]! + j * spacing, origin[2]! + k * spacing,
-        origin[0]! + hi * spacing, origin[1]! + (j + 1) * spacing, origin[2]! + (k + 1) * spacing,
+        origin[0]! + (lo - 1) * spacing, origin[1]! + (j - 1) * spacing, origin[2]! + (k - 1) * spacing,
+        origin[0]! + (hi + 1) * spacing, origin[1]! + (j + 2) * spacing, origin[2]! + (k + 2) * spacing,
       );
     }
     if (k % 8 === 0) progress(0.7 + 0.29 * k / nz);
   }
+  if (!count || !used) return null;
+  smoothEdges(points, indices, used, count);
+  const depth = depths(field, grid, points, count);
   for (let i = 0; i < count * 6; i += 6) {
     for (let j = 0; j < 3; ++j) points[i + j] = origin[j]! + spacing * points[i + j]!;
   }
   orientNormals(points, indices, used);
-  return count && used ? { vertices: points.slice(0, count * 6), indices: indices.slice(0, used), rows: Float32Array.from(rows), spacing } : null;
+  return { vertices: points.slice(0, count * 6), indices: indices.slice(0, used), rows: Float32Array.from(rows), spacing, depth };
+}
+
+// The depth of every point of the solid below the surface. Each grid point learns the vertex nearest to it from its
+// neighbours, in two sweeps there and back, and measures its distance to the surface through that vertex.
+function depths(field: Float32Array, grid: Grid, points: Float32Array, count: number): DepthField {
+  const { nx, ny, nz, spacing } = grid;
+  const plane = nx * ny;
+  const nearest = new Int32Array(field.length).fill(-1);
+  const best = new Float32Array(field.length).fill(Infinity);
+  const offer = (q: number, i: number, j: number, k: number, id: number) => {
+    const x = points[id]! - i, y = points[id + 1]! - j, z = points[id + 2]! - k;
+    const d2 = x * x + y * y + z * z;
+    if (d2 < best[q]!) {
+      best[q] = d2;
+      nearest[q] = id;
+    }
+  };
+  for (let id = 0; id < count * 6; id += 6) {
+    const i = Math.floor(points[id]!), j = Math.floor(points[id + 1]!), k = Math.floor(points[id + 2]!);
+    for (let c = 0; c < 8; ++c) {
+      const a = i + (c & 1), b = j + ((c >> 1) & 1), d = k + (c >> 2);
+      if (a < nx && b < ny && d < nz) offer(d * plane + b * nx + a, a, b, d, id);
+    }
+  }
+  const before: number[] = [];
+  for (let k = -1; k <= 0; ++k) for (let j = -1; j <= 1; ++j) for (let i = -1; i <= 1; ++i) {
+    const step = k * plane + j * nx + i;
+    if (step < 0) before.push(step);
+  }
+  for (let sweep = 0; sweep < 4; ++sweep) {
+    const back = sweep % 2;
+    for (let c = 1; c < nz - 1; ++c) {
+      const k = back ? nz - 1 - c : c;
+      for (let b = 1; b < ny - 1; ++b) {
+        const j = back ? ny - 1 - b : b;
+        let q = k * plane + j * nx + (back ? nx - 2 : 1);
+        for (let a = 1; a < nx - 1; ++a, q += back ? -1 : 1) {
+          if (field[q]! >= 0) continue;
+          const i = back ? nx - 1 - a : a;
+          for (let n = 0; n < before.length; ++n) {
+            const id = nearest[back ? q - before[n]! : q + before[n]!]!;
+            if (id >= 0 && id !== nearest[q]) offer(q, i, j, k, id);
+          }
+        }
+      }
+    }
+  }
+  const data = new Uint8Array(field.length);
+  for (let k = 0, q = 0; k < nz; ++k) for (let j = 0; j < ny; ++j) for (let i = 0; i < nx; ++i, ++q) {
+    let depth = -field[q]!;
+    const id = nearest[q]!;
+    if (depth > 0 && id >= 0) {
+      // The surface between vertices is taken as the plane through the nearest one, for as far as half a cell to its side.
+      const d = Math.sqrt(best[q]!);
+      const along = (points[id]! - i) * points[id + 3]! + (points[id + 1]! - j) * points[id + 4]! + (points[id + 2]! - k) * points[id + 5]!;
+      depth = d - Math.min(0.4, Math.max(0, best[q]! - along * along)) / (2 * Math.max(d, 0.5));
+    }
+    data[q] = Math.max(0, Math.min(255, Math.round(DEPTH_ZERO + DEPTH_STEPS * spacing * depth)));
+  }
+  return { data, size: [nx, ny, nz], origin: grid.origin as [number, number, number] };
+}
+
+// What can touch the surface inside a region: a probe there reaches 1.4 Å to its centre, and an atom that keeps the centre
+// away lies up to a radius and another 1.4 Å farther.
+function around({ xyz, z, region }: ProbeInput): ProbeInput {
+  if (!region) return { xyz, z };
+  const { center: [x, y, w], radius } = region;
+  const reach = radius + 2 * PROBE_RADIUS + 2.6;
+  const near = Array.from(z.keys()).filter((i) => Math.hypot(xyz[3 * i]! - x, xyz[3 * i + 1]! - y, xyz[3 * i + 2]! - w) < reach);
+  return { xyz: Float32Array.from(near.flatMap((i) => [xyz[3 * i]!, xyz[3 * i + 1]!, xyz[3 * i + 2]!])), z: Uint8Array.from(near, (i) => z[i]!), region };
 }
 
 export function probeSurface(input: ProbeInput, progress: Progress = () => {}): ProbeMesh | null {
   const grid = gridFor(input);
   if (!grid) return null;
-  const field = probeField(input, grid, progress);
+  const field = probeField(around(input), grid, progress);
   if (!field) return null;
   const mesh = contour(field, grid, progress);
   if (mesh) progress(1);
-  return mesh;
+  return mesh && { ...mesh, ...(input.region && { region: input.region }) };
 }

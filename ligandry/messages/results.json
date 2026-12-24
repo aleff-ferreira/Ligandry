@@ -1402,6 +1402,7 @@
   "results.molecule.sar_cliff_badge": "Score cliff",
   "results.molecule.diagram_title": "2D pocket pharmacophore map",
   "results.molecule.diagram_subtitle": "Radial active-site interaction layout encoded by line geometry and glyph shape; select a residue to filter the contacts table.",
+  "results.molecule.diagram_subtitle_plane": "The pose in the view where its atoms lie least on top of each other, seen from the side away from the pocket. Each residue lies in its direction from the middle of the pose, and its line goes to the atom it touches. Select a residue to filter the contacts table.",
   "results.molecule.diagram_summary": "{ligand}: {count} pocket residues within cutoff ({directional} directional contacts)",
   "results.molecule.diagram_summary_partial": "{ligand}: showing {count} of {total} pocket residues within cutoff ({directional} directional contacts)",
   "results.molecule.diagram_truncated": "Showing {count} of {total} pocket residues: strongest interactions first, then closest.",

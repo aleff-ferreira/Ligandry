@@ -3,16 +3,20 @@
 // it draws them. All state it holds can be rebuilt from the CPU data, which is how a lost context is restored.
 import { readRendererInfo } from './info';
 import { ContactDepth } from './contact';
-import { sweep } from './sweep';
 import type { ProbeLayer } from '../probe-layer';
-import type { Mat4 } from '../math';
+import type { BoundingSphere } from '../camera';
+import { KEY, lampOf } from '../gpu/light';
+import { clamp, type Mat4 } from '../math';
 import { SLOT, slotColor, type Palette } from '../palette';
-import { CYLINDER_FLOATS, type PartData } from '../scene';
+import { CYLINDER_FLOATS, DOT_RADIUS, type PartData } from '../scene';
 import type { Vec3 } from '../types';
-import { BACKDROP_FRAG, BACKDROP_VERT, CONTACT_FRAG, CYLINDER_FRAG, CYLINDER_VERT, DOT_FRAG, DOT_VERT, FACE_FRAG, FACE_VERT, FRAME_UNIFORMS, HEADER, SHADING, SPHERE_FRAG, SPHERE_VERT, SWEEP_VERT } from './shaders';
+import { BACKDROP_FRAG, CONTACT_FRAG, CYLINDER_VERT, DOT_FRAG, DOT_VERT, FACE_FRAG, FACE_VERT, FRAME_UNIFORMS, HEADER, ROD_FRAG, SCREEN_VERT, SHADING, SPHERE_FRAG, SPHERE_VERT, SWEEP_VERT } from './shaders';
 
 const SIDES = 24;
-const LITE_SIDES = 16;
+/** The size of the key light's depth map: its texels are as wide as its shadows are soft. */
+const MAP = 640;
+const RIBBON = [4, 4, 4, 4, 4, 4, 4, 4];
+const ROD = [3, 3, 4, 2];
 const DOT_FLOATS = 6;
 
 type Uniforms = Record<string, WebGLUniformLocation | null>;
@@ -34,10 +38,9 @@ interface Batch {
 }
 
 interface GpuPart {
-  continuous: boolean;
   spheres: Batch | null;
   bonds: Batch | null;
-  tubes: Batch | null;
+  ribbon: Batch | null;
 }
 
 export interface BoxFrame {
@@ -47,7 +50,6 @@ export interface BoxFrame {
   half: Vec3;
   faceAlpha: number;
   edgePx: number;
-  edgeAlpha: number;
 }
 
 /** How a frame is drawn into something other than the visible canvas (an image to save). */
@@ -78,11 +80,29 @@ export interface Frame {
   slabNear: number;
   slabFeather: number;
   box: BoxFrame | null;
-  dotPx: number;
+  /** What the reader can see of the scene, and all of it: a lamp's depth map is fitted to the two. */
+  seen: BoundingSphere;
+  scene: BoundingSphere;
 }
 
-const FRAME_NAMES = ['uView', 'uProj', 'uViewport', 'uPalette', 'uLayerAlpha'];
-const SHADING_NAMES = ['uVeil', 'uBg', 'uRimColor', 'uRim', 'uAmbient', 'uFog', 'uFogStrength', 'uAA', 'uSlab', 'uMinPx'];
+/** Who looks: the reader, or the key light when it takes its depth map. `plane` gives the reader's depth of a point. */
+interface Sight {
+  view: Mat4;
+  proj: Mat4;
+  plane: [number, number, number, number];
+  width: number;
+  height: number;
+  /** The least radius of a line, in pixels. */
+  least: number;
+}
+
+/** What a pass draws: 0 what is whole, 1 what is partly transparent, over it, and 2 the depth map of the key light. */
+type Pass = 0 | 1 | 2;
+
+const FRAME_NAMES = ['uView', 'uProj', 'uPlane', 'uSlab', 'uViewport', 'uPalette', 'uLayerAlpha'];
+const SHADING_NAMES = ['uBg', 'uAmbient', 'uFog', 'uAA', 'uRatio', 'uForced', 'uPass', 'uKeyMap', 'uToKey', 'uTexel'];
+// What casts no shadow: marks on the scene that are not matter.
+const WEIGHTLESS = ['selection', 'contacts'];
 
 function compile(gl: WebGL2RenderingContext, vertex: string, fragment: string, names: string[]): Program {
   const make = (type: number, source: string) => {
@@ -130,6 +150,10 @@ export class Renderer {
   readonly #boxFace: Program;
   readonly #dot: Program;
   readonly #backdrop: Program;
+  // The key light's depth map, and one empty texel that stands for it while it is drawn and where there is none.
+  readonly #maps: (WebGLTexture | null)[];
+  #lamp: WebGLFramebuffer | null = null;
+  #toKey: { matrix: Mat4; texel: number } | null = null;
   readonly #quad: WebGLBuffer | null;
   readonly #bonds: Mesh;
   readonly #tubes: Mesh;
@@ -139,28 +163,48 @@ export class Renderer {
   readonly #emptyVao: WebGLVertexArrayObject | null;
   readonly #edges: Batch;
   readonly #parts = new Map<string, GpuPart>();
-  #probeProgram?: Program;
+  #probePrograms?: [surface: Program, cut: Program];
   #probe?: ReturnType<ProbeLayer['upload']>;
   #dotVao: WebGLVertexArrayObject | null = null;
   #dotBuf: WebGLBuffer | null = null;
   #dotCount = 0;
   #dotMirror: Float32Array = new Float32Array(0);
-  readonly #pointRange: [number, number];
 
   constructor(gl: WebGL2RenderingContext) {
     this.#gl = gl;
     this.msaa = (gl.getParameter(gl.SAMPLES) as number) > 0;
     this.#depth = gl.getParameter(gl.STENCIL_BITS) === 8 && gl.getParameter(gl.DEPTH_BITS) === 24 && !readRendererInfo(gl).software ? new ContactDepth(gl) : null;
-    this.#contact = this.#depth ? compile(gl, BACKDROP_VERT, CONTACT_FRAG, ['uProj', 'uViewport', 'uDepth', 'uPairs', 'uGridFloor']) : null;
-    const range = gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE) as Float32Array;
-    this.#pointRange = [range[0] ?? 1, range[1] ?? 1];
+    this.#contact = this.#depth ? compile(gl, SCREEN_VERT, CONTACT_FRAG, ['uProj', 'uViewport', 'uDepth', 'uPairs', 'uGridFloor']) : null;
     const shared = [...FRAME_NAMES, ...SHADING_NAMES];
     this.#sphere = compile(gl, SPHERE_VERT, SPHERE_FRAG, shared);
-    this.#cylinder = compile(gl, CYLINDER_VERT, CYLINDER_FRAG, [...shared, 'uPixelRadius', 'uUnlit', 'uOpacity']);
-    this.#backbone = compile(gl, SWEEP_VERT, CYLINDER_FRAG, [...shared, 'uUnlit', 'uOpacity']);
+    this.#cylinder = compile(gl, CYLINDER_VERT, ROD_FRAG, [...shared, 'uPixelRadius', 'uEdge']);
+    this.#backbone = compile(gl, SWEEP_VERT, ROD_FRAG, shared);
     this.#boxFace = compile(gl, FACE_VERT, FACE_FRAG, [...FRAME_NAMES, 'uCenter', 'uHalf', 'uColor', 'uFaceAlpha']);
-    this.#dot = compile(gl, DOT_VERT, DOT_FRAG, [...shared, 'uPointSize', 'uDotColor']);
-    this.#backdrop = compile(gl, BACKDROP_VERT, BACKDROP_FRAG, ['uViewport', 'uBg', 'uGridMinor', 'uGridMajor', 'uGridPx', 'uVignette']);
+    this.#dot = compile(gl, DOT_VERT, DOT_FRAG, [...shared, 'uDot']);
+    this.#backdrop = compile(gl, SCREEN_VERT, BACKDROP_FRAG, ['uAt', 'uViewport', 'uBg', 'uGridMinor', 'uGridMajor', 'uGridPx', 'uVignette']);
+
+    this.#maps = [1, MAP].map((size) => {
+      const map = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, map);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, size, size);
+      for (const filter of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, filter, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
+      return map;
+    });
+    // Software drawing has no time for a second look at the scene.
+    if (this.#depth) {
+      this.#lamp = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.#lamp);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, this.#maps[1]!, 0);
+      gl.drawBuffers([gl.NONE]);
+      gl.readBuffer(gl.NONE);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+        gl.deleteFramebuffer(this.#lamp);
+        this.#lamp = null;
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    }
+    gl.bindTexture(gl.TEXTURE_2D, null);
 
     // Keep ownership of every static allocation, including the box buffers.
     const store = (data: Float32Array | Uint16Array) => {
@@ -172,26 +216,26 @@ export class Renderer {
       return buffer;
     };
     this.#quad = store(new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]));
-    // A bond has two half-cylinders so the colour changes sharply at the
-    // midpoint. A backbone segment uses one unsplit pair of lighter rings.
-    function rings(sides: number, halves: number): Mesh {
-      const vertices = new Float32Array(halves * 2 * sides * 4);
+    // A bond has two halves, so the colour changes sharply at the midpoint, and rings enough along each for its flare.
+    // A step of the ribbon is one unsplit pair of rings.
+    function rings(sides: number, halves: number, steps: number): Mesh {
+      const vertices = new Float32Array(halves * (steps + 1) * sides * 4);
       const indices: number[] = [];
       for (let half = 0; half < halves; ++half) {
-        const first = 2 * sides * half;
-        for (let i = 0; i < sides; ++i) {
-          const angle = i / sides * Math.PI * 2;
-          const x = Math.cos(angle), y = Math.sin(angle);
-          const a = first + i, b = first + (i + 1) % sides;
-          vertices.set([x, y, half / halves, half], 4 * a);
-          vertices.set([x, y, (half + 1) / halves, halves === 1 ? 1 : half], 4 * (a + sides));
-          indices.push(a, a + sides, b, b, a + sides, b + sides);
+        for (let step = 0; step <= steps; ++step) {
+          const first = sides * (half * (steps + 1) + step);
+          for (let i = 0; i < sides; ++i) {
+            const angle = i / sides * Math.PI * 2;
+            const a = first + i, b = first + (i + 1) % sides;
+            vertices.set([Math.cos(angle), Math.sin(angle), (half + step / steps) / halves, half], 4 * a);
+            if (step < steps) indices.push(a, a + sides, b, b, a + sides, b + sides);
+          }
         }
       }
       return { points: store(vertices), indices: store(new Uint16Array(indices)), count: indices.length };
     }
-    this.#bonds = rings(SIDES, 2);
-    this.#tubes = rings(LITE_SIDES, 1);
+    this.#bonds = rings(SIDES, 2, 4);
+    this.#tubes = rings(SIDES, 1, 1);
 
     // The box faces: a unit cube scaled by the box's half sizes in the vertex shader.
     const cube = new Float32Array([-1, -1, -1, 1, -1, -1, -1, 1, -1, 1, 1, -1, -1, -1, 1, 1, -1, 1, -1, 1, 1, 1, 1, 1]);
@@ -205,7 +249,7 @@ export class Renderer {
     store(cubeIndices);
 
     this.#emptyVao = gl.createVertexArray();
-    this.#edges = this.#batch(new Float32Array(12 * CYLINDER_FLOATS), [3, 3, 4], this.#bonds, true);
+    this.#edges = this.#batch(new Float32Array(12 * CYLINDER_FLOATS), ROD, this.#bonds, true);
     gl.bindVertexArray(null);
   }
 
@@ -235,7 +279,7 @@ export class Renderer {
   }
 
   #release(part: GpuPart): void {
-    for (const batch of [part.spheres, part.bonds, part.tubes]) {
+    for (const batch of [part.spheres, part.bonds, part.ribbon]) {
       if (!batch) continue;
       this.#gl.deleteVertexArray(batch.vao);
       this.#gl.deleteBuffer(batch.buffer);
@@ -250,27 +294,26 @@ export class Renderer {
       this.#parts.delete(id);
     }
     if (!data) return;
-    const { spheres, segments } = sweep(data);
-    const continuous = segments !== data.tube;
     this.#parts.set(id, {
-      continuous,
-      spheres: spheres.length ? this.#batch(spheres, [4, 2]) : null,
-      bonds: data.cylinderCount ? this.#batch(data.cylinders, [3, 3, 4], this.#bonds) : null,
-      tubes: data.tubeCount ? this.#batch(segments, continuous ? [4, 4, 4, 4, 4, 4] : [3, 3, 4], this.#tubes) : null,
+      spheres: data.sphereCount ? this.#batch(data.spheres, [4, 2]) : null,
+      bonds: data.cylinderCount ? this.#batch(data.cylinders, ROD, this.#bonds) : null,
+      ribbon: data.ribbonCount ? this.#batch(data.ribbon, RIBBON, this.#tubes) : null,
     });
     this.#gl.bindVertexArray(null);
   }
 
+  /** The probe surface, with the finer one around the pocket once it is ready. */
   setProbe(mesh: ProbeLayer | null) {
     const gl = this.#gl;
-    if (this.#probe) {
-      gl.deleteVertexArray(this.#probe.vao);
-      gl.deleteBuffer(this.#probe.points);
-      gl.deleteBuffer(this.#probe.indices);
-      this.#probe = undefined;
-    }
+    this.#probe?.dispose();
+    this.#probe = undefined;
     if (!mesh) return;
-    this.#probeProgram ??= compile(gl, HEADER + FRAME_UNIFORMS + mesh.vertex(SLOT.DOT), HEADER + FRAME_UNIFORMS + SHADING + mesh.fragment, [...FRAME_NAMES, ...SHADING_NAMES, 'uForced']);
+    const head = HEADER + FRAME_UNIFORMS;
+    const names = [...FRAME_NAMES, ...SHADING_NAMES, 'uRegion'];
+    this.#probePrograms ??= [
+      compile(gl, head + mesh.vertex, head + SHADING + mesh.fragment, [...names, 'uFine']),
+      compile(gl, SCREEN_VERT, head + SHADING + mesh.cut, [...names, 'uAt', 'uDepth', 'uSees', 'uField', 'uCloser', 'uGrid', 'uFiner', 'uTone', 'uLeast']),
+    ];
     this.#probe = mesh.upload(gl);
   }
 
@@ -319,85 +362,114 @@ export class Renderer {
     gl.bufferData(gl.ARRAY_BUFFER, this.#dotMirror, gl.DYNAMIC_DRAW);
   }
 
-  #setFrame(p: Program, frame: Frame, shaded: boolean, aa = this.msaa, veil = false): void {
+  #setFrame(p: Program, sight: Sight, frame: Frame, solid = false, pass: Pass = 0, aa = false): void {
     const gl = this.#gl;
+    const { palette } = frame;
     gl.useProgram(p.program);
-    gl.uniformMatrix4fv(p.u.uView!, false, frame.view);
-    gl.uniformMatrix4fv(p.u.uProj!, false, frame.proj);
-    gl.uniform2f(p.u.uViewport!, frame.width, frame.height);
-    gl.uniform3fv(p.u.uPalette!, frame.palette.data);
+    gl.uniformMatrix4fv(p.u.uView!, false, sight.view);
+    gl.uniformMatrix4fv(p.u.uProj!, false, sight.proj);
+    gl.uniform4fv(p.u.uPlane!, sight.plane);
+    gl.uniform4f(p.u.uSlab!, frame.slabNear, frame.slabFeather, solid ? 1 : 0, sight.least);
+    gl.uniform2f(p.u.uViewport!, sight.width, sight.height);
+    gl.uniform3fv(p.u.uPalette!, palette.data);
     gl.uniform1fv(p.u.uLayerAlpha!, frame.layerAlpha);
-    if (!shaded) return;
-    gl.uniform1f(p.u.uVeil!, veil ? 1 : 0);
-    gl.uniform3fv(p.u.uBg!, frame.palette.bg);
-    gl.uniform3fv(p.u.uRimColor!, frame.palette.ink);
-    gl.uniform1f(p.u.uRim!, frame.palette.rim);
-    gl.uniform1f(p.u.uAmbient!, frame.palette.ambient);
-    gl.uniform2f(p.u.uFog!, frame.fogNear, frame.fogFar);
-    gl.uniform1f(p.u.uFogStrength!, frame.palette.fog);
-    if (p.u.uAA) gl.uniform1f(p.u.uAA, aa ? 1 : 0);
-    gl.uniform2f(p.u.uSlab!, frame.slabNear, frame.slabFeather);
-    gl.uniform1f(p.u.uMinPx!, 1.1 * frame.dpr);
+    if (p.u.uPass === undefined) return;
+    gl.uniform3fv(p.u.uBg!, palette.bg);
+    gl.uniform1f(p.u.uAmbient!, palette.ambient);
+    gl.uniform3f(p.u.uFog!, frame.fogNear, frame.fogFar, palette.fog);
+    gl.uniform1f(p.u.uAA!, aa ? 1 : 0);
+    gl.uniform1f(p.u.uRatio!, frame.dpr);
+    gl.uniform1i(p.u.uForced!, palette.forced ? 1 : 0);
+    gl.uniform1f(p.u.uPass!, pass);
+    gl.uniform1i(p.u.uKeyMap!, 1);
+    gl.uniform1f(p.u.uTexel!, this.#toKey?.texel ?? 0);
+    if (this.#toKey) gl.uniformMatrix4fv(p.u.uToKey!, false, this.#toKey.matrix);
   }
 
   draw(frame: Frame, target: DrawTarget = {}): void {
     const gl = this.#gl;
     const begun = performance.now();
     const aa = target.aa ?? this.msaa;
-    const { bg } = frame.palette;
-    gl.viewport(0, 0, frame.width, frame.height);
+    const { palette } = frame;
+    const { bg } = palette;
+    const source = target.framebuffer ?? null;
+    const shows = (id: string) => !target.hide?.includes(id);
+    const solid = (!!this.#probe && shows('probe')) || (this.#parts.has('envelope') && shows('envelope'));
+    const reader: Sight = { view: frame.view, proj: frame.proj, plane: [0, 0, -1, 0], width: frame.width, height: frame.height, least: 0.62 * frame.dpr };
     gl.disable(gl.BLEND);
-    gl.disable(gl.CULL_FACE);
     gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
-    gl.clearColor(bg[0], bg[1], bg[2], 1);
-    gl.clearDepth(1);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
     gl.depthMask(true);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.clearDepth(1);
+
+    // The scene as the key light sees it, for the shadows. The light stays with the reader, so every view has its own map.
+    const bindMap = (k: number) => {
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, this.#maps[k]!);
+      gl.activeTexture(gl.TEXTURE0);
+    };
+    this.#toKey = null;
+    bindMap(0);
+    if (this.#lamp && !palette.forced) {
+      const lamp = lampOf(KEY, frame.view, frame.seen, frame.scene, MAP);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.#lamp);
+      gl.viewport(0, 0, MAP, MAP);
+      gl.clear(gl.DEPTH_BUFFER_BIT);
+      this.#drawGeometry({ ...lamp, width: MAP, height: MAP, least: 0.5 }, frame, shows, solid, 2, false);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, source);
+      this.#toKey = { matrix: lamp.toMap, texel: lamp.texel };
+      bindMap(1);
+    }
+
+    gl.viewport(0, 0, frame.width, frame.height);
+    gl.clearColor(bg[0], bg[1], bg[2], 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
 
     // The stage: a faint graticule and a vignette, so the canvas reads as an instrument and not as a black hole. An image
     // saved for a page or a slide asks for none of it (`backdrop: false`): the clear colour alone.
     gl.disable(gl.DEPTH_TEST);
     gl.depthMask(false);
-    if (target.backdrop !== false) {
-      gl.useProgram(this.#backdrop.program);
-      gl.uniform2f(this.#backdrop.u.uViewport!, frame.width, frame.height);
-      gl.uniform3fv(this.#backdrop.u.uBg!, bg);
-      const minor = frame.palette.forced ? bg : slotColor(frame.palette, SLOT.GRID);
-      const major = frame.palette.forced ? bg : slotColor(frame.palette, SLOT.GRID_MAJOR);
-      gl.uniform3fv(this.#backdrop.u.uGridMinor!, minor);
-      gl.uniform3fv(this.#backdrop.u.uGridMajor!, major);
-      gl.uniform1f(this.#backdrop.u.uGridPx!, 32 * frame.dpr);
-      gl.uniform1f(this.#backdrop.u.uVignette!, frame.palette.dark ? 0.24 : 0.05);
+    if (target.backdrop !== false && !palette.forced) {
+      const { program, u } = this.#backdrop;
+      gl.useProgram(program);
+      gl.uniform1f(u.uAt!, 0.999);
+      gl.uniform2f(u.uViewport!, frame.width, frame.height);
+      gl.uniform3fv(u.uBg!, bg);
+      gl.uniform3fv(u.uGridMinor!, slotColor(palette, SLOT.GRID));
+      gl.uniform3fv(u.uGridMajor!, slotColor(palette, SLOT.GRID_MAJOR));
+      gl.uniform1f(u.uGridPx!, 32 * frame.dpr);
+      gl.uniform1f(u.uVignette!, palette.dark ? 0.24 : 0.05);
       gl.bindVertexArray(this.#emptyVao);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
 
     gl.enable(gl.DEPTH_TEST);
-    gl.depthFunc(gl.LEQUAL);
     gl.depthMask(true);
-
-    this.#drawGeometry(frame, target, aa, false);
+    this.#drawGeometry(reader, frame, shows, solid, 0, aa);
     gl.depthMask(false);
     gl.enable(gl.BLEND);
+    const seen = !palette.forced && !!this.#contact && !!this.#depth?.resolve(frame.width, frame.height, source);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    if (!frame.palette.forced && this.#contact && this.#depth?.resolve(frame.width, frame.height, target.framebuffer ?? null)) {
+    if (seen) {
       gl.disable(gl.DEPTH_TEST);
-      const { program, u } = this.#contact;
+      const { program, u } = this.#contact!;
       gl.useProgram(program);
       gl.uniform1i(u.uDepth!, 0);
-      gl.uniform1f(u.uGridFloor!, (this.#probe?.spacing ?? 0) * 0.65);
+      gl.uniform1f(u.uGridFloor!, (this.#probe?.grids[0]![3] ?? 0) * 0.65);
       gl.uniform1i(u.uPairs!, target.refined ? 24 : 8);
       gl.uniform2f(u.uViewport!, frame.width, frame.height);
       gl.uniformMatrix4fv(u.uProj!, false, frame.proj);
       gl.bindVertexArray(this.#emptyVao);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
-      gl.bindTexture(gl.TEXTURE_2D, null);
       gl.enable(gl.DEPTH_TEST);
     }
-    this.#drawGeometry(frame, target, aa, true);
+    this.#drawGeometry(reader, frame, shows, solid, 1, aa);
+    if (this.#probe && shows('probe')) this.#drawCut(reader, frame, seen, aa);
+    gl.bindTexture(gl.TEXTURE_2D, null);
     gl.disable(gl.BLEND);
     gl.depthMask(true);
-    if (frame.box) this.#drawBox(frame, frame.box);
+    if (frame.box) this.#drawBox(reader, frame, frame.box);
     gl.bindVertexArray(null);
     if (this.onCost && !this.#timing && !target.refined && target.framebuffer === undefined) this.#time(begun, frame.width * frame.height);
   }
@@ -424,81 +496,115 @@ export class Renderer {
     setTimeout(look, 3);
   }
 
-  #drawGeometry(frame: Frame, target: DrawTarget, aa: boolean, veil: boolean): void {
+  // The probe surface comes first: its nearest face marks the stencil, 1 where the reader looks through the cut at its inside.
+  #drawProbe(sight: Sight, frame: Frame, pass: Pass, aa: boolean): void {
     const gl = this.#gl;
+    const probe = this.#probe!, [surface] = this.#probePrograms!;
+    this.#setFrame(surface, sight, frame, true, pass, aa);
+    gl.uniform4fv(surface.u.uRegion!, probe.region);
+    gl.enable(gl.STENCIL_TEST);
+    gl.stencilFunc(gl.ALWAYS, 1, 255);
+    gl.stencilOpSeparate(gl.FRONT, gl.KEEP, gl.KEEP, gl.ZERO);
+    gl.stencilOpSeparate(gl.BACK, gl.KEEP, gl.KEEP, gl.REPLACE);
+    // While the surface fades in, its nearest face alone is seen.
+    gl.depthMask(true);
+    probe.shells.forEach(({ vao, count }, fine) => {
+      gl.uniform1i(surface.u.uFine!, fine);
+      gl.bindVertexArray(vao);
+      gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, 0);
+    });
+    gl.depthMask(pass !== 1);
+    gl.disable(gl.STENCIL_TEST);
+  }
+
+  // The plane of the cut, wherever nothing stands before it and the inside of the surface lies behind.
+  #drawCut(sight: Sight, frame: Frame, sees: boolean, aa: boolean): void {
+    const gl = this.#gl;
+    const probe = this.#probe!, cut = this.#probePrograms![1];
+    const { proj } = frame;
+    const at = -(frame.slabNear - 0.5 * frame.slabFeather);
+    this.#setFrame(cut, sight, frame, true, 0, aa);
+    gl.uniform1f(cut.u.uAt!, -(proj[10]! * at + proj[14]!) / at);
+    gl.uniform1i(cut.u.uDepth!, 0);
+    gl.uniform1i(cut.u.uSees!, sees ? 1 : 0);
+    gl.uniform1f(cut.u.uTone!, frame.palette.dark ? 0.34 : 0.22);
+    gl.uniform4fv(cut.u.uRegion!, probe.region);
+    ['uField', 'uCloser'].forEach((name, k) => {
+      gl.uniform1i(cut.u[name]!, 2 + k);
+      gl.activeTexture(gl.TEXTURE2 + k);
+      gl.bindTexture(gl.TEXTURE_3D, probe.fields[k]!);
+      gl.uniform4fv(cut.u[['uGrid', 'uFiner'][k]!]!, probe.grids[k]!);
+    });
+    gl.activeTexture(gl.TEXTURE0);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.enable(gl.STENCIL_TEST);
+    gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+    gl.bindVertexArray(this.#emptyVao);
+    // Along a contour of the inside, a sliver of a front face can be the nearest. There the depth below the surface tells.
+    for (const [mark, least] of [[1, -0.3], [0, 0.15]] as const) {
+      gl.stencilFunc(gl.EQUAL, mark, 255);
+      gl.uniform1f(cut.u.uLeast!, least);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+    gl.disable(gl.STENCIL_TEST);
+  }
+
+  #drawGeometry(sight: Sight, frame: Frame, shows: (id: string) => boolean, solid: boolean, pass: Pass, aa: boolean): void {
+    const gl = this.#gl;
+    const parts = [...this.#parts].filter(([id]) => shows(id) && (pass < 2 || !WEIGHTLESS.includes(id))).map(([, part]) => part);
+    const soft = aa && pass === 0;
+    gl.frontFace(gl.CCW);
+    if (this.#probe && shows('probe')) this.#drawProbe(sight, frame, pass, aa);
+
     // Atoms and end caps: ray-cast spheres, with smooth edges from alpha-to-coverage when the context is multisampled.
-    this.#setFrame(this.#sphere, frame, true, aa, veil);
-    if (aa && !veil) gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE);
-    for (const [id, part] of this.#parts) {
-      if (target.hide?.includes(id)) continue;
-      if (!part.spheres?.vao) continue;
-      gl.bindVertexArray(part.spheres.vao);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, part.spheres.count);
+    this.#setFrame(this.#sphere, sight, frame, solid, pass, aa);
+    if (soft) gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE);
+    for (const { spheres } of parts) {
+      if (!spheres?.vao) continue;
+      gl.bindVertexArray(spheres.vao);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, spheres.count);
     }
     gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
 
-    if (this.#probe && this.#probeProgram && !target.hide?.includes('probe')) {
-      this.#setFrame(this.#probeProgram, frame, true, aa, veil);
-      gl.uniform1i(this.#probeProgram.u.uForced!, Number(frame.palette.forced));
-      gl.frontFace(gl.CCW);
-      gl.bindVertexArray(this.#probe.vao);
-      gl.drawElements(gl.TRIANGLES, this.#probe.count, gl.UNSIGNED_INT, 0);
-      gl.disable(gl.CULL_FACE);
+    // The rings of the meshes wind clockwise on the outside. Their inside shows only where the section opens a solid protein.
+    gl.frontFace(gl.CW);
+    gl.enable(gl.CULL_FACE);
+    this.#setFrame(this.#backbone, sight, frame, solid, pass, aa);
+    for (const { ribbon } of parts) {
+      if (!ribbon?.vao) continue;
+      gl.bindVertexArray(ribbon.vao);
+      gl.drawElementsInstanced(gl.TRIANGLES, this.#tubes.count, gl.UNSIGNED_SHORT, 0, ribbon.count);
     }
-
-    // The ring indices wind clockwise on the outside. Draw only the visible skin
-    // in the translucent pass so its rear wall does not double the opacity.
-    if (veil) {
-      gl.enable(gl.CULL_FACE);
-      gl.frontFace(gl.CW);
-    }
-    this.#setFrame(this.#backbone, frame, true, aa, veil);
-    gl.uniform1f(this.#backbone.u.uOpacity!, 1);
-    gl.uniform1f(this.#backbone.u.uUnlit!, 0);
-    for (const [id, part] of this.#parts) {
-      if (!part.continuous || !part.tubes?.vao || target.hide?.includes(id)) continue;
-      gl.bindVertexArray(part.tubes.vao);
-      gl.drawElementsInstanced(gl.TRIANGLES, this.#tubes.count, gl.UNSIGNED_SHORT, 0, part.tubes.count);
-    }
-
-    this.#setFrame(this.#cylinder, frame, true, aa, veil);
+    if (solid && pass === 0) gl.disable(gl.CULL_FACE);
+    this.#setFrame(this.#cylinder, sight, frame, solid, pass, aa);
     gl.uniform1f(this.#cylinder.u.uPixelRadius!, 0);
-    gl.uniform1f(this.#cylinder.u.uUnlit!, 0);
-    gl.uniform1f(this.#cylinder.u.uOpacity!, 1);
-    for (const [id, part] of this.#parts) {
-      if (target.hide?.includes(id)) continue;
-      if (part.bonds?.vao) {
-        gl.bindVertexArray(part.bonds.vao);
-        gl.drawElementsInstanced(gl.TRIANGLES, this.#bonds.count, gl.UNSIGNED_SHORT, 0, part.bonds.count);
-      }
-      if (!part.continuous && part.tubes?.vao) {
-        gl.bindVertexArray(part.tubes.vao);
-        gl.drawElementsInstanced(gl.TRIANGLES, this.#tubes.count, gl.UNSIGNED_SHORT, 0, part.tubes.count);
-      }
+    gl.uniform3f(this.#cylinder.u.uEdge!, 0, 0, 0);
+    for (const { bonds } of parts) {
+      if (!bonds?.vao) continue;
+      gl.bindVertexArray(bonds.vao);
+      gl.drawElementsInstanced(gl.TRIANGLES, this.#bonds.count, gl.UNSIGNED_SHORT, 0, bonds.count);
     }
-
     gl.disable(gl.CULL_FACE);
     gl.frontFace(gl.CCW);
-    if (this.#dotCount > 0 && this.#dotVao) {
-      if (aa && !veil) gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE);
-      this.#setFrame(this.#dot, frame, true, aa, veil);
-      const size = Math.min(this.#pointRange[1], Math.max(this.#pointRange[0], frame.dotPx));
-      gl.uniform1f(this.#dot.u.uPointSize!, size);
-      gl.uniform3fv(this.#dot.u.uDotColor!, slotColor(frame.palette, SLOT.DOT));
+
+    if (this.#dotCount > 0 && this.#dotVao && pass < 2 && shows('dots')) {
+      if (soft) gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE);
+      this.#setFrame(this.#dot, sight, frame, solid, pass, aa);
+      gl.uniform2f(this.#dot.u.uDot!, DOT_RADIUS, 0.8 * frame.dpr);
       gl.bindVertexArray(this.#dotVao);
       gl.drawArrays(gl.POINTS, 0, this.#dotCount);
       gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
     }
   }
 
-  #drawBox(frame: Frame, box: BoxFrame): void {
+  #drawBox(sight: Sight, frame: Frame, box: BoxFrame): void {
     const gl = this.#gl;
     const colour = slotColor(frame.palette, SLOT.BOX);
     gl.depthMask(false);
     gl.enable(gl.BLEND);
 
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    this.#setFrame(this.#boxFace, frame, false);
+    this.#setFrame(this.#boxFace, sight, frame);
     gl.uniform3fv(this.#boxFace.u.uCenter!, box.center);
     gl.uniform3fv(this.#boxFace.u.uHalf!, box.half);
     gl.uniform3fv(this.#boxFace.u.uColor!, colour);
@@ -507,18 +613,20 @@ export class Renderer {
     gl.drawElements(gl.TRIANGLES, this.#cubeIndexCount, gl.UNSIGNED_SHORT, 0);
 
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    this.#setFrame(this.#cylinder, frame, true);
-    gl.uniform1f(this.#cylinder.u.uPixelRadius!, box.edgePx * frame.dpr);
-    gl.uniform1f(this.#cylinder.u.uUnlit!, 1);
+    this.#setFrame(this.#cylinder, sight, frame);
+    gl.uniform1f(this.#cylinder.u.uPixelRadius!, box.edgePx * 0.5 * frame.dpr);
+    // Inked like a reticle: firm arms at the corners and a fine line between them, and firm all along while it is edited.
+    const arm = 0.16 * Math.min(...box.half) + 0.6;
+    const edited = clamp((box.edgePx - 1.4) / 0.7, 0, 1);
     gl.bindVertexArray(this.#edges.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.#edges.buffer);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, box.edges);
     // Where the edge passes behind an atom it is drawn faintly, so the box is never lost behind the protein.
     gl.depthFunc(gl.GREATER);
-    gl.uniform1f(this.#cylinder.u.uOpacity!, box.edgeAlpha * 0.3);
+    gl.uniform3f(this.#cylinder.u.uEdge!, 0.3, arm, edited);
     gl.drawElementsInstanced(gl.TRIANGLES, this.#bonds.count, gl.UNSIGNED_SHORT, 0, 12);
     gl.depthFunc(gl.LEQUAL);
-    gl.uniform1f(this.#cylinder.u.uOpacity!, box.edgeAlpha);
+    gl.uniform3f(this.#cylinder.u.uEdge!, 1, arm, edited);
     gl.drawElementsInstanced(gl.TRIANGLES, this.#bonds.count, gl.UNSIGNED_SHORT, 0, 12);
 
     gl.disable(gl.BLEND);
@@ -589,10 +697,12 @@ export class Renderer {
     for (const part of this.#parts.values()) this.#release(part);
     this.#parts.clear();
     this.#depth?.dispose();
-    for (const p of [this.#contact, this.#sphere, this.#cylinder, this.#backbone, this.#probeProgram, this.#boxFace, this.#dot, this.#backdrop]) {
+    for (const p of [this.#contact, this.#sphere, this.#cylinder, this.#backbone, ...(this.#probePrograms ?? []), this.#boxFace, this.#dot, this.#backdrop]) {
       if (p) gl.deleteProgram(p.program);
     }
     this.setProbe(null);
+    gl.deleteFramebuffer(this.#lamp);
+    for (const map of this.#maps) gl.deleteTexture(map);
     for (const buffer of this.#buffers) gl.deleteBuffer(buffer);
     gl.deleteBuffer(this.#edges.buffer);
     gl.deleteBuffer(this.#dotBuf);

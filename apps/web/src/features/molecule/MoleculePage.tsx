@@ -2,7 +2,8 @@
 // honest Energy breakdown (AC-MOLECULE-02), distance-only Contacts (AC-MOLECULE-04), and read-only FlexAuditPanel (FX-11).
 import { useQuery } from "@tanstack/react-query";
 import { Link, Navigate, useNavigate, useParams } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   asAppError,
   energyQuery,
@@ -16,7 +17,7 @@ import {
   runQuery,
 } from "../../shared/api";
 import { engineName, PocketDiagram2D } from "../../shared/chem";
-import { formatCount, formatDecimal } from "../../shared/lib";
+import { announce, formatCount, formatDecimal } from "../../shared/lib";
 import { PoseLandscape } from "./PoseLandscape";
 import { poseLandscape } from "./poseLandscape";
 import { FlagTag, naTzOfEngines } from "../../shared/flags";
@@ -42,7 +43,9 @@ import { FlexTab } from "./FlexTab";
 import { FrozenCheckLine } from "./FrozenCheckLine";
 import { frozenCheckView } from "./frozenCheck";
 import { poseRolesForViewer } from "./poseRoles";
-import { selectedPoseContacts } from "./poseContacts";
+import { contactPairsForViewer, residuePairs, selectedPoseContacts } from "./poseContacts";
+import { pocketGeometry } from "./pocketGeometry";
+import { StageSlot, useStageHost } from "./StageSlot";
 import { ValidityPanel } from "./ValidityPanel";
 import { energyReasonOf, energyRowsOf } from "./energyTerms";
 import { EngineScores, ScoreCardView } from "./EngineScores";
@@ -179,6 +182,12 @@ function Molecule({ id, ligand }: { id: string; ligand: string }) {
   const [selectedContactResidue, setSelectedContactResidue] = useState<
     string | null
   >(null);
+  // Who is in front: the residue under the pointer in the view, the table or the map, and the residue that was picked. Each of the three
+  // says it to the other two; the camera goes to a residue picked in the table or the map (`look`), and stays where it is for one picked in the view.
+  const [hoverResidue, setHoverResidue] = useState<string | null>(null);
+  const [look, setLook] = useState<{ residue: string; nonce: number } | null>(null);
+  const stageHost = useStageHost();
+  const stageOn = useRef(false);
   const [receptorText, setReceptorText] = useState<string | null>(null);
   const [rawPoseModel, setRawPoseModel] = useState<string | null>(null);
   const [poseText, setPoseText] = useState<string | null>(null);
@@ -344,7 +353,8 @@ function Molecule({ id, ligand }: { id: string; ligand: string }) {
   });
   const poseContacts = useQuery({
     ...poseContactsQuery(id, ligand, effectivePose?.pose_id ?? "", contactCutoff),
-    enabled: Boolean(effectivePose && activeTab === "contacts"),
+    // The 3D view draws the contacts too, so the Pose tab asks for them as well.
+    enabled: Boolean(effectivePose && (activeTab === "contacts" || activeTab === "pose")),
   });
   const measured = useMemo(
     () => effectivePose && poseContacts.data?.pose_id === effectivePose.pose_id
@@ -352,6 +362,38 @@ function Molecule({ id, ligand }: { id: string; ligand: string }) {
       : null,
     [effectivePose, poseContacts.data],
   );
+
+  const contactPairs = useMemo(
+    () => (effectivePose && poseContacts.data?.pose_id === effectivePose.pose_id ? contactPairsForViewer(poseContacts.data) : []),
+    [effectivePose, poseContacts.data],
+  );
+  // The map of the pocket lays the pose on its plane and the residues round it where they are, from the same files the view draws.
+  const poseFile = rawPoseModel ?? poseText;
+  const geometry = useMemo(
+    () => (activeTab === "contacts" && receptorText && poseFile && contactPairs.length > 0 ? pocketGeometry(poseFile, receptorText, contactPairs) : null),
+    [activeTab, receptorText, poseFile, contactPairs],
+  );
+  const spot = hoverResidue ?? selectedContactResidue;
+  const poseOnShow = effectivePose?.pose_id ?? null;
+  const viewerContacts = useMemo(
+    () => (poseOnShow && contactPairs.length > 0 ? { pose: poseOnShow, pairs: contactPairs, spot } : null),
+    [poseOnShow, contactPairs, spot],
+  );
+  // A residue that was in front when the rows it was in were replaced (another pose, another cutoff) is in front no longer.
+  useEffect(() => setHoverResidue(null), [poseOnShow, contactCutoff]);
+  /** A residue picked (or put down again) in the view, the table or the map. */
+  const pickResidue = (residue: string | null, where: "view" | "table" | "map") => {
+    const next = residue && residue !== selectedContactResidue ? residue : null;
+    setSelectedContactResidue(next);
+    // The row under the pointer is a new one after a pick, and the old one never says that the pointer has left it.
+    setHoverResidue(null);
+    if (!next) return;
+    if (where !== "view") setLook((was) => ({ residue: next, nonce: (was?.nonce ?? 0) + 1 }));
+    const pairs = contactPairs.filter((p) => p.residue === next);
+    if (pairs.length > 0) {
+      announce(copy("ui.viewer.contact_spot", { residue: next, count: formatCount(pairs.length), distance: formatDecimal(Math.min(...pairs.map((p) => p.distance)), 2) }));
+    }
+  };
 
   const { roles: rolesInput, movedBonds } = poseRolesForViewer(
     poseMeta.isPending,
@@ -413,11 +455,71 @@ function Molecule({ id, ligand }: { id: string; ligand: string }) {
     return [receptorText, poseText].filter(Boolean).join("\n");
   }, [receptorText, poseText]);
 
+  const overlayStructure = rawPoseModel ?? poseText;
+  const viewerPoses: ViewerPoseOverlay[] = [
+    ...(receptorText && overlayStructure && effectivePose
+      ? [
+          {
+            id: effectivePose.pose_id,
+            label: copy("results.molecule.reference_rank", { rank: formatCount(effectivePose.rank) }),
+            // The complex of an induced-fit pose, else the pose alone (its bond roles count the atoms of that SDF, not of the complex).
+            structureText: inducedComplexText ?? overlayStructure,
+            engine: effectivePose.engine,
+            roles: inducedComplexText ? null : rolesInput,
+          },
+        ]
+      : []),
+    ...(receptorText && comparePose && comparePoseModel
+      ? [
+          {
+            id: comparePose.pose_id,
+            label: copy("results.molecule.reference_rank", { rank: formatCount(comparePose.rank) }),
+            structureText: comparePoseModel,
+            engine: comparePose.engine,
+            tint: comparePose.engine === effectivePose?.engine ? "comparison" as const : undefined,
+          },
+        ]
+      : []),
+  ];
+  if (receptorText && referenceInput) {
+    viewerPoses.push({ id: "local-reference-ligand", label: referenceInput.name,
+      structureText: referenceInput.model, tint: "reference" });
+  }
+  if (receptorText && peptideInput) {
+    viewerPoses.push({ id: "local-reference-peptide", label: peptideInput.name,
+      structureText: peptideInput.model, tint: "peptide" });
+  }
+  // The 3D view is rendered here, whichever tab shows it and whether or not the molecule's own numbers have come: it goes into the
+  // host the tabs share (`StageSlot`), so going to another tab, or to the next molecule, does not make the view again.
+  if (effectivePose || combinedPdbText) stageOn.current = true;
+  const stage =
+    stageOn.current && stageHost
+      ? createPortal(
+          <ViewerShell
+            structureText={receptorText ?? rawPoseModel ?? combinedPdbText}
+            box={rawPoses?.box ?? null}
+            poses={viewerPoses.length > 0 ? viewerPoses : undefined}
+            loading={structureLoading}
+            movedBonds={effectivePose ? movedBonds : undefined}
+            contacts={viewerContacts}
+            onResidueHover={setHoverResidue}
+            onResidueClick={(residue) => pickResidue(residue, "view")}
+            look={look}
+          />,
+          stageHost,
+        )
+      : null;
+
   if (mol.isPending) {
+    // The numbers of the molecule are not here yet, and the numbers of the one before it are not its: the page says so with a skeleton
+    // and keeps the view, which has the same protein and takes the next molecule in when it has come.
     return (
-      <div className="content-gutter mx-auto w-full max-w-[var(--layout-content-max)] py-6">
+      <div className="content-gutter mx-auto w-full max-w-[var(--layout-content-max)] space-y-6 py-6" data-molecule-detail={ligand}>
         <span className="sr-only">MOLECULE</span>
+        <h1 className="page-title">{ligand}</h1>
         <Skeleton lines={6} label={copy("ui.state.loading")} />
+        {stageOn.current ? <StageSlot host={stageHost} /> : null}
+        {stage}
       </div>
     );
   }
@@ -517,40 +619,6 @@ function Molecule({ id, ligand }: { id: string; ligand: string }) {
   const scoreInvalid: string | null = data.invalid ?? invalidOf(mainCell, mainCell?.score);
   const runNotices = run.data?.notices;
 
-  const overlayStructure = rawPoseModel ?? poseText;
-  const viewerPoses: ViewerPoseOverlay[] = [
-    ...(receptorText && overlayStructure && effectivePose
-      ? [
-          {
-            id: effectivePose.pose_id,
-            label: copy("results.molecule.reference_rank", { rank: formatCount(effectivePose.rank) }),
-            // The complex of an induced-fit pose, else the pose alone (its bond roles count the atoms of that SDF, not of the complex).
-            structureText: inducedComplexText ?? overlayStructure,
-            engine: effectivePose.engine,
-            roles: inducedComplexText ? null : rolesInput,
-          },
-        ]
-      : []),
-    ...(receptorText && comparePose && comparePoseModel
-      ? [
-          {
-            id: comparePose.pose_id,
-            label: copy("results.molecule.reference_rank", { rank: formatCount(comparePose.rank) }),
-            structureText: comparePoseModel,
-            engine: comparePose.engine,
-            tint: comparePose.engine === effectivePose?.engine ? "comparison" as const : undefined,
-          },
-        ]
-      : []),
-  ];
-  if (receptorText && referenceInput) {
-    viewerPoses.push({ id: "local-reference-ligand", label: referenceInput.name,
-      structureText: referenceInput.model, tint: "reference" });
-  }
-  if (receptorText && peptideInput) {
-    viewerPoses.push({ id: "local-reference-peptide", label: peptideInput.name,
-      structureText: peptideInput.model, tint: "peptide" });
-  }
   const crossRmsdEntries = Object.entries(rawPoses?.cross_engine_rmsd_A ?? {});
   // Why the pose shown is the one the page opens on, in the server's own sentence (GN-RANK: GNINA lists its poses by CNN score, the page shows
   // the one with the best Vina score), and the engines that have such a sentence.
@@ -562,16 +630,10 @@ function Molecule({ id, ligand }: { id: string; ligand: string }) {
 
   const poseTabContent = (
     <div className="space-y-4">
-      {poses.isPending ? (
+      {poses.isPending && !stageOn.current ? (
         <Skeleton lines={3} label={copy("results.molecule.pose_loading")} />
-      ) : effectivePose || combinedPdbText ? (
-        <ViewerShell
-          structureText={receptorText ?? rawPoseModel ?? combinedPdbText}
-          box={rawPoses?.box ?? null}
-          poses={viewerPoses.length > 0 ? viewerPoses : undefined}
-          loading={structureLoading}
-          movedBonds={effectivePose ? movedBonds : undefined}
-        />
+      ) : effectivePose || combinedPdbText || stageOn.current ? (
+        <StageSlot host={stageHost} />
       ) : (
         <Banner kind="info" title={copy("results.molecule.pose_unavailable")} />
       )}
@@ -946,9 +1008,19 @@ function Molecule({ id, ligand }: { id: string; ligand: string }) {
     filteredContacts.some((c) => c.residue === selectedContactResidue)
       ? selectedContactResidue
       : null;
+  // A residue picked lists every pair of its atoms with the pose's, nearest first, where the server sent them; else the row it has.
+  const picked = activeContactResidue
+    ? effectivePose && poseContacts.data?.pose_id === effectivePose.pose_id
+      ? residuePairs(poseContacts.data, activeContactResidue)
+      : []
+    : [];
   const displayedContacts = activeContactResidue
-    ? filteredContacts.filter((c) => c.residue === activeContactResidue)
+    ? picked.length > 0
+      ? picked
+      : filteredContacts.filter((c) => c.residue === activeContactResidue)
     : filteredContacts;
+  // The view, the map and the table are one investigation when there is a pose to look at: the view stands beside them.
+  const together = Boolean(effectivePose && stageOn.current);
   const contactsTabContent = (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -977,50 +1049,130 @@ function Molecule({ id, ligand }: { id: string; ligand: string }) {
       {effectivePose ? (
         <h2 className="text-md font-[600] text-ink">{copy("results.molecule.contacts_for_pose", { rank: effectivePose.rank })}</h2>
       ) : null}
-      {measured?.zinc.length ? (
-        <section className="panel space-y-2 p-5" data-zinc-donors="">
-          <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-sm font-[600] text-ink">{copy("results.molecule.zinc_distances")}</h3>
-            <Tag>{copy("results.molecule.zinc_donor_label")}</Tag>
+      <div className={together ? "grid gap-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] lg:items-start" : "space-y-4"}>
+        {together ? (
+          <div className="min-w-0 lg:sticky lg:top-4">
+            <StageSlot host={stageHost} />
           </div>
-          <dl className="space-y-2 text-sm">
-            {measured.zinc.map(({ site, atoms }) => (
-              <div key={site} className="flex flex-wrap items-baseline gap-2">
-                <dt className="mono text-ink">{site}</dt>
-                <dd className="num text-ink-2">{atoms.map(({ label, distance }) => label + " " + formatDecimal(distance, 2) + " Å").join(" · ")}</dd>
+        ) : null}
+        <div className="min-w-0 space-y-4">
+          {measured?.zinc.length ? (
+            <section className="panel space-y-2 p-5" data-zinc-donors="">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-[600] text-ink">{copy("results.molecule.zinc_distances")}</h3>
+                <Tag>{copy("results.molecule.zinc_donor_label")}</Tag>
               </div>
-            ))}
-          </dl>
-        </section>
-      ) : null}
-      {measured?.zincNonDonors.length ? (
-        <section className="panel border-l-4 border-l-danger space-y-2 p-5" data-zinc-non-donors="">
-          <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-sm font-[600] text-ink">{copy("results.molecule.zinc_non_donor_title")}</h3>
-            <Tag tone="strong">{copy("results.molecule.zinc_non_donor_label")}</Tag>
-          </div>
-          <p className="text-xs text-ink-2">{copy("results.molecule.zinc_non_donor_note")}</p>
-          <dl className="space-y-2 text-sm">
-            {measured.zincNonDonors.map(({ site, atoms }) => (
-              <div key={site} className="flex flex-wrap items-baseline gap-2">
-                <dt className="mono text-ink">{site}</dt>
-                <dd className="num font-[500] text-ink">
-                  {atoms.map(({ label, distance }) => `${label} ${formatDecimal(distance, 2)} Å`).join(" · ")}
-                </dd>
+              <dl className="space-y-2 text-sm">
+                {measured.zinc.map(({ site, atoms }) => (
+                  <div key={site} className="flex flex-wrap items-baseline gap-2">
+                    <dt className="mono text-ink">{site}</dt>
+                    <dd className="num text-ink-2">{atoms.map(({ label, distance }) => label + " " + formatDecimal(distance, 2) + " Å").join(" · ")}</dd>
+                  </div>
+                ))}
+              </dl>
+            </section>
+          ) : null}
+          {measured?.zincNonDonors.length ? (
+            <section className="panel border-l-4 border-l-danger space-y-2 p-5" data-zinc-non-donors="">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-[600] text-ink">{copy("results.molecule.zinc_non_donor_title")}</h3>
+                <Tag tone="strong">{copy("results.molecule.zinc_non_donor_label")}</Tag>
               </div>
-            ))}
-          </dl>
-        </section>
-      ) : null}
-      {filteredContacts.length > 0 ? (
-        <PocketDiagram2D
-          ligandName={data.ligand}
-          contacts={filteredContacts}
-          conservedResidues={conservedResidues}
-          selectedResidue={activeContactResidue}
-          onSelectResidue={setSelectedContactResidue}
-        />
-      ) : null}
+              <p className="text-xs text-ink-2">{copy("results.molecule.zinc_non_donor_note")}</p>
+              <dl className="space-y-2 text-sm">
+                {measured.zincNonDonors.map(({ site, atoms }) => (
+                  <div key={site} className="flex flex-wrap items-baseline gap-2">
+                    <dt className="mono text-ink">{site}</dt>
+                    <dd className="num font-[500] text-ink">
+                      {atoms.map(({ label, distance }) => `${label} ${formatDecimal(distance, 2)} Å`).join(" · ")}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </section>
+          ) : null}
+          {filteredContacts.length > 0 ? (
+            <PocketDiagram2D
+              ligandName={data.ligand}
+              geometry={geometry}
+              contacts={filteredContacts}
+              conservedResidues={conservedResidues}
+              selectedResidue={activeContactResidue}
+              onSelectResidue={(residue) => pickResidue(residue, "map")}
+              previewResidue={hoverResidue}
+              onPreviewResidue={setHoverResidue}
+            />
+          ) : null}
+          {effectivePose && poseContacts.isPending ? (
+            <Skeleton lines={3} label={copy("ui.state.loading")} />
+          ) : effectivePose && poseContacts.error ? (
+            <ErrorPanel error={asAppError(poseContacts.error)} />
+          ) : displayedContacts.length > 0 ? (
+            <section className="panel p-5">
+              <table className="w-full border-collapse text-sm">
+                <thead>
+                  <tr className="border-b border-line-2 text-left legend">
+                    <th scope="col" className="py-2 pr-3">
+                      {copy("results.molecule.col_residue")}
+                    </th>
+                    <th scope="col" className="py-2 pr-3">
+                      {copy("results.molecule.col_atom")}
+                    </th>
+                    <th scope="col" className="py-2 pr-3">
+                      {copy("results.molecule.col_interaction")}
+                    </th>
+                    <th scope="col" className="py-2 text-right">
+                      {copy("results.molecule.col_distance")}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {displayedContacts.map((c, idx) => {
+                    const inter = describeInteraction(c.interaction);
+                    return (
+                      <tr
+                        key={`${c.residue}-${idx}`}
+                        className="border-b border-line last:border-0 data-[spot]:bg-hover"
+                        data-contact-row={c.residue}
+                        data-spot={spot === c.residue ? "" : undefined}
+                        onPointerEnter={() => setHoverResidue(c.residue)}
+                        onPointerLeave={() => setHoverResidue(null)}
+                      >
+                        <th
+                          scope="row"
+                          className="mono py-2 pr-3 text-left font-[500] text-ink"
+                        >
+                          <button
+                            type="button"
+                            className="-mx-1 rounded-1 px-1 text-left underline-offset-2 hover:underline"
+                            aria-pressed={activeContactResidue === c.residue}
+                            onClick={() => pickResidue(c.residue, "table")}
+                            onFocus={() => setHoverResidue(c.residue)}
+                            onBlur={() => setHoverResidue(null)}
+                          >
+                            {c.residue}
+                          </button>
+                        </th>
+                        <td className="mono py-2 pr-3 text-ink-2">{c.atoms}</td>
+                        <td className="py-2 pr-3">
+                          <Tag tone={inter.tone}>{inter.label}</Tag>
+                        </td>
+                        <td className="num py-2 text-right text-ink-2">
+                          {formatDecimal(c.distance_A, 2)} Å
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </section>
+          ) : (
+            <p className="panel p-5 text-sm text-ink-2">
+              {copy("results.molecule.contacts_unavailable")}
+            </p>
+          )}
+        </div>
+      </div>
       {plifResidues.length > 0 && plifEngines.length > 1 ? (
         <section
           className="space-y-3 panel p-5"
@@ -1134,61 +1286,6 @@ function Molecule({ id, ligand }: { id: string; ligand: string }) {
           </div>
         </section>
       ) : null}
-      {effectivePose && poseContacts.isPending ? (
-        <Skeleton lines={3} label={copy("ui.state.loading")} />
-      ) : effectivePose && poseContacts.error ? (
-        <ErrorPanel error={asAppError(poseContacts.error)} />
-      ) : displayedContacts.length > 0 ? (
-        <section className="panel p-5">
-          <table className="w-full border-collapse text-sm">
-            <thead>
-              <tr className="border-b border-line-2 text-left legend">
-                <th scope="col" className="py-2 pr-3">
-                  {copy("results.molecule.col_residue")}
-                </th>
-                <th scope="col" className="py-2 pr-3">
-                  {copy("results.molecule.col_atom")}
-                </th>
-                <th scope="col" className="py-2 pr-3">
-                  {copy("results.molecule.col_interaction")}
-                </th>
-                <th scope="col" className="py-2 text-right">
-                  {copy("results.molecule.col_distance")}
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {displayedContacts.map((c, idx) => {
-                const inter = describeInteraction(c.interaction);
-                return (
-                  <tr
-                    key={`${c.residue}-${idx}`}
-                    className="border-b border-line last:border-0"
-                  >
-                    <th
-                      scope="row"
-                      className="mono py-2 pr-3 text-left font-[500] text-ink"
-                    >
-                      {c.residue}
-                    </th>
-                    <td className="mono py-2 pr-3 text-ink-2">{c.atoms}</td>
-                    <td className="py-2 pr-3">
-                      <Tag tone={inter.tone}>{inter.label}</Tag>
-                    </td>
-                    <td className="num py-2 text-right text-ink-2">
-                      {formatDecimal(c.distance_A, 2)} Å
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </section>
-      ) : (
-        <p className="panel p-5 text-sm text-ink-2">
-          {copy("results.molecule.contacts_unavailable")}
-        </p>
-      )}
     </div>
   );
 
@@ -1521,6 +1618,7 @@ function Molecule({ id, ligand }: { id: string; ligand: string }) {
       data-molecule-detail={data.ligand}
     >
       <span className="sr-only">MOLECULE</span>
+      {stage}
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">

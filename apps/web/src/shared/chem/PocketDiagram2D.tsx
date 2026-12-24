@@ -15,12 +15,32 @@ export interface PocketContact {
   interaction?: string | null;
 }
 
+/**
+ * The pose laid on its own best plane, and where each residue that touches it lies around it: what turns the radial schematic into a map of
+ * the pocket. Every number is read from the files (the pose's coordinates and the receptor atom of each contact); nothing is drawn that they
+ * do not give.
+ */
+export interface PocketGeometry {
+  /** The heavy atoms of the pose in the plane, in angstroms, with the middle of the pose at the origin; y grows downwards. */
+  atoms: ReadonlyArray<{ x: number; y: number; element: string }>;
+  /** Pairs of indices into `atoms`, and the order of the bond (1, 2, 3, or 4 for aromatic). */
+  bonds: ReadonlyArray<{ a: number; b: number; order: number }>;
+  /** Per residue (keyed as the contacts name it): the atom of the pose it touches, and the direction in the plane, from the middle of the pose to its atom, in radians. */
+  residues: Readonly<Record<string, { atom: number; angle: number }>>;
+}
+
 export interface PocketDiagram2DProps {
   ligandName: string;
   contacts: ReadonlyArray<PocketContact>;
+  /** The pose and its pocket in the plane: the residues are placed round it where they are, and the pose is drawn as it is. Without it, a radial layout. */
+  geometry?: PocketGeometry | null;
   conservedResidues?: ReadonlySet<string>;
   selectedResidue?: string | null;
   onSelectResidue?: (residue: string | null) => void;
+  /** The residue in front of the person elsewhere (under the pointer in the 3D view or the table): drawn as the pointer on a node is. */
+  previewResidue?: string | null;
+  /** The pointer is on a residue of this map, or off them (null): the page tells the other views. */
+  onPreviewResidue?: (residue: string | null) => void;
 }
 
 type InteractionKind =
@@ -49,9 +69,14 @@ interface ResidueNode {
   angle: number;
   x: number;
   y: number;
+  /** Where the spoke begins: the atom of the pose the residue touches, when the pose is drawn; else the edge of the ligand's capsule. */
+  anchor: { x: number; y: number } | null;
 }
 
 const MAX_DIAGRAM_RESIDUES = 14;
+/** The rings of the graticule: the middle of the nodes' own ring in the layout round the pose. */
+const RING_X = 178;
+const RING_Y = 128;
 const VIEW_W = 540;
 const VIEW_H = 380;
 const CENTER_X = 270;
@@ -162,6 +187,7 @@ export interface PocketLayout {
 export function buildPocket(
   contacts: ReadonlyArray<PocketContact>,
   conservedResidues?: ReadonlySet<string>,
+  geometry?: PocketGeometry | null,
 ): PocketLayout {
   const grouped = new Map<string, { minDistance: number; atomPairs: number; closest: Map<InteractionKind, number> }>();
   for (const c of contacts) {
@@ -206,11 +232,19 @@ export function buildPocket(
     .slice(0, MAX_DIAGRAM_RESIDUES);
 
   const shown = sorted.length;
-  const nodes = sorted.map((info, idx) => {
-    const angle = -Math.PI / 2 + (idx * 2 * Math.PI) / Math.max(1, shown);
+  // With the pose in the plane, a residue lies where it is round the pose, as far as the other residues leave room for it.
+  const found = geometry && geometry.atoms.length > 0 && sorted.every((r) => geometry.residues[r.residue]) ? geometry : null;
+  const spreadAngles = found ? spread(sorted.map((r) => found.residues[r.residue]!.angle), Math.min(0.5, (2 * Math.PI * 0.92) / Math.max(1, shown))) : null;
+  const skeleton = found ? skeletonFrame(found) : null;
+  const nodes = sorted.map((info, idx): ResidueNode => {
     const distOffset = Math.min(28, Math.max(0, (info.minDistance - 2.5) * 14));
-    const radiusX = 148 + distOffset;
-    const radiusY = 118 + distOffset * 0.72;
+    const around = found && spreadAngles && skeleton;
+    const radiusX = around ? 178 + distOffset * 0.45 : 148 + distOffset;
+    const radiusY = around ? 128 + distOffset * 0.3 : 118 + distOffset * 0.72;
+    const x0 = CENTER_X + Math.cos(around ? spreadAngles[idx]! : -Math.PI / 2 + (idx * 2 * Math.PI) / Math.max(1, shown)) * radiusX;
+    const y0 = CENTER_Y + Math.sin(around ? spreadAngles[idx]! : -Math.PI / 2 + (idx * 2 * Math.PI) / Math.max(1, shown)) * radiusY;
+    const anchor = around ? skeleton.at(found.residues[info.residue]!.atom) : null;
+    const angle = anchor ? Math.atan2(y0 - anchor.y, x0 - anchor.x) : -Math.PI / 2 + (idx * 2 * Math.PI) / Math.max(1, shown);
     return {
       residue: info.residue,
       shortLabel: formatResidueShort(info.residue),
@@ -221,11 +255,67 @@ export function buildPocket(
       atomPairs: info.atomPairs,
       conserved: conservedResidues?.has(info.residue) ?? false,
       angle,
-      x: roundCoord(CENTER_X + Math.cos(angle) * radiusX),
-      y: roundCoord(CENTER_Y + Math.sin(angle) * radiusY),
+      x: roundCoord(x0),
+      y: roundCoord(y0),
+      anchor,
     };
   });
   return { nodes, total: residues.length };
+}
+
+/**
+ * Directions round a point, kept in their order round it and moved apart until no two are nearer than `gap` radians: residues that touch
+ * the pose from the same side would otherwise be drawn on top of each other. Nothing crosses another; each moves as little as it can.
+ */
+export function spread(angles: ReadonlyArray<number>, gap: number): number[] {
+  const n = angles.length;
+  if (n < 2) return [...angles];
+  const turn = 2 * Math.PI;
+  const wrap = (a: number) => ((a % turn) + turn) % turn;
+  const order = angles.map((a, i) => [wrap(a), i] as const).sort((p, q) => p[0] - q[0]);
+  const at = order.map(([a]) => a);
+  const need = Math.min(gap, turn / n);
+  for (let pass = 0; pass < 120; pass += 1) {
+    let moved = false;
+    for (let i = 0; i < n; i += 1) {
+      const j = (i + 1) % n;
+      const between = j === 0 ? at[0]! + turn - at[i]! : at[j]! - at[i]!;
+      if (between < need - 1e-9) {
+        const push = (need - between) / 2;
+        at[i] = at[i]! - push;
+        at[j] = at[j]! + push;
+        moved = true;
+      }
+    }
+    if (!moved) break;
+  }
+  const out = new Array<number>(n);
+  order.forEach(([, i], k) => {
+    out[i] = at[k]!;
+  });
+  return out;
+}
+
+const SKELETON_W = 230;
+const SKELETON_H = 150;
+const SKELETON_SCALE = 30;
+
+/** Where the pose's atoms are drawn: the plane in angstroms scaled to fit the middle of the map, at most `SKELETON_SCALE` pixels to the angstrom. */
+export function skeletonFrame(geometry: PocketGeometry): { scale: number; at: (atom: number) => { x: number; y: number } } {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const a of geometry.atoms) {
+    minX = Math.min(minX, a.x);
+    maxX = Math.max(maxX, a.x);
+    minY = Math.min(minY, a.y);
+    maxY = Math.max(maxY, a.y);
+  }
+  const scale = Math.min(SKELETON_SCALE, SKELETON_W / Math.max(1e-6, maxX - minX), SKELETON_H / Math.max(1e-6, maxY - minY));
+  const midX = (minX + maxX) / 2;
+  const midY = (minY + maxY) / 2;
+  return { scale, at: (atom) => ({ x: roundCoord(CENTER_X + (geometry.atoms[atom]!.x - midX) * scale), y: roundCoord(CENTER_Y - 8 + (geometry.atoms[atom]!.y - midY) * scale) }) };
 }
 
 export function buildPocketNodes(
@@ -373,18 +463,76 @@ function HydrophobicArc({ node }: { node: ResidueNode }) {
   );
 }
 
+/** The pose as a structural formula: bonds as lines (two for a double bond, three for a triple, a dashed second line for an aromatic one), heteroatoms by symbol. */
+function LigandSkeleton({ geometry, name, ligandName }: { geometry: PocketGeometry; name: string; ligandName: string }) {
+  const frame = skeletonFrame(geometry);
+  const at = (i: number) => frame.at(i);
+  const hetero = geometry.atoms.map((a, i) => ({ a, i })).filter(({ a }) => a.element !== 'C');
+  const bottom = Math.max(...geometry.atoms.map((_, i) => at(i).y)) + 30;
+  return (
+    <g data-diagram-ligand={ligandName}>
+      {geometry.bonds.map((bond, k) => {
+        const p = at(bond.a);
+        const q = at(bond.b);
+        const length = Math.hypot(q.x - p.x, q.y - p.y) || 1;
+        const nx = (-(q.y - p.y) / length) * 2.6;
+        const ny = ((q.x - p.x) / length) * 2.6;
+        const lines =
+          bond.order === 2 ? [-1, 1] : bond.order === 3 ? [-1.6, 0, 1.6] : bond.order === 4 ? [0, 1.7] : [0];
+        return (
+          <g key={k} stroke="var(--ink-1)" strokeWidth={1.7} strokeLinecap="round">
+            {lines.map((o, m) => (
+              <line
+                key={m}
+                x1={roundCoord(p.x + nx * o)}
+                y1={roundCoord(p.y + ny * o)}
+                x2={roundCoord(q.x + nx * o)}
+                y2={roundCoord(q.y + ny * o)}
+                strokeDasharray={bond.order === 4 && m === 1 ? '3.2 2.6' : undefined}
+              />
+            ))}
+          </g>
+        );
+      })}
+      {hetero.map(({ a, i }) => {
+        const p = at(i);
+        return (
+          <g key={i}>
+            <circle cx={p.x} cy={p.y} r={7.5} fill="var(--bg-inset)" />
+            <text x={p.x} y={roundCoord(p.y + 3.8)} textAnchor="middle" fontSize={11} fontWeight={600} fill="var(--ink-1)" className="font-mono">
+              {a.element}
+            </text>
+          </g>
+        );
+      })}
+      <text x={CENTER_X} y={roundCoord(bottom)} textAnchor="middle" fontSize={12} fontWeight={600} fill="var(--ink-2)">
+        {name}
+      </text>
+    </g>
+  );
+}
+
 export function PocketDiagram2D({
   ligandName,
   contacts,
+  geometry,
   conservedResidues,
   selectedResidue = null,
   onSelectResidue,
+  previewResidue,
+  onPreviewResidue,
 }: PocketDiagram2DProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
-  const [preview, setPreview] = useState<string | null>(null);
+  const [ownPreview, setOwnPreview] = useState<string | null>(null);
+  // The pointer on a node of this map, or on the residue in another view: one preview, whoever has it.
+  const preview = previewResidue !== undefined ? previewResidue : ownPreview;
+  const setPreview = (residue: string | null) => {
+    setOwnPreview(residue);
+    onPreviewResidue?.(residue);
+  };
   const { nodes, total } = useMemo(
-    () => buildPocket(contacts, conservedResidues),
-    [contacts, conservedResidues],
+    () => buildPocket(contacts, conservedResidues, geometry),
+    [contacts, conservedResidues, geometry],
   );
 
   if (nodes.length === 0) return null;
@@ -404,6 +552,8 @@ export function PocketDiagram2D({
   const summary = cut ? copy('results.molecule.diagram_summary_partial', summaryParams) : copy('results.molecule.diagram_summary', summaryParams);
   const truncatedLigand =
     ligandName.length > 14 ? `${ligandName.slice(0, 13)}…` : ligandName;
+  // The pose is drawn as it lies when every residue of the map has a place round it; otherwise, the capsule and the radial layout.
+  const drawSkeleton = nodes.every((n) => n.anchor !== null);
 
   const handleDownloadSvg = () => {
     downloadSvgElement(svgRef.current, `${ligandName}-pocket-2d.svg`);
@@ -427,7 +577,7 @@ export function PocketDiagram2D({
             {copy('results.molecule.diagram_title')}
           </h2>
           <p className="text-xs text-ink-3">
-            {copy('results.molecule.diagram_subtitle')}
+            {drawSkeleton ? copy('results.molecule.diagram_subtitle_plane') : copy('results.molecule.diagram_subtitle')}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -440,7 +590,7 @@ export function PocketDiagram2D({
         </div>
       </div>
 
-      <div className="flex justify-center overflow-x-auto rounded-2 border border-line bg-surface-2 p-3">
+      <div className="panel-well flex justify-center overflow-x-auto p-3">
         <svg
           ref={svgRef}
           xmlns="http://www.w3.org/2000/svg"
@@ -449,22 +599,32 @@ export function PocketDiagram2D({
           role="img"
           aria-label={summary}
         >
+          {/* The ground of a saved picture. On the page the well it lies in is the ground. */}
           <rect
             x={0}
             y={0}
             width={VIEW_W}
             height={VIEW_H}
             rx={8}
-            fill="var(--bg-2)"
+            fill="var(--bg-inset)"
+            data-map-ground=""
           />
+          {/* The graticule: two rings and a cross, the scale of the reading. */}
+          <g aria-hidden="true" fill="none" stroke="var(--grid-minor)" strokeWidth={1} data-diagram-graticule="">
+            <ellipse cx={CENTER_X} cy={CENTER_Y} rx={RING_X} ry={RING_Y} />
+            <ellipse cx={CENTER_X} cy={CENTER_Y} rx={RING_X * 0.55} ry={RING_Y * 0.55} />
+            <line x1={CENTER_X - RING_X - 18} y1={CENTER_Y} x2={CENTER_X + RING_X + 18} y2={CENTER_Y} />
+            <line x1={CENTER_X} y1={CENTER_Y - RING_Y - 18} x2={CENTER_X} y2={CENTER_Y + RING_Y + 18} />
+          </g>
+          {drawSkeleton && geometry ? <LigandSkeleton geometry={geometry} name={truncatedLigand} ligandName={ligandName} /> : null}
 
           {/* Interaction spokes & hydrophobic arcs */}
           {nodes.map((node) => {
             const isSelected = (preview ?? selectedResidue) === node.residue;
             const dimmed = selectedResidue !== null && !isSelected;
             const style = interactionStroke(node.interaction);
-            const sx = roundCoord(CENTER_X + Math.cos(node.angle) * LIGAND_RX);
-            const sy = roundCoord(CENTER_Y + Math.sin(node.angle) * LIGAND_RY);
+            const sx = node.anchor ? node.anchor.x : roundCoord(CENTER_X + Math.cos(node.angle) * LIGAND_RX);
+            const sy = node.anchor ? node.anchor.y : roundCoord(CENTER_Y + Math.sin(node.angle) * LIGAND_RY);
             const ex = roundCoord(
               node.x - Math.cos(node.angle) * (NODE_RX + 2),
             );
@@ -477,7 +637,7 @@ export function PocketDiagram2D({
             return (
               <g
                 key={`spoke-${node.residue}`}
-                opacity={dimmed ? 0.28 : 1}
+                opacity={dimmed ? 0.3 : 1}
                 data-diagram-spoke={node.residue}
               >
                 <line
@@ -511,7 +671,8 @@ export function PocketDiagram2D({
             );
           })}
 
-          {/* Central ligand capsule */}
+          {/* Central ligand capsule, where the pose is not drawn */}
+          {drawSkeleton ? null : (
           <g data-diagram-ligand={ligandName}>
             <rect
               x={CENTER_X - LIGAND_RX}
@@ -534,6 +695,14 @@ export function PocketDiagram2D({
               {truncatedLigand}
             </text>
           </g>
+          )}
+
+          {/* The atom of the pose that the residue in front touches */}
+          {nodes.map((node) =>
+            node.anchor && (preview ?? selectedResidue) === node.residue ? (
+              <circle key={`anchor-${node.residue}`} cx={node.anchor.x} cy={node.anchor.y} r={7} fill="none" stroke="var(--ink-1)" strokeWidth={1.8} data-diagram-anchor={node.residue} />
+            ) : null,
+          )}
 
           {/* Radial active-site residue nodes */}
           {nodes.map((node) => {
@@ -542,7 +711,7 @@ export function PocketDiagram2D({
             return (
               <g
                 key={`node-${node.residue}`}
-                opacity={dimmed ? 0.35 : 1}
+                opacity={dimmed ? 0.5 : 1}
                 data-diagram-residue={node.residue}
                 data-active={isSelected}
                 style={{ cursor: onSelectResidue ? 'pointer' : undefined }}

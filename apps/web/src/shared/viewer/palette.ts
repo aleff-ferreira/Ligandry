@@ -205,7 +205,7 @@ export function buildPalette(read: CssReader['read'], forced: boolean, readAlpha
   put(SLOT.METAL, forced ? ink : oklch(dark ? 0.8 : 0.48, 0.035, 225));
   put(SLOT.OTHER, forced ? ink : oklch(dark ? 0.76 : 0.5, 0.06, 300));
 
-  return { data, bg, ink, dark, forced, fog: forced ? 0.35 : dark ? 0.62 : 0.5, rim: dark ? 0.2 : 0.32, ambient: dark ? 0.42 : 0.5 };
+  return { data, bg, ink, dark, forced, fog: forced ? 0 : dark ? 0.42 : 0.38, rim: 1, ambient: dark ? 0.36 : 0.42 };
 }
 
 export function slotColor(palette: Palette, slot: number): RGB {

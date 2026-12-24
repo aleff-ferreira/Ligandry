@@ -808,73 +808,78 @@ function Results({ id }: { id: string }) {
             </p>
           ) : null}
         </div>
-        <div className="flex flex-wrap items-end gap-2">
-          <TextField
-            ref={searchRef}
-            label={copy("ui.list.search")}
-            labelHidden
-            placeholder={copy("ui.list.search")}
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            type="search"
-          />
-          <SegmentedControl
-            label={copy("results.grid.filter_status")}
-            value={statusFilter}
-            onChange={(v) => setStatusFilter(v as "all" | "done" | "problems")}
-            options={[
-              { value: "all", label: copy("results.grid.status_all") },
-              { value: "done", label: copy("results.grid.status_done") },
-              {
-                value: "problems",
-                label: copy("results.grid.status_problems"),
-              },
-            ]}
-          />
-          {hasChemotypes ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-end gap-2">
+            <TextField
+              ref={searchRef}
+              label={copy("ui.list.search")}
+              labelHidden
+              placeholder={copy("ui.list.search")}
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              type="search"
+            />
             <SegmentedControl
-              label={copy("results.grid.diversity_label")}
-              value={diverseMode}
-              onChange={(v) => setDiverseMode(v as "all" | "reps")}
+              label={copy("results.grid.filter_status")}
+              value={statusFilter}
+              onChange={(v) => setStatusFilter(v as "all" | "done" | "problems")}
               options={[
-                { value: "all", label: copy("results.grid.diversity_all") },
-                { value: "reps", label: copy("results.grid.diversity_reps") },
+                { value: "all", label: copy("results.grid.status_all") },
+                { value: "done", label: copy("results.grid.status_done") },
+                {
+                  value: "problems",
+                  label: copy("results.grid.status_problems"),
+                },
               ]}
             />
-          ) : null}
-          <div className="w-44">
-            <Select
-              label={copy("results.grid.sort_label")}
-              labelHidden
-              value={sortBy}
-              onChange={(v) => setSortBy(v as "rank" | "le" | "name")}
-              options={sortOptions}
-            />
+            {hasChemotypes ? (
+              <SegmentedControl
+                label={copy("results.grid.diversity_label")}
+                value={diverseMode}
+                onChange={(v) => setDiverseMode(v as "all" | "reps")}
+                options={[
+                  { value: "all", label: copy("results.grid.diversity_all") },
+                  { value: "reps", label: copy("results.grid.diversity_reps") },
+                ]}
+              />
+            ) : null}
+            <div className="w-44">
+              <Select
+                label={copy("results.grid.sort_label")}
+                labelHidden
+                value={sortBy}
+                onChange={(v) => setSortBy(v as "rank" | "le" | "name")}
+                options={sortOptions}
+              />
+            </div>
           </div>
-          <Link
-            to="/screens/$id/problems"
-            params={{ id }}
-            className="no-underline"
-          >
-            <Button size="sm">{copy("results.summary.open_problems")}</Button>
-          </Link>
-          <Link
-            to="/screens/$id/consensus"
-            params={{ id }}
-            className="no-underline"
-          >
-            <Button size="sm">{copy("ui.run.live.open_consensus")}</Button>
-          </Link>
-          <Link
-            to="/screens/$id/export"
-            params={{ id }}
-            className="no-underline"
-          >
-            <Button size="sm">{copy("ui.run.live.open_export")}</Button>
-          </Link>
-          <Link to="/campaigns/new" className="no-underline">
-            <Button size="sm">{copy("ui.campaigns_page.new_from_screen")}</Button>
-          </Link>
+          {/* Where to go from here: a row of its own when it does not fit beside the filters, never half of it. */}
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/screens/$id/problems"
+              params={{ id }}
+              className="no-underline"
+            >
+              <Button size="sm">{copy("results.summary.open_problems")}</Button>
+            </Link>
+            <Link
+              to="/screens/$id/consensus"
+              params={{ id }}
+              className="no-underline"
+            >
+              <Button size="sm">{copy("ui.run.live.open_consensus")}</Button>
+            </Link>
+            <Link
+              to="/screens/$id/export"
+              params={{ id }}
+              className="no-underline"
+            >
+              <Button size="sm">{copy("ui.run.live.open_export")}</Button>
+            </Link>
+            <Link to="/campaigns/new" className="no-underline">
+              <Button size="sm">{copy("ui.campaigns_page.new_from_screen")}</Button>
+            </Link>
+          </div>
         </div>
       </div>
 

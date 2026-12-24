@@ -148,6 +148,7 @@ export function Sheet({ open, onOpenChange, title, children, side = 'right', cla
         <RadixDialog.Content
           onOpenAutoFocus={returnFocus.onOpenAutoFocus}
           onCloseAutoFocus={returnFocus.onCloseAutoFocus}
+          data-drawer={side}
           className={cn(
             'glass fixed z-[var(--z-dialog)] flex flex-col border-line-2 shadow-modal',
             side === 'right' ? 'inset-y-0 right-0 w-[min(40rem,100vw)] border-l' : 'inset-x-0 bottom-0 max-h-[85vh] rounded-t-3 border-t',

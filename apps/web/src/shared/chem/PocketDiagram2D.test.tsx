@@ -4,7 +4,10 @@ import {
   PocketDiagram2D,
   buildPocketNodes,
   resolveSvgTokens,
+  skeletonFrame,
+  spread,
   type PocketContact,
+  type PocketGeometry,
 } from './PocketDiagram2D';
 
 const SAMPLE_CONTACTS: PocketContact[] = [
@@ -177,5 +180,94 @@ describe('PocketDiagram2D colour', () => {
     expect(new Set(dashes).size).toBe(3);
     for (const d of dashes) expect(d).toBeTruthy();
     expect(container.querySelector('[data-diagram-spoke="ARG A 7"] line')?.getAttribute('stroke')).toBe('var(--ink-2)');
+  });
+});
+
+
+describe('PocketDiagram2D with the pose in its plane', () => {
+  const contacts: PocketContact[] = [
+    { residue: 'B:SER14', atoms: 'OG · O3', distance_A: 3.0, interaction: 'proximity' },
+    { residue: 'B:LEU17', atoms: 'CD1 · C8', distance_A: 3.6, interaction: 'proximity' },
+    { residue: 'B:TYR110', atoms: 'OH · O3', distance_A: 2.75, interaction: 'proximity' },
+  ];
+  // A chain of four atoms along x, each residue lying towards another side of it: right, up, and left of the middle.
+  const geometry: PocketGeometry = {
+    atoms: [{ x: -2.1, y: 0, element: 'C' }, { x: -0.7, y: 0, element: 'N' }, { x: 0.7, y: 0, element: 'C' }, { x: 2.1, y: 0, element: 'O' }],
+    bonds: [{ a: 0, b: 1, order: 1 }, { a: 1, b: 2, order: 1 }, { a: 2, b: 3, order: 2 }],
+    residues: { 'B:SER14': { atom: 3, angle: 0 }, 'B:LEU17': { atom: 2, angle: -Math.PI / 2 }, 'B:TYR110': { atom: 0, angle: Math.PI } },
+  };
+
+  it('puts every residue in its direction round the pose, and begins its line on the atom it touches', () => {
+    const { container } = render(<PocketDiagram2D ligandName="benznidazole" contacts={contacts} geometry={geometry} />);
+    const frame = skeletonFrame(geometry);
+    const at = (residue: string) => {
+      const node = container.querySelector(`[data-diagram-residue="${residue}"] ellipse:last-of-type`)!;
+      return { x: Number(node.getAttribute('cx')), y: Number(node.getAttribute('cy')) };
+    };
+    // Right of the middle, above it, left of it.
+    expect(at('B:SER14').x).toBeGreaterThan(270 + 100);
+    expect(at('B:LEU17').y).toBeLessThan(190 - 80);
+    expect(at('B:TYR110').x).toBeLessThan(270 - 100);
+    for (const [residue, atom] of [['B:SER14', 3], ['B:LEU17', 2], ['B:TYR110', 0]] as const) {
+      const spoke = container.querySelector(`[data-diagram-spoke="${residue}"] line`)!;
+      expect(Number(spoke.getAttribute('x1'))).toBeCloseTo(frame.at(atom).x, 1);
+      expect(Number(spoke.getAttribute('y1'))).toBeCloseTo(frame.at(atom).y, 1);
+    }
+    expect([...container.querySelectorAll('[data-diagram-ligand] text')].at(-1)?.textContent, 'the name under the formula').toBe('benznidazole');
+    expect(container.querySelectorAll('[data-diagram-ligand] line')).toHaveLength(4);
+  });
+
+  it('rings the atom that the residue in front touches, wherever the preview comes from', () => {
+    const { container, rerender } = render(<PocketDiagram2D ligandName="x" contacts={contacts} geometry={geometry} previewResidue={null} />);
+    expect(container.querySelector('[data-diagram-anchor]')).toBeNull();
+    rerender(<PocketDiagram2D ligandName="x" contacts={contacts} geometry={geometry} previewResidue="B:LEU17" />);
+    const ring = container.querySelector('[data-diagram-anchor="B:LEU17"]')!;
+    expect(Number(ring.getAttribute('cx'))).toBeCloseTo(skeletonFrame(geometry).at(2).x, 1);
+  });
+
+  it('tells the page which residue the pointer is on, and the other way round', () => {
+    const onPreview = vi.fn();
+    const { container } = render(<PocketDiagram2D ligandName="x" contacts={contacts} geometry={geometry} onPreviewResidue={onPreview} />);
+    fireEvent.pointerEnter(container.querySelector('[data-diagram-residue="B:TYR110"]')!);
+    expect(onPreview).toHaveBeenLastCalledWith('B:TYR110');
+    fireEvent.pointerLeave(container.querySelector('[data-diagram-residue="B:TYR110"]')!);
+    expect(onPreview).toHaveBeenLastCalledWith(null);
+  });
+
+  it('keeps the radial layout and the capsule where the pose cannot be laid out, or leaves a residue without a place', () => {
+    const partial: PocketGeometry = { ...geometry, residues: { 'B:SER14': geometry.residues['B:SER14']! } };
+    for (const g of [partial, null, undefined]) {
+      const { container, unmount } = render(<PocketDiagram2D ligandName="benznidazole" contacts={contacts} geometry={g} />);
+      expect(container.querySelector('[data-diagram-ligand] rect')).not.toBeNull();
+      expect(container.querySelector('[data-diagram-anchor]')).toBeNull();
+      unmount();
+    }
+  });
+});
+
+describe('spread', () => {
+  const turn = (a: number, b: number) => (((b - a) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+
+  it('leaves directions that are far enough apart where they are', () => {
+    expect(spread([0, 2, 4], 0.5)).toEqual([0, 2, 4]);
+  });
+
+  it('moves directions that are too near each other apart, no further than it takes, and keeps their order', () => {
+    const out = spread([0.1, 0.12, 0.14, 3], 0.4);
+    const order = [0, 1, 2];
+    for (let i = 0; i < 2; i += 1) expect(out[order[i + 1]!]! - out[order[i]!]!).toBeGreaterThanOrEqual(0.4 - 1e-6);
+    expect(out[1]!, 'the middle one stays').toBeCloseTo(0.12, 1);
+    expect(out[3]).toBe(3);
+  });
+
+  it('closes the circle: the last and the first are neighbours', () => {
+    const out = spread([6.2, 0.05, 3], 0.6);
+    expect(turn(out[0]!, out[1]!)).toBeGreaterThanOrEqual(0.6 - 1e-6);
+  });
+
+  it('cannot give more room than there is, and says so by sharing it out evenly', () => {
+    const out = spread([0, 0.01, 0.02, 0.03], 3);
+    const sorted = [...out].sort((a, b) => a - b);
+    for (let i = 1; i < 4; i += 1) expect(sorted[i]! - sorted[i - 1]!).toBeGreaterThanOrEqual(Math.PI / 2 - 1e-3);
   });
 });

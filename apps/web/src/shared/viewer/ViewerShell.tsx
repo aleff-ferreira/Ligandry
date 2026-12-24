@@ -16,10 +16,10 @@ import { RAMP_STEPS } from './ramp';
 import { parseStructure, type Structure } from './structure';
 import { SNAPSHOT_FILE } from './snapshot';
 import { countRoles, rolesKey, type RoleCounts } from './roles';
-import type { BoxHandleId, RendererInfo, SceneInfo, SnapshotVariant, StageInput, StageLifecycle, SurfaceProgress, ViewerBox, ViewerColorBy, ViewerPoseOverlay } from './types';
+import type { BoxHandleId, RendererInfo, SceneInfo, SnapshotVariant, StageInput, StageLifecycle, SurfaceProgress, ViewerBox, ViewerColorBy, ViewerContacts, ViewerPoseOverlay } from './types';
 import { ViewerStage, type ViewerStageHandle } from './ViewerStage';
 
-export type { BoxHandleId, ViewerBox, ViewerPoseOverlay } from './types';
+export type { BoxHandleId, ViewerBox, ViewerContact, ViewerContacts, ViewerPoseOverlay } from './types';
 
 /**
  * Whether the audit's bond roles can be drawn on the shown pose (UX_SPEC 5.10). A page may only say what it can prove: the audit
@@ -51,6 +51,14 @@ export interface ViewerShellProps {
   poses?: ViewerPoseOverlay[];
   /** Colour the backbone by the B-factor column of the file (a CABS-flex model keeps each residue's fluctuation there); the legend shows the ramp. */
   colorBy?: ViewerColorBy | null;
+  /** The contacts of the pose on show, and the residue in front: drawn as fine dashed lines between the atoms of each pair. */
+  contacts?: ViewerContacts | null;
+  /** The pointer is over an atom of a residue of the protein (its key as the contacts name it), or over none. */
+  onResidueHover?: (residue: string | null) => void;
+  /** An atom of a residue was picked in the view, or the empty space (null). */
+  onResidueClick?: (residue: string | null) => void;
+  /** Asks the camera to turn to the contact of a residue. A new `nonce` asks again, for the same residue too. */
+  look?: { residue: string; nonce: number } | null;
   /** Whether the audit's bond roles can be drawn on the pose; absent when the page has no such thing to offer. */
   movedBonds?: MovedBondsInput;
   /** Start with the roles drawn (the control is on). Off by default: the plain pose is what a person opens first. */
@@ -350,6 +358,10 @@ export function ViewerShell({
   onViewChange,
   poses = [],
   colorBy = null,
+  contacts = null,
+  onResidueHover,
+  onResidueClick,
+  look = null,
   movedBonds,
   rolesInitiallyOn = false,
   webgl2Available,
@@ -467,9 +479,10 @@ export function ViewerShell({
   const boxKey = box ? `${box.center.join(',')}|${box.size.join(',')}` : '';
   const editable = Boolean(onBoxChange);
   const stageInput = useMemo<Omit<StageInput, 'measure'>>(
-    () => ({ structureText: structureText ?? null, poses, box: box ?? null, editable, cube, surface: surfaceOn, envelope: surfaceOn && surfaceKind === 'vdw', probe: surfaceOn && surfaceKind === 'probe', activeHandle, showRoles, colorBy }),
-    // The ramp is judged by its numbers, not by the object: the page may hand over a new one at every render.
-    [structureText, posesKey, boxKey, editable, cube, surfaceOn, surfaceKind, activeHandle, showRoles, colorBy?.min, colorBy?.max, colorBy?.label, colorBy?.unit],
+    () => ({ structureText: structureText ?? null, poses, box: box ?? null, editable, cube, surface: surfaceOn, envelope: surfaceOn && surfaceKind === 'vdw', probe: surfaceOn && surfaceKind === 'probe', activeHandle, showRoles, colorBy, contacts }),
+    // The ramp is judged by its numbers, not by the object: the page may hand over a new one at every render. The contacts are
+    // the page's to keep still: they change when the pose or the residue in front does.
+    [structureText, posesKey, boxKey, editable, cube, surfaceOn, surfaceKind, activeHandle, showRoles, colorBy?.min, colorBy?.max, colorBy?.label, colorBy?.unit, contacts],
   );
 
   const toggleRoles = useCallback(() => {
@@ -523,6 +536,9 @@ export function ViewerShell({
               onSurfaceResult={setSurfaceResult}
               onAnnounce={announce}
               onSurfaceToggle={() => setSurfaceOn((on) => !on)}
+              onResidueHover={onResidueHover}
+              onResidueClick={onResidueClick}
+              look={look}
               onSnapshot={(blob: Blob | null, variant: SnapshotVariant) => {
                 if (blob) {
                   download(blob, SNAPSHOT_FILE[variant]);
@@ -661,8 +677,12 @@ export function ViewerShell({
       </div>
 
       {probe && structureText && (probeSpacing || surfaceResult.state === 'unavailable') ? (
-        <p role="status" className="text-xs text-ink-2" data-probe-grid={probeSpacing}>
-          {probeSpacing ? copy('ui.viewer.probe_note', { spacing: formatDecimal(probeSpacing, 2) }) : copy('ui.viewer.probe_unavailable')}
+        <p role="status" className="text-xs text-ink-2" data-probe-grid={probeSpacing} data-probe-fine={surfaceResult.fine}>
+          {!probeSpacing
+            ? copy('ui.viewer.probe_unavailable')
+            : surfaceResult.fine
+              ? copy('ui.viewer.probe_note_fine', { spacing: formatDecimal(probeSpacing, 2), fine: formatDecimal(surfaceResult.fine, 2) })
+              : copy('ui.viewer.probe_note', { spacing: formatDecimal(probeSpacing, 2) })}
         </p>
       ) : null}
       {surfaceOn && structureText && surfaceKind === 'vdw' ? <p className="text-xs text-ink-2">{copy('ui.viewer.vdw_note')}</p> : null}

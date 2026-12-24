@@ -158,16 +158,38 @@ export function isoLines(field: (x: number, y: number) => number, width: number,
 
 const fmt = (n: number): string => String(Math.round(n * 10) / 10);
 
-/** The iso-lines of the landscape as one SVG path per level. */
+/**
+ * The iso-lines of the landscape as one SVG path per level, each closed round the ground at or above it, so that a level can
+ * be filled as well as drawn. Along a contour the exact direction is known (it runs square to the slope), so the curves
+ * between the points carry it and nothing shows of the grid.
+ */
 export function contourPaths({ width, height, seed = 7, levels = 9, cell = 8 }: ContourOptions): ContourLevel[] {
   const field = makeField(width, height, seed);
+  // The ground falls away outside the picture, where the open lines meet.
+  const margin = 5 * cell;
+  const inside = (x: number, y: number) => Math.min(x, y, width + 2 * margin - x, height + 2 * margin - y) >= cell;
+  const wide = (x: number, y: number) => (inside(x, y) ? field(x - margin, y - margin) : -1);
+  const along = ([x, y]: Point, dx: number, dy: number): Point => {
+    const tx = field(x, y - 1) - field(x, y + 1), ty = field(x + 1, y) - field(x - 1, y);
+    const scale = Math.hypot(dx, dy) / 3 / (Math.hypot(tx, ty) || 1) * (tx * dx + ty * dy < 0 ? -1 : 1);
+    return [tx * scale, ty * scale];
+  };
   const out: ContourLevel[] = [];
   for (let k = 0; k < levels; k++) {
     const level = 0.1 + (k / Math.max(1, levels - 1)) * 0.95;
-    const lines = isoLines(field, width, height, cell, level);
-    const d = lines
-      .filter((l) => l.length > 1)
-      .map((l) => l.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${fmt(x)} ${fmt(y)}`).join(''))
+    const d = isoLines(wide, width + 2 * margin, height + 2 * margin, cell, level)
+      .filter((line) => line.length > 2)
+      .map((line) => {
+        const points = line.map(([x, y]): Point => [x - margin, y - margin]);
+        return points.map((p, i) => {
+          if (i === 0) return `M${fmt(p[0])} ${fmt(p[1])}`;
+          const from = points[i - 1]!;
+          const dx = p[0] - from[0], dy = p[1] - from[1];
+          if ([from, p].some(([x, y]) => Math.min(x, y, width - x, height - y) < -margin + 2 * cell)) return `L${fmt(p[0])} ${fmt(p[1])}`;
+          const a = along(from, dx, dy), b = along(p, dx, dy);
+          return `C${fmt(from[0] + a[0])} ${fmt(from[1] + a[1])} ${fmt(p[0] - b[0])} ${fmt(p[1] - b[1])} ${fmt(p[0])} ${fmt(p[1])}`;
+        }).join('') + 'Z';
+      })
       .join('');
     if (d) out.push({ index: k, d });
   }

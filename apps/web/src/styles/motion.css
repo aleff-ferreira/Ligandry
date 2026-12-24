@@ -1,0 +1,33 @@
+/* Movement (UX_SPEC 8.8). A surface opens out of what caused it and leaves the way it came. It rises from the bench as it
+   opens: it comes nearer by a little, and its shadow moves away from it (--h of optics.css). Text is never faded. base.css has
+   the twins: with reduced motion everything here is over at once. */
+@media screen {
+  .glass, .shadow-pop, .shadow-modal, [data-viewer-panel] {
+    transform-origin: var(--radix-popover-content-transform-origin, var(--radix-hover-card-content-transform-origin, var(--radix-tooltip-content-transform-origin, 50% 0)));
+    animation: lift var(--dur-2) var(--ease-expo);
+  }
+  :is(.glass, .shadow-pop, .shadow-modal)[data-state="closed"] {
+    animation: lower var(--dur-1) var(--ease-in) forwards;
+  }
+  /* A drawer comes from its side. */
+  [data-drawer] { animation: draw-out var(--dur-3) var(--ease-expo); }
+  [data-drawer][data-state="closed"] { animation: draw-in var(--dur-2) var(--ease-in) forwards; }
+  [data-drawer="bottom"] { --away: 0 100%; }
+  .bg-scrim { animation: fade-in var(--dur-2) var(--ease-out); }
+  .bg-scrim[data-state="closed"] { animation: fade-out var(--dur-1) var(--ease-in) forwards; }
+}
+@keyframes lift {
+  from { --h: 1px; scale: 0.97; }
+}
+@keyframes lower {
+  to { --h: 1px; scale: 0.985; }
+}
+@keyframes draw-out {
+  from { translate: var(--away, 100% 0); }
+}
+@keyframes draw-in {
+  to { translate: var(--away, 100% 0); }
+}
+@keyframes fade-out {
+  to { opacity: 0; }
+}

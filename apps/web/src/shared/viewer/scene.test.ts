@@ -1,14 +1,56 @@
-// From structures to instances: the tube, the pocket residues and the pose, with the right slots and layers.
+// From structures to instances: the ribbon, the pocket residues and the pose, with the right slots and layers.
 import { describe, expect, it } from 'vitest';
+import { vdwRadius } from './elements';
 import { DEMO_BOX, demoLigandPdb, demoReceptorPdb, pdbAtom } from './fixtures';
+import { vcross, vdistance, vdot, vlength, vnormalize, vscale, vsub } from './math';
 import { SLOT } from './palette';
-import { buildPocket, buildPose, buildReceptor, CYLINDER_FLOATS, LAYER, pocketNames, selectPocket, SPHERE_FLOATS } from './scene';
+import { RIBBON_FLOATS } from './ribbon';
+import { buildEnvelope, buildPocket, buildPose, buildReceptor, CYLINDER_FLOATS, LAYER, pocketNames, selectPocket, SPHERE_FLOATS, type PartData } from './scene';
 import { parseStructure } from './structure';
+import type { Vec3 } from './types';
 
 const receptor = parseStructure(demoReceptorPdb());
 const ligand = parseStructure(demoLigandPdb());
 
 const slotsOf = (spheres: Float32Array): Set<number> => new Set(Array.from({ length: spheres.length / SPHERE_FLOATS }, (_, i) => spheres[i * SPHERE_FLOATS + 4]!));
+
+type Row = number[];
+const rowsOf = (data: Float32Array, floats: number): Row[] => Array.from({ length: data.length / floats }, (_, i) => Array.from(data.subarray(i * floats, (i + 1) * floats)));
+const rodsOf = (part: PartData): Row[] => rowsOf(part.cylinders, CYLINDER_FLOATS);
+/** The two frames of every step of the backbone: the point first, its slot at 11 and its layer at 15. */
+const framesOf = (part: PartData): Row[] => rowsOf(part.ribbon, RIBBON_FLOATS / 2);
+const pointAt = (row: Row, at = 0): Vec3 => [row[at]!, row[at + 1]!, row[at + 2]!];
+
+/**
+ * The parallel sticks that draw the bond from `a` to `b`, each as the rods it is made of, in order along the bond. A stick that flows
+ * into its atoms comes in two or three lengths, and the reader sees one.
+ */
+function sticksOf(rods: Row[], a: Vec3, b: Vec3): Row[][] {
+  const axis = vnormalize(vsub(b, a));
+  const along = (p: Vec3): number => vdot(vsub(p, a), axis);
+  const within = (p: Vec3): boolean => along(p) > -1e-3 && along(p) < vdistance(a, b) + 1e-3;
+  const sticks: { offset: Vec3; rods: Row[] }[] = [];
+  for (const rod of rods) {
+    const [from, to] = [pointAt(rod), pointAt(rod, 3)];
+    const offset = vsub(vsub(from, a), vscale(axis, along(from)));
+    if (vlength(vcross(vnormalize(vsub(to, from)), axis)) > 1e-3 || vlength(offset) > 0.4 || !within(from) || !within(to)) continue;
+    const known = sticks.find((s) => vdistance(s.offset, offset) < 1e-3);
+    if (known) known.rods.push(rod);
+    else sticks.push({ offset, rods: [rod] });
+  }
+  return sticks.map((s) => s.rods.sort((p, q) => along(pointAt(p)) - along(pointAt(q))));
+}
+
+/** Segments joined into runs: one that begins where the one before it ends goes on with its run. */
+const runsOf = (segments: [Vec3, Vec3][]): [Vec3, Vec3][] => {
+  const runs: [Vec3, Vec3][] = [];
+  for (const [from, to] of segments) {
+    const last = runs[runs.length - 1];
+    if (last && vdistance(last[1], from) < 1e-3) last[1] = to;
+    else runs.push([from, to]);
+  }
+  return runs;
+};
 
 describe('the demo fixtures', () => {
   it('parse as a protein of two helices, a zinc and a ligand', () => {
@@ -22,10 +64,13 @@ describe('the demo fixtures', () => {
 describe('buildReceptor', () => {
   const built = buildReceptor(receptor);
 
-  it('draws one neutral tube per chain, as capsules of the chain tint', () => {
-    expect(built.part.sphereCount).toBeGreaterThan(48);
-    expect(built.part.tubeCount).toBeGreaterThan(40);
-    const slots = slotsOf(built.part.spheres);
+  it('draws one neutral ribbon per chain, through every residue and in the chain tint', () => {
+    expect(built.part.ribbonCount).toBeGreaterThan(48);
+    const frames = framesOf(built.part);
+    const alphas = rowsOf(receptor.xyz, 3).filter((_, i) => receptor.names[i] === 'CA' && receptor.z[i] === 6);
+    expect(alphas).toHaveLength(48);
+    for (const at of alphas) expect(Math.min(...frames.map((f) => vdistance(pointAt(f), pointAt(at))))).toBeLessThan(1e-4);
+    const slots = new Set(frames.map((f) => f[11]!));
     expect(slots.has(SLOT.CHAIN0)).toBe(true);
     // Never an engine accent on a protein (UX_SPEC 4.1).
     for (const engine of [SLOT.CARBON_AD, SLOT.CARBON_GN, SLOT.CARBON_VG, SLOT.CARBON_B2, SLOT.CARBON_DB]) expect(slots.has(engine)).toBe(false);
@@ -34,7 +79,7 @@ describe('buildReceptor', () => {
 
   it('puts every instance on the receptor layer', () => {
     for (let i = 0; i < built.part.sphereCount; i += 1) expect(built.part.spheres[i * SPHERE_FLOATS + 5]).toBe(LAYER.RECEPTOR);
-    for (let i = 0; i < built.part.tubeCount; i += 1) expect(built.part.tube[i * CYLINDER_FLOATS + 9]).toBe(LAYER.RECEPTOR);
+    for (const frame of framesOf(built.part)) expect(frame[15]).toBe(LAYER.RECEPTOR);
     for (let i = 0; i < built.part.cylinderCount; i += 1) expect(built.part.cylinders[i * CYLINDER_FLOATS + 9]).toBe(LAYER.RECEPTOR);
   });
 
@@ -167,6 +212,24 @@ describe('buildPocket', () => {
   });
 });
 
+describe('buildEnvelope', () => {
+  it('gives the heavy atom envelope and the ray picker the same radii and centres', () => {
+    const part = buildEnvelope(receptor);
+    let index = 0;
+    for (let i = 0; i < receptor.count; i += 1) {
+      const z = receptor.z[i]!;
+      if (z === 1) continue;
+      const at = index * SPHERE_FLOATS;
+      expect(part.spheres.slice(at, at + 3)).toEqual(receptor.xyz.slice(i * 3, i * 3 + 3));
+      expect(part.picks.centers.slice(index * 3, index * 3 + 3)).toEqual(receptor.xyz.slice(i * 3, i * 3 + 3));
+      expect(part.spheres[at + 3]).toBeCloseTo(vdwRadius(z), 5);
+      expect(part.picks.radii[index]).toBe(part.spheres[at + 3]);
+      index += 1;
+    }
+    expect(index).toBe(part.picks.count);
+  });
+});
+
 describe('buildPose', () => {
   const carbon = SLOT.CARBON_GN;
   const built = buildPose(ligand, 'pose-1', LAYER.POSE, carbon);
@@ -198,42 +261,97 @@ describe('buildPose', () => {
   });
 
   it('uses the bonds an SDF states and no others', () => {
-    const sdf = ['two', '', '', '  2  1  0  0  0  0  0  0  0  0999 V2000', '    0.0000    0.0000    0.0000 C   0  0', '    5.0000    0.0000    0.0000 C   0  0', '  1  2  1  0', 'M  END'].join('\n');
-    expect(buildPose(parseStructure(sdf), 'sdf', LAYER.POSE, SLOT.CARBON_POSE).part.cylinderCount).toBe(1);
+    // The first two atoms are bonded, though they are far apart. The last two are not, though they are near enough to be.
+    const atoms = ['    0.0000    0.0000    0.0000 C   0  0', '    5.0000    0.0000    0.0000 C   0  0', '    5.0000    1.5000    0.0000 C   0  0'];
+    const sdf = ['three', '', '', '  3  1  0  0  0  0  0  0  0  0999 V2000', ...atoms, '  1  2  1  0', 'M  END'].join('\n');
+    const { part } = buildPose(parseStructure(sdf), 'sdf', LAYER.POSE, SLOT.CARBON_POSE);
+    const [stick, ...others] = sticksOf(rodsOf(part), [0, 0, 0], [5, 0, 0]);
+    expect(others).toEqual([]);
+    expect(stick, 'every rod drawn belongs to the stated bond').toHaveLength(part.cylinderCount);
+  });
+
+  // A carbon and an oxygen `length` apart, and the one stick between them: short enough for its two necks to meet, or long enough for a straight part.
+  const bonded = (length: number) => {
+    const text = [pdbAtom(1, 'C1', 'LIG', 'L', 1, [0, 0, 0], 'C', 'HETATM'), pdbAtom(2, 'O1', 'LIG', 'L', 1, [length, 0, 0], 'O', 'HETATM'), 'CONECT    1    2'].join('\n');
+    const { part } = buildPose(parseStructure(text), 'p', LAYER.POSE, carbon);
+    const sticks = sticksOf(rodsOf(part), [0, 0, 0], [length, 0, 0]);
+    expect(sticks).toHaveLength(1);
+    return { rods: sticks[0]!, ra: part.spheres[3]!, rb: part.spheres[SPHERE_FLOATS + 3]! };
+  };
+
+  it('draws a single bond with no gap, from inside one atom to inside the other', () => {
+    for (const length of [1.43, 2.1]) {
+      const { rods, ra, rb } = bonded(length);
+      expect(rods[0]![0]).toBeLessThan(ra);
+      let reached = ra;
+      for (const rod of rods) {
+        expect(rod[0]).toBeLessThanOrEqual(reached + 1e-6);
+        reached = rod[3]!;
+      }
+      expect(reached).toBeGreaterThan(length - rb);
+    }
+  });
+
+  it('draws a bond with no room for necks as a plain stick, as thick as any', () => {
+    const { rods } = bonded(0.8);
+    expect(rods).toHaveLength(1);
+    expect(rods[0]!.slice(0, 7).map((x) => Math.round(x * 1000) / 1000)).toEqual([0, 0, 0, 0.8, 0, 0, 0.18]);
+    expect(rods[0]!.slice(7, 9)).toEqual([carbon, SLOT.O]);
+  });
+
+  it('gives each half of a bond the colour of its own atom', () => {
+    for (const length of [1.43, 2.1]) {
+      const { rods } = bonded(length);
+      // A rod takes its first slot up to its middle and its second one from there.
+      const slotAt = (x: number): number => {
+        const rod = rods.find((r) => r[0]! <= x && x <= r[3]!)!;
+        return x < (rod[0]! + rod[3]!) / 2 ? rod[7]! : rod[8]!;
+      };
+      for (const x of [0.3, 0.4, 0.48]) expect(slotAt(x * length), `${x} of ${length}`).toBe(carbon);
+      for (const x of [0.58, 0.65, 0.72]) expect(slotAt(x * length), `${x} of ${length}`).toBe(SLOT.O);
+    }
   });
 });
 
 describe('buildPose bond orders', () => {
   // Acetaldehyde-like chain C-C=O plus a nitrile C#N and an aromatic bond, as an SDF that states its bond orders.
+  const atoms: Vec3[] = [[0, 0, 0], [1.5, 0, 0], [2.2, 1.1, 0], [2.2, -1.2, 0]];
   const sdf = (types: number[]): string => {
-    const atoms = ['    0.0000    0.0000    0.0000 C   0  0', '    1.5000    0.0000    0.0000 C   0  0', '    2.2000    1.1000    0.0000 O   0  0', '    2.2000   -1.2000    0.0000 N   0  0'];
+    const lines = ['    0.0000    0.0000    0.0000 C   0  0', '    1.5000    0.0000    0.0000 C   0  0', '    2.2000    1.1000    0.0000 O   0  0', '    2.2000   -1.2000    0.0000 N   0  0'];
     const bonds = [[1, 2], [2, 3], [2, 4]].map(([a, b], i) => `  ${a}  ${b}  ${types[i]}  0`);
-    return ['m', '', '', '  4  3  0  0  0  0  0  0  0  0999 V2000', ...atoms, ...bonds, 'M  END'].join('\n');
+    return ['m', '', '', '  4  3  0  0  0  0  0  0  0  0999 V2000', ...lines, ...bonds, 'M  END'].join('\n');
+  };
+  /** The sticks of each of the three bonds, which between them are everything that is drawn. */
+  const sticks = (part: PartData): Row[][][] => {
+    const drawn = [[0, 1], [1, 2], [1, 3]].map(([a, b]) => sticksOf(rodsOf(part), atoms[a!]!, atoms[b!]!));
+    expect(drawn.flat(2)).toHaveLength(part.cylinderCount);
+    return drawn;
   };
 
   it('draws a double bond as two sticks and a triple bond as three, where the file states the orders', () => {
     const built = buildPose(parseStructure(sdf([1, 2, 3])), 'p', LAYER.POSE, SLOT.CARBON_POSE);
     expect(built.statesOrders).toBe(true);
-    // 1 (single) + 2 (double) + 3 (triple)
-    expect(built.part.cylinderCount).toBe(6);
+    expect(sticks(built.part).map((bond) => bond.length)).toEqual([1, 2, 3]);
   });
 
   it('draws an aromatic bond as a thick stick beside a thin one', () => {
-    const built = buildPose(parseStructure(sdf([4, 1, 1])), 'p', LAYER.POSE, SLOT.CARBON_POSE);
-    expect(built.part.cylinderCount).toBe(2 + 1 + 1);
-    const radii = Array.from({ length: built.part.cylinderCount }, (_, i) => built.part.cylinders[i * CYLINDER_FLOATS + 6]!);
-    expect(Math.max(...radii)).toBeCloseTo(0.18, 5);
-    expect(radii.filter((r) => r < 0.18 - 1e-6).length).toBeGreaterThanOrEqual(2);
+    const [aromatic, ...singles] = sticks(buildPose(parseStructure(sdf([4, 1, 1])), 'p', LAYER.POSE, SLOT.CARBON_POSE).part);
+    expect(aromatic).toHaveLength(2);
+    const [thin, thick] = aromatic!.map(([rod]) => rod![6]!).sort((p, q) => p - q);
+    expect(thick).toBeGreaterThan(1.5 * thin!);
+    // A single bond is one stick, and even its waist is thicker than either of the two.
+    for (const bond of singles) {
+      expect(bond).toHaveLength(1);
+      for (const rod of bond[0]!) expect(rod[6]).toBeGreaterThan(thick!);
+    }
   });
 
   it('keeps the parallel sticks of a double bond apart by their own width, in the bond plane, and on the same atoms', () => {
-    const built = buildPose(parseStructure(sdf([1, 2, 1])), 'p', LAYER.POSE, SLOT.CARBON_POSE);
-    const rows = Array.from({ length: built.part.cylinderCount }, (_, i) => Array.from(built.part.cylinders.subarray(i * CYLINDER_FLOATS, (i + 1) * CYLINDER_FLOATS)));
+    const [, double] = sticks(buildPose(parseStructure(sdf([1, 2, 1])), 'p', LAYER.POSE, SLOT.CARBON_POSE).part);
     // The C=O bond: the two sticks have the same direction and sit a little way apart.
-    const double = rows.filter((r) => r[6]! < 0.18 - 1e-6 && r[6]! > 0.08);
-    expect(double).toHaveLength(2);
-    const [x, y] = double as [number[], number[]];
-    expect(Math.hypot(x[0]! - y[0]!, x[1]! - y[1]!, x[2]! - y[2]!)).toBeGreaterThan(0.1);
+    expect(double!.map((stick) => stick.length)).toEqual([1, 1]);
+    const [x, y] = double!.flat() as [Row, Row];
+    expect(Math.hypot(x[0]! - y[0]!, x[1]! - y[1]!, x[2]! - y[2]!)).toBeGreaterThan(Math.max(0.1, x[6]! + y[6]!));
     expect(Math.hypot(x[3]! - y[3]!, x[4]! - y[4]!, x[5]! - y[5]!)).toBeCloseTo(Math.hypot(x[0]! - y[0]!, x[1]! - y[1]!, x[2]! - y[2]!), 5);
     // The sticks lie in the plane of the molecule (z stays 0): a double bond is drawn in the plane, not out of it.
     expect(x[2]).toBeCloseTo(0, 6);
@@ -286,7 +404,9 @@ describe("buildPose with the audit's bond roles", () => {
     for (let i = 1; i < atoms; i += 1) lines.push(`${String(i).padStart(3)}${String(i + 1).padStart(3)}  1  0`);
     return [...lines, 'M  END', '$$$$'].join('\n');
   };
-  const slotsOfCylinders = (cylinders: Float32Array, count: number) => Array.from({ length: count }, (_, i) => cylinders[i * CYLINDER_FLOATS + 7]!);
+  /** The rods that mark a role, and the rods of the bonds themselves. */
+  const marksOf = (part: PartData): Row[] => rodsOf(part).filter((r) => ([SLOT.ROLE_FREE, SLOT.ROLE_FROZEN, SLOT.ROLE_USER, SLOT.ROLE_CUT] as number[]).includes(r[7]!));
+  const plainOf = (part: PartData): Row[] => rodsOf(part).filter((r) => r[7] === SLOT.CARBON_POSE);
   const roles = { atoms: 4, bonds: [
     { a: 0, b: 1, state: 'free' as const, reason: 'skeleton' },
     { a: 1, b: 2, state: 'frozen' as const, reason: 'amide' },
@@ -296,15 +416,20 @@ describe("buildPose with the audit's bond roles", () => {
   it('draws nothing extra unless roles are handed over', () => {
     const plain = buildPose(parseStructure(sdf()), 'p', LAYER.POSE, SLOT.CARBON_POSE);
     expect(plain.roles).toBeNull();
-    expect(plain.part.cylinderCount).toBe(3);
+    // Three bonds, one stick each, and every rod belongs to one of them.
+    const sticks = [0, 1.5, 3].map((x) => sticksOf(rodsOf(plain.part), [x, 0, 0], [x + 1.5, 0, 0]));
+    expect(sticks.map((bond) => bond.length)).toEqual([1, 1, 1]);
+    expect(sticks.flat(2)).toHaveLength(plain.part.cylinderCount);
   });
 
   it('adds one shape set per role on the pose\'s layer, with the role inks, and counts them', () => {
     const built = buildPose(parseStructure(sdf()), 'p', LAYER.POSE + 2, SLOT.CARBON_POSE, roles);
     expect(built.roles).toEqual({ free: 1, frozen: 1, user: 0, cut: 1, mismatch: false });
-    expect(built.part.cylinderCount).toBe(3 + 2 + 2 + 3);                              // three sticks; sleeve and barrel; two bars; three dashes
-    const slots = new Set(slotsOfCylinders(built.part.cylinders, built.part.cylinderCount));
-    expect([SLOT.ROLE_FREE, SLOT.ROLE_FROZEN, SLOT.ROLE_CUT].every((slot) => slots.has(slot))).toBe(true);
+    const count = (slot: number) => marksOf(built.part).filter((r) => r[7] === slot && r[8] === slot).length;
+    expect([SLOT.ROLE_FREE, SLOT.ROLE_FROZEN, SLOT.ROLE_CUT].map(count)).toEqual([2, 2, 3]);      // sleeve and barrel; two bars; three dashes
+    expect(marksOf(built.part)).toHaveLength(2 + 2 + 3);
+    const alone = buildPose(parseStructure(sdf()), 'p', LAYER.POSE + 2, SLOT.CARBON_POSE);
+    expect(plainOf(built.part), 'the sticks underneath are the same').toEqual(rodsOf(alone.part));
     for (let i = 0; i < built.part.cylinderCount; i += 1) expect(built.part.cylinders[i * CYLINDER_FLOATS + 9]).toBe(LAYER.POSE + 2);
     expect(built.part.picks.count).toBe(4);                                            // roles are not something to point at: the atoms are
   });
@@ -318,13 +443,13 @@ describe("buildPose with the audit's bond roles", () => {
   it('draws nothing, and says why, on a file of another size than the roles were made for', () => {
     const built = buildPose(parseStructure(sdf(5)), 'p', LAYER.POSE, SLOT.CARBON_POSE, roles);
     expect(built.roles).toEqual({ free: 0, frozen: 0, user: 0, cut: 0, mismatch: true });
-    expect(built.part.cylinderCount).toBe(4);                                          // the sticks only
+    expect(rodsOf(built.part), 'the sticks only').toEqual(rodsOf(buildPose(parseStructure(sdf(5)), 'p', LAYER.POSE, SLOT.CARBON_POSE).part));
   });
 
   it('skips a role whose atoms are not bonded in the file, rather than draw a bar in empty space', () => {
     const built = buildPose(parseStructure(sdf()), 'p', LAYER.POSE, SLOT.CARBON_POSE, { atoms: 4, bonds: [{ a: 0, b: 3, state: 'free', reason: null }, { a: 2, b: 9, state: 'free', reason: null }] });
     expect(built.roles).toEqual({ free: 0, frozen: 0, user: 0, cut: 0, mismatch: false });
-    expect(built.part.cylinderCount).toBe(3);
+    expect(rodsOf(built.part), 'the sticks only').toEqual(rodsOf(buildPose(parseStructure(sdf()), 'p', LAYER.POSE, SLOT.CARBON_POSE).part));
   });
 });
 
@@ -332,24 +457,35 @@ describe("buildPose with the audit's bond roles", () => {
 describe('buildPose with a protein riding on the pose (a model\'s own, induced-fit backbone)', () => {
   // A Boltz-2 or DynamicBind model comes with its protein: the file holds polymer residues and the ligand together.
   const complex = parseStructure(`${demoReceptorPdb()}\n${demoLigandPdb()}`);
+  const isDash = (rod: Row): boolean => rod[7] === SLOT.INDUCED || rod[8] === SLOT.INDUCED;
 
   it('draws the protein as a thin dashed trace of its own ink and never as sticks, so only the ligand has atoms', () => {
     const built = buildPose(complex, 'model', LAYER.POSE, SLOT.CARBON_B2);
     expect(built.induced).toEqual({ chains: 1, residues: 48 });
-    const tubeSlots = new Set(Array.from({ length: built.part.tubeCount }, (_, i) => built.part.tube[i * CYLINDER_FLOATS + 7]!));
-    expect(tubeSlots).toEqual(new Set([SLOT.INDUCED]));
-    expect(built.part.tubeCount).toBeGreaterThan(20);
-    for (let i = 0; i < built.part.tubeCount; i += 1) expect(built.part.tube[i * CYLINDER_FLOATS + 6]).toBeLessThan(0.3);        // thin
+    expect(built.part.ribbonCount, 'no band: that is how the receptor is drawn').toBe(0);
+    const dashes = rodsOf(built.part).filter(isDash);
+    expect(dashes.length).toBeGreaterThan(20);
+    for (const rod of dashes) {
+      expect([rod[7], rod[8]]).toEqual([SLOT.INDUCED, SLOT.INDUCED]);
+      expect(rod[6]).toBeLessThan(0.3);                                                // thin
+    }
+    const alone = buildPose(parseStructure(demoLigandPdb()), 'alone', LAYER.POSE, SLOT.CARBON_B2);
+    expect(rodsOf(built.part).filter((rod) => !isDash(rod)), 'the sticks of the ligand and no others').toEqual(rodsOf(alone.part));
     // the ligand and the zinc that came with the model: 15 + 1 atoms, none of the 48 residues' atoms
     expect(built.part.picks.count).toBeLessThan(20);
     expect(built.ligandXyz.length / 3).toBe(built.part.picks.count + built.hydrogensHidden);
   });
 
-  it('is dashed: segments are drawn in runs with gaps between them, so it cannot be mistaken for the receptor\'s solid tube', () => {
-    const solid = buildReceptor(complex).part.tubeCount;
-    const dashed = buildPose(complex, 'model', LAYER.POSE, SLOT.CARBON_B2).part.tubeCount;
-    expect(dashed).toBeGreaterThan(0);
-    expect(dashed).toBeLessThan(solid);
+  it('is dashed: segments are drawn in runs with gaps between them, so it cannot be mistaken for the receptor\'s solid ribbon', () => {
+    const frames = framesOf(buildReceptor(complex).part);
+    const steps = Array.from({ length: frames.length / 2 }, (_, i): [Vec3, Vec3] => [pointAt(frames[2 * i]!), pointAt(frames[2 * i + 1]!)]);
+    const dashes = rodsOf(buildPose(complex, 'model', LAYER.POSE, SLOT.CARBON_B2).part).filter(isDash).map((r): [Vec3, Vec3] => [pointAt(r), pointAt(r, 3)]);
+    expect(runsOf(steps), 'the receptor is one solid run for each helix').toHaveLength(2);
+    const runs = runsOf(dashes);
+    expect(runs.length).toBeGreaterThan(40);
+    for (let i = 1; i < runs.length; i += 1) expect(vdistance(runs[i - 1]![1], runs[i]![0]), `gap ${i}`).toBeGreaterThan(0.8);
+    const length = (segments: [Vec3, Vec3][]): number => segments.reduce((sum, [a, b]) => sum + vdistance(a, b), 0);
+    expect(length(dashes)).toBeLessThan(0.75 * length(steps));
   });
 
   it('keeps the bounds of the pose on the ligand, so the camera frames the molecule and not the protein', () => {

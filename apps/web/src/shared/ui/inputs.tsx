@@ -8,7 +8,7 @@ import * as RadixSlider from '@radix-ui/react-slider';
 import * as RadixSwitch from '@radix-ui/react-switch';
 import { Check, ChevronDown, Dices, HelpCircle, Minus, Plus, Upload } from 'lucide-react';
 import { forwardRef, useId, useMemo, useRef, useState, type ChangeEvent, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from 'react';
-import { describedBy, formatBytes, formatDecimal, formatInteger } from '../lib';
+import { describedBy, formatBytes, formatDecimal, formatInteger, useGlide } from '../lib';
 import { copy, hasCopy } from '../messages';
 import { Button, IconButton } from './Button';
 import { cn } from './cn';
@@ -280,14 +280,14 @@ export function Slider({ label, help, error, mark, className, labelHidden, term,
     <Frame field={field} id={f.id} helpId={f.helpId} errorId={f.errorId}>
       <div className="flex items-center gap-3">
         <RadixSlider.Root id={f.id} className="relative flex h-8 flex-1 touch-none select-none items-center" value={[value]} onValueChange={([v]) => onChange(v ?? value)} min={min} max={max} step={step} aria-describedby={f.describedBy}>
-          <RadixSlider.Track className="relative h-1.5 flex-1 rounded-pill bg-surface-3">
+          <RadixSlider.Track data-groove="" className="relative h-1.5 flex-1 rounded-pill bg-surface-3">
             {recommended ? (
               <span className="absolute top-0 h-full rounded-pill bg-ink-3 opacity-60" style={{ left: pct(recommended.min), width: `calc(${pct(recommended.max)} - ${pct(recommended.min)})` }} title={copy('ui.slider.recommended', { min: formatDecimal(recommended.min, decimals), max: formatDecimal(recommended.max, decimals) })} />
             ) : null}
             <RadixSlider.Range className="absolute h-full rounded-pill bg-ink" />
             {typeof engineDefault === 'number' ? <span className="absolute top-[-4px] h-[14px] w-[2px] bg-ink-2" style={{ left: pct(engineDefault) }} title={copy('ui.slider.engine_default', { value: formatDecimal(engineDefault, decimals) })} /> : null}
           </RadixSlider.Track>
-          <RadixSlider.Thumb className="block h-5 w-5 rounded-pill border-2 border-ink bg-surface-1" aria-label={label} aria-valuetext={`${formatDecimal(value, decimals)}${unit ? ` ${unit}` : ''}`} />
+          <RadixSlider.Thumb data-key="" className="block h-5 w-5 rounded-pill border-2 border-ink bg-surface-1" aria-label={label} aria-valuetext={`${formatDecimal(value, decimals)}${unit ? ` ${unit}` : ''}`} />
         </RadixSlider.Root>
         <output className="num min-w-16 text-right text-sm" htmlFor={f.id}>
           {formatDecimal(value, decimals)}
@@ -450,10 +450,11 @@ export interface SegmentedControlProps {
 /** A radio group drawn as segments (arrows move, Space selects). */
 export function SegmentedControl({ label, value, onChange, options, className, size = 'md' }: SegmentedControlProps) {
   const segId = useId();
+  const here = useGlide(segId);
   const disabledOptions = options.filter((o) => o.disabledReason);
   return (
     <div className={cn('inline-flex flex-col gap-1', className)}>
-      <RadixRadio.Root aria-label={label} value={value} onValueChange={onChange} className="inline-flex self-start rounded-2 border border-line-input bg-inset p-0.5">
+      <RadixRadio.Root aria-label={label} value={value} onValueChange={onChange} className="inline-flex self-start rounded-2 border border-line-input bg-inset p-0.5" data-glide="">
         {options.map((o) => {
           const whyId = o.disabledReason ? `${segId}-${o.value}-why` : undefined;
           return (
@@ -463,11 +464,12 @@ export function SegmentedControl({ label, value, onChange, options, className, s
               disabled={Boolean(o.disabledReason)}
               aria-describedby={whyId}
               className={cn(
-                'rounded-1 px-3 font-[500] text-ink-2 data-[state=checked]:bg-surface-3 data-[state=checked]:text-ink disabled:text-ink-disabled',
+                'relative isolate rounded-1 px-3 font-[500] text-ink-2 hover:text-ink data-[state=checked]:text-ink disabled:text-ink-disabled',
                 size === 'md' ? 'h-[calc(var(--control-h)-6px)] text-base' : 'h-7 text-sm',
               )}
             >
               {o.label}
+              {o.value === value ? <span ref={here} data-key="" className="absolute inset-0 -z-10 rounded-1 bg-surface-3" aria-hidden="true" /> : null}
             </RadixRadio.Item>
           );
         })}
@@ -507,6 +509,7 @@ export function Checkbox({ label, checked, onChange, help, disabledReason, class
           onCheckedChange={(v) => onChange(v === true)}
           disabled={Boolean(disabledReason)}
           aria-describedby={describedBy(helpId, whyId)}
+          data-groove=""
           className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-1 border border-line-input bg-inset data-[state=checked]:border-ink data-[state=checked]:bg-ink data-[state=indeterminate]:bg-ink disabled:border-line disabled:bg-surface-3"
         >
           <RadixCheckbox.Indicator className="text-canvas">{indeterminate ? <Minus size={14} aria-hidden="true" /> : <Check size={14} aria-hidden="true" />}</RadixCheckbox.Indicator>
@@ -556,9 +559,10 @@ export function Switch({ label, checked, onChange, help, disabledReason, classNa
           onCheckedChange={onChange}
           disabled={Boolean(disabledReason)}
           aria-describedby={describedBy(helpId, whyId)}
+          data-groove=""
           className="relative h-6 w-11 shrink-0 rounded-pill border border-line-input bg-inset data-[state=checked]:border-ink data-[state=checked]:bg-ink disabled:border-line disabled:bg-surface-3"
         >
-          <RadixSwitch.Thumb className="block h-4 w-4 translate-x-1 rounded-pill bg-ink transition-transform duration-[var(--dur-2)] data-[state=checked]:translate-x-6 data-[state=checked]:bg-canvas" />
+          <RadixSwitch.Thumb data-key="" className="block h-4 w-4 translate-x-1 rounded-pill bg-ink transition-transform duration-[var(--dur-2)] data-[state=checked]:translate-x-6 data-[state=checked]:bg-canvas" />
         </RadixSwitch.Root>
       </div>
       {help ? (

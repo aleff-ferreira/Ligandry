@@ -12,5 +12,5 @@ self.onmessage = (event: MessageEvent<ProbeInput>) => {
       self.postMessage({ fraction } satisfies ProbeResponse);
     }
   });
-  self.postMessage({ mesh } satisfies ProbeResponse, { transfer: mesh ? [mesh.vertices.buffer, mesh.indices.buffer, mesh.rows.buffer] : [] });
+  self.postMessage({ mesh } satisfies ProbeResponse, { transfer: mesh ? [mesh.vertices.buffer, mesh.indices.buffer, mesh.rows.buffer, mesh.depth.data.buffer] : [] });
 };

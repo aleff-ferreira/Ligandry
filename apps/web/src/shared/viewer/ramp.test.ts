@@ -5,7 +5,8 @@ import { contrast, luminance, parseColor, type RGB } from './color';
 import { demoReceptorPdb } from './fixtures';
 import { buildPalette, SLOT, slotColor } from './palette';
 import { RAMP_FIRST_SLOT, RAMP_STEPS, rampSlot, rampStep } from './ramp';
-import { buildReceptor, SPHERE_FLOATS } from './scene';
+import { RIBBON_FLOATS } from './ribbon';
+import { buildReceptor, type PartData } from './scene';
 import { parseStructure } from './structure';
 
 const h = (digits: string): string => `${'#'}${digits}`;
@@ -94,7 +95,8 @@ function withBfactors(value: (residue: number) => number): string {
 
 describe('a receptor coloured by its B-factor column', () => {
   const file = parseStructure(withBfactors((seq) => (seq - 1) / 2));
-  const slotsOf = (spheres: Float32Array): Set<number> => new Set(Array.from({ length: spheres.length / SPHERE_FLOATS }, (_, i) => spheres[i * SPHERE_FLOATS + 4]!));
+  /** The colours of the ribbon: a step is drawn in the slot of its first frame. */
+  const slotsOf = (part: PartData): Set<number> => new Set(Array.from({ length: part.ribbonCount }, (_, i) => part.ribbon[i * RIBBON_FLOATS + 11]!));
 
   it('reads the column', () => {
     const first = file.residues.find((r) => r.seq === 1)!;
@@ -103,25 +105,34 @@ describe('a receptor coloured by its B-factor column', () => {
     expect(file.bfactor[last.start]).toBeCloseTo(23, 5);
   });
 
-  it('draws the tube in ramp steps, never in the chain tint, and uses the whole ramp when the values span it', () => {
-    const built = buildReceptor(file, { min: 0, max: 23 });
-    const slots = slotsOf(built.part.spheres);
+  it('draws the ribbon in ramp steps, never in the chain tint, and uses the whole ramp when the values span it', () => {
+    const slots = slotsOf(buildReceptor(file, { min: 0, max: 23 }).part);
     expect(slots.has(SLOT.CHAIN0)).toBe(false);
     const ramp = [...slots].filter((s) => s >= RAMP_FIRST_SLOT && s < RAMP_FIRST_SLOT + RAMP_STEPS);
     expect(ramp.length).toBeGreaterThanOrEqual(RAMP_STEPS - 1);
   });
 
-  it('draws the same tube in the chain tint when no colour is asked for', () => {
-    const slots = slotsOf(buildReceptor(file).part.spheres);
+  it('draws the same ribbon in the chain tint when no colour is asked for', () => {
+    const slots = slotsOf(buildReceptor(file).part);
     expect(slots.has(SLOT.CHAIN0)).toBe(true);
     expect([...slots].some((s) => s >= RAMP_FIRST_SLOT)).toBe(false);
   });
 
   it('puts the quiet end on a residue at the minimum and the loud end on one at the maximum', () => {
     const quiet = buildReceptor(file, { min: 0, max: 1e6 });
-    expect(slotsOf(quiet.part.spheres).has(RAMP_FIRST_SLOT)).toBe(true);
+    expect(slotsOf(quiet.part).has(RAMP_FIRST_SLOT)).toBe(true);
     const loud = buildReceptor(file, { min: -1e6, max: 0.001 });
-    expect(slotsOf(loud.part.spheres).has(RAMP_FIRST_SLOT + RAMP_STEPS - 1)).toBe(true);
+    expect(slotsOf(loud.part).has(RAMP_FIRST_SLOT + RAMP_STEPS - 1)).toBe(true);
+  });
+
+  it('draws the ribbon beside a residue in the step of that residue\'s own value', () => {
+    const { part } = buildReceptor(file, { min: 0, max: 23 });
+    for (let i = 0; i < part.picks.count; i += 1) {
+      const { kind, seq, xyz } = part.picks.describe(i);
+      if (kind !== 'residue') continue;
+      const reach = Array.from({ length: part.ribbonCount }, (_, k) => Math.hypot(...xyz.map((x, axis) => x - part.ribbon[k * RIBBON_FLOATS + axis]!)));
+      expect(part.ribbon[reach.indexOf(Math.min(...reach)) * RIBBON_FLOATS + 11], `residue ${seq}`).toBe(rampSlot((seq - 1) / 2, 0, 23));
+    }
   });
 
   it('tells the number of a residue that is pointed at, and none when the receptor is not coloured', () => {

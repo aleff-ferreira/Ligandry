@@ -1,7 +1,7 @@
 // One frame's worth of numbers for the renderer, from a camera and a scene's bounds. Pure, so the live canvas, an image
 // saved off screen and the Doctor's test drawing all build their frames the same way and cannot drift apart.
 import { BOX_EDGES, boxCorners } from '../box';
-import { pixelsPerAngstrom, projectionOf, viewMatrixOf, type BoundingSphere, type CameraState, type Viewport } from '../camera';
+import { FOV_Y, projectionOf, viewMatrixOf, type BoundingSphere, type CameraState, type Viewport } from '../camera';
 import { SLOT, type Palette } from '../palette';
 import { CYLINDER_FLOATS, LAYER } from '../scene';
 import type { ViewerBox } from '../types';
@@ -18,7 +18,7 @@ export function boxEdges(box: ViewerBox): Float32Array {
   BOX_EDGES.forEach(([a, b], i) => {
     const A = corners[a]!;
     const B = corners[b]!;
-    out.set([A[0], A[1], A[2], B[0], B[1], B[2], 0.1, SLOT.BOX, SLOT.BOX, LAYER.BOX], i * CYLINDER_FLOATS);
+    out.set([A[0], A[1], A[2], B[0], B[1], B[2], 0.1, SLOT.BOX, SLOT.BOX, LAYER.BOX, 0, 0], i * CYLINDER_FLOATS);
   });
   return out;
 }
@@ -44,7 +44,10 @@ export interface FrameRequest {
 
 export function makeFrame(r: FrameRequest): Frame {
   const { camera: cam, box, palette: pal, ratio } = r;
+  const reach = 1.35 * cam.distance * Math.tan(FOV_Y / 2) * Math.hypot(1, r.viewport.width / Math.max(1, r.viewport.height));
   return {
+    seen: reach < r.bounds.radius ? { center: cam.target, radius: reach } : r.bounds,
+    scene: r.bounds,
     view: viewMatrixOf(cam),
     proj: projectionOf(cam, r.viewport, r.bounds),
     width: r.width,
@@ -56,8 +59,6 @@ export function makeFrame(r: FrameRequest): Frame {
     fogFar: cam.distance + 2.4 * r.focusRadius,
     slabNear: slabNearOf(cam.distance, r.focusRadius, r.section),
     slabFeather: slabFeatherOf(r.focusRadius, r.section),
-    // Project solvent-contact samples in molecular units, including on high-DPI displays.
-    dotPx: Math.min(7 * ratio, Math.max(1.6 * ratio, 0.39 * pixelsPerAngstrom(r.viewport, cam.distance) * ratio)),
     box: box
       ? {
           edges: boxEdges(box),
@@ -65,7 +66,6 @@ export function makeFrame(r: FrameRequest): Frame {
           half: [box.size[0] / 2, box.size[1] / 2, box.size[2] / 2],
           faceAlpha: pal.dark ? (r.dragging ? 0.075 : 0.024) : r.dragging ? 0.095 : 0.038,
           edgePx: r.dragging ? 2.1 : 1.4,
-          edgeAlpha: 0.95,
         }
       : null,
   };

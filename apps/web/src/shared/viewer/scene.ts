@@ -1,8 +1,8 @@
-// From parsed structures to the instances the renderer draws. Everything is a sphere or a cylinder (an atom, a bond, a
-// capsule of the backbone tube), so the GPU side is two instanced draws and the picking side is one list of spheres.
+// From parsed structures to the instances the renderer draws: spheres (atoms), rods (bonds, a surface of revolution each)
+// and the frames of the backbone ribbon. The GPU side is three instanced draws and the picking side is one list of spheres.
 // Nothing here touches the DOM or WebGL: it is plain arrays in, typed arrays out, which is what the unit tests check.
 import { perceiveBonds } from './bonds';
-import { bondSticks, inPlanePerpendicular } from './bondshape';
+import { bondSticks, fillet, inPlanePerpendicular, neckRoom } from './bondshape';
 import { isHydrogen, isMetal, symbolOf, vdwRadius } from './elements';
 import { insideBox } from './box';
 import { POCKET_CUTOFF, POSE_LAYERS, STICK_RESIDUES } from './limits';
@@ -11,8 +11,9 @@ export { POSE_LAYERS };
 import { elementSlot, SLOT } from './palette';
 import { rampSlot } from './ramp';
 import { isPolymerResidue, isWaterResidue, type Structure } from './structure';
-import { sampleTubes } from './tube';
-import { vadd, vscale } from './math';
+import { RIBBON_FLOATS, sweepRibbon, traceline } from './ribbon';
+import { assignSecondary, COIL, type Backbone } from './secondary';
+import { vadd, vdistance, vlerp, vnormalize, vscale, vsub } from './math';
 import { countRoles, type RoleCounts } from './roles';
 import { roleShapes } from './roleshapes';
 import type { PickInfo, PoseRolesInput, Vec3, ViewerBox, ViewerColorBy } from './types';
@@ -25,6 +26,8 @@ export const LAYER_COUNT = 10;
 
 const STICK_RADIUS = 0.15;
 const LIGAND_BOND_RADIUS = 0.18;
+/** The waist of a bond that flares into its atoms, as a part of the radius of a straight one. */
+const SLIM = 0.82;
 const COFACTOR_RADIUS = 0.18;
 const BALL_SCALE = 0.25;
 const METAL_RADIUS = 0.62;
@@ -48,26 +51,28 @@ export interface PartData {
   /** x, y, z, radius, slot, layer. */
   spheres: Float32Array;
   sphereCount: number;
-  /** ax, ay, az, bx, by, bz, radius, slotA, slotB, layer. */
+  /** ax, ay, az, bx, by, bz, radius at the waist, slotA, slotB, layer, how fast the square of the radius grows, where the waist is. */
   cylinders: Float32Array;
   cylinderCount: number;
-  /** Capsules of one colour (the backbone tube), same layout, drawn with a lighter mesh. */
-  tube: Float32Array;
-  tubeCount: number;
-  /** Ordered lengths of the continuous splines at the start of spheres. */
-  stretches?: number[];
+  /** Pairs of frames the section of the backbone is swept between (ribbon.ts). */
+  ribbon: Float32Array;
+  ribbonCount: number;
   picks: PickSet;
   center: Vec3;
   radius: number;
 }
 
 export const SPHERE_FLOATS = 6;
-export const CYLINDER_FLOATS = 10;
+export const CYLINDER_FLOATS = 12;
+/** The radius of a contact dot, in angstroms. */
+export const DOT_RADIUS = 0.24;
 
 class Builder {
   private spheres: number[] = [];
   private cylinders: number[] = [];
-  private tube: number[] = [];
+  /** The frames of the backbone, appended by `sweepRibbon`. */
+  readonly ribbon: number[] = [];
+  private marks: number[] = [];
   private pickCenters: number[] = [];
   private pickRadii: number[] = [];
   private refs: number[] = [];
@@ -76,13 +81,13 @@ class Builder {
     this.spheres.push(x, y, z, r, slot, layer);
   }
 
-  cylinder(a: Vec3, b: Vec3, r: number, slotA: number, slotB: number, layer: number): void {
-    this.cylinders.push(a[0], a[1], a[2], b[0], b[1], b[2], r, slotA, slotB, layer);
+  cylinder(a: Vec3, b: Vec3, r: number, slotA: number, slotB: number, layer: number, flare = 0, waist = 0): void {
+    this.cylinders.push(a[0], a[1], a[2], b[0], b[1], b[2], r, slotA, slotB, layer, flare, waist);
   }
 
-  /** A cylinder of one colour end to end: it is drawn with a mesh of fewer triangles (the backbone has thousands). */
-  tubeSegment(a: Vec3, b: Vec3, r: number, slot: number, layer: number): void {
-    this.tube.push(a[0], a[1], a[2], b[0], b[1], b[2], r, slot, slot, layer);
+  /** Something the part's bounds must hold that is not a sphere of it (a point of the backbone). */
+  mark(p: Vec3, r: number): void {
+    this.marks.push(p[0], p[1], p[2], r);
   }
 
   pick(x: number, y: number, z: number, r: number, ref: number): void {
@@ -97,29 +102,28 @@ class Builder {
     let center: Vec3 = [0, 0, 0];
     let radius = 0;
     const count = spheres.length / SPHERE_FLOATS;
-    const cylinderCount = this.cylinders.length / CYLINDER_FLOATS;
-    if (count > 0) {
+    const held = this.marks;
+    for (let i = 0; i < count; i += 1) held.push(...spheres.subarray(i * SPHERE_FLOATS, i * SPHERE_FLOATS + 4));
+    if (held.length > 0) {
       let minX = Infinity;
       let minY = Infinity;
       let minZ = Infinity;
       let maxX = -Infinity;
       let maxY = -Infinity;
       let maxZ = -Infinity;
-      for (let i = 0; i < count; i += 1) {
-        const o = i * SPHERE_FLOATS;
-        const r = spheres[o + 3]!;
-        minX = Math.min(minX, spheres[o]! - r);
-        minY = Math.min(minY, spheres[o + 1]! - r);
-        minZ = Math.min(minZ, spheres[o + 2]! - r);
-        maxX = Math.max(maxX, spheres[o]! + r);
-        maxY = Math.max(maxY, spheres[o + 1]! + r);
-        maxZ = Math.max(maxZ, spheres[o + 2]! + r);
+      for (let o = 0; o < held.length; o += 4) {
+        const r = held[o + 3]!;
+        minX = Math.min(minX, held[o]! - r);
+        minY = Math.min(minY, held[o + 1]! - r);
+        minZ = Math.min(minZ, held[o + 2]! - r);
+        maxX = Math.max(maxX, held[o]! + r);
+        maxY = Math.max(maxY, held[o + 1]! + r);
+        maxZ = Math.max(maxZ, held[o + 2]! + r);
       }
       center = [(minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2];
-      // The farthest point of any sphere from the centre: tighter than the half diagonal of the box around everything.
-      for (let i = 0; i < count; i += 1) {
-        const o = i * SPHERE_FLOATS;
-        radius = Math.max(radius, Math.hypot(spheres[o]! - center[0], spheres[o + 1]! - center[1], spheres[o + 2]! - center[2]) + spheres[o + 3]!);
+      // The farthest point of anything held from the centre: tighter than the half diagonal of the box around everything.
+      for (let o = 0; o < held.length; o += 4) {
+        radius = Math.max(radius, Math.hypot(held[o]! - center[0], held[o + 1]! - center[1], held[o + 2]! - center[2]) + held[o + 3]!);
       }
     }
     return {
@@ -127,9 +131,9 @@ class Builder {
       spheres,
       sphereCount: count,
       cylinders: Float32Array.from(this.cylinders),
-      cylinderCount,
-      tube: Float32Array.from(this.tube),
-      tubeCount: this.tube.length / CYLINDER_FLOATS,
+      cylinderCount: this.cylinders.length / CYLINDER_FLOATS,
+      ribbon: Float32Array.from(this.ribbon),
+      ribbonCount: this.ribbon.length / RIBBON_FLOATS,
       picks: { centers: Float32Array.from(this.pickCenters), radii: Float32Array.from(this.pickRadii), count: refs.length, describe: (i) => describe(refs[i]!) },
       center,
       radius,
@@ -159,10 +163,11 @@ function atomsOf(s: Structure, residueIndices: ArrayLike<number>, hydrogens: boo
   return out;
 }
 
+// Steps of the ribbon between two residues: enough that a pocket filling the screen shows no facet, fewer on a large complex.
 const SUBDIVISIONS = [
-  { upTo: 1500, sub: 9 },
-  { upTo: 4000, sub: 5 },
-  { upTo: Infinity, sub: 2 },
+  { upTo: 1500, sub: 12 },
+  { upTo: 4000, sub: 8 },
+  { upTo: Infinity, sub: 4 },
 ];
 
 interface PolymerTraces {
@@ -202,6 +207,19 @@ function polymerTraces(s: Structure): PolymerTraces {
   return { traces, residues };
 }
 
+/** The backbone atoms of the residue an anchor atom belongs to. */
+function backboneOf(s: Structure, anchor: number, joined: boolean): Backbone {
+  const found: Backbone = { ca: atomXyz(s, anchor), n: null, c: null, o: null, joined };
+  const { start, end } = s.residues[s.residueOf[anchor]!]!;
+  for (let a = start; a < end; a += 1) {
+    const name = s.names[a];
+    if (name === 'N') found.n ??= atomXyz(s, a);
+    else if (name === 'C') found.c ??= atomXyz(s, a);
+    else if (name === 'O') found.o ??= atomXyz(s, a);
+  }
+  return found;
+}
+
 export interface ReceptorBuild {
   part: PartData;
   chains: number;
@@ -209,8 +227,8 @@ export interface ReceptorBuild {
 }
 
 /**
- * The receptor as the viewer draws it by default: a thin backbone tube per chain, and the hetero groups as sticks. With `colorBy` the backbone takes, at each
- * sample, the ramp colour of the number its nearest residue carries in the B-factor column (the fluctuation of that residue in a CABS-flex model).
+ * The receptor as the viewer draws it by default: a slender backbone ribbon per chain, and the hetero groups as sticks. With `colorBy` the backbone takes, at
+ * each step, the ramp colour of the number its nearest residue carries in the B-factor column (the fluctuation of that residue in a CABS-flex model).
  */
 export function buildReceptor(s: Structure, colorBy: Pick<ViewerColorBy, 'min' | 'max'> | null = null): ReceptorBuild {
   const b = new Builder();
@@ -221,32 +239,29 @@ export function buildReceptor(s: Structure, colorBy: Pick<ViewerColorBy, 'min' |
   const total = [...traces.values()].reduce((n, t) => n + t.idx.length, 0);
   const sub = SUBDIVISIONS.find((t) => total <= t.upTo)!.sub;
 
-  const stretches: number[] = [];
+  // The whole model is classed at once: a strand of one chain can be paired with a strand of another.
+  const stretches: { atoms: number[]; slot: number; first: number; nucleic: boolean }[] = [];
+  const backbone: Backbone[] = [];
   let chainNumber = 0;
   for (const [, trace] of traces) {
-    const chainSlot = SLOT.CHAIN0 + (chainNumber % 4);
+    const slot = SLOT.CHAIN0 + (chainNumber % 4);
     chainNumber += 1;
-    const xyz = new Float32Array(trace.idx.length * 3);
     trace.idx.forEach((a, i) => {
-      xyz.set([s.xyz[3 * a]!, s.xyz[3 * a + 1]!, s.xyz[3 * a + 2]!], 3 * i);
-    });
-    // The slot of a tube sample: the chain's tint, or the ramp colour of the value of the C-alpha (or C4') it is nearest to.
-    const slotAt = (stretchFirst: number, nearest: number): number => (colorBy ? rampSlot(s.bfactor[trace.idx[stretchFirst + nearest]!] ?? 0, colorBy.min, colorBy.max) : chainSlot);
-    for (const { samples, first } of sampleTubes(xyz, trace.idx.length, trace.nucleic ? NUCLEIC_BREAK : PROTEIN_BREAK, sub)) {
-      stretches.push(samples.count);
-      const d = samples.data;
-      for (let i = 0; i < samples.count; i += 1) {
-        const slot = slotAt(first, samples.nearest[i]!);
-        b.sphere(d[4 * i]!, d[4 * i + 1]!, d[4 * i + 2]!, d[4 * i + 3]!, slot, LAYER.RECEPTOR);
-        if (i > 0) {
-          b.tubeSegment([d[4 * i - 4]!, d[4 * i - 3]!, d[4 * i - 2]!], [d[4 * i]!, d[4 * i + 1]!, d[4 * i + 2]!], (d[4 * i - 1]! + d[4 * i + 3]!) / 2, slot, LAYER.RECEPTOR);
-        }
-      }
-    }
-    for (const a of trace.idx) {
+      const before = trace.idx[i - 1];
+      const joined = before !== undefined && vdistance(atomXyz(s, before), atomXyz(s, a)) <= (trace.nucleic ? NUCLEIC_BREAK : PROTEIN_BREAK);
+      if (joined) stretches[stretches.length - 1]!.atoms.push(a);
+      else stretches.push({ atoms: [a], slot, first: backbone.length, nucleic: trace.nucleic });
+      backbone.push(backboneOf(s, a, joined));
+      b.mark(atomXyz(s, a), 0.4);
       b.pick(s.xyz[3 * a]!, s.xyz[3 * a + 1]!, s.xyz[3 * a + 2]!, 1.1, picked.length);
       picked.push({ kind: 'residue', atom: a });
-    }
+    });
+  }
+  const classes = assignSecondary(backbone);
+  for (const { atoms, slot, first, nucleic } of stretches) {
+    // The slot of a residue: the chain's tint, or the ramp colour of the value its C-alpha (or C4') carries.
+    const slotOf = (i: number): number => (colorBy ? rampSlot(s.bfactor[atoms[i]!] ?? 0, colorBy.min, colorBy.max) : slot);
+    sweepRibbon(b.ribbon, atoms.map((a) => atomXyz(s, a)), nucleic ? atoms.map(() => COIL) : classes.subarray(first, first + atoms.length), slotOf, sub, LAYER.RECEPTOR);
   }
 
   // Hetero groups kept in the receptor file (cofactors, metals, ions): sticks with element colours. A HETATM record that is no
@@ -281,7 +296,6 @@ export function buildReceptor(s: Structure, colorBy: Pick<ViewerColorBy, 'min' |
     const info = describeAtom(s, p.atom, null);
     return { ...info, kind: 'residue', value: colorBy ? (s.bfactor[p.atom] ?? null) : null };
   });
-  if (stretches.length) part.stretches = stretches;
   return { part, chains: s.stats.chains.length, cofactors };
 }
 
@@ -320,9 +334,9 @@ function bondsAmong(s: Structure, atoms: number[]): BondList {
 /**
  * Sticks for bonds. With `drawOrders`, a double bond is two parallel sticks, a triple three and an aromatic one a thick
  * stick and a thin one (see bondshape.ts); without it every bond is one stick, which is all that is known of a bond whose
- * order was perceived from a distance.
+ * order was perceived from a distance. `ball` gives the radius an atom is drawn with: a single bond then flows into its atoms.
  */
-function emitBonds(b: Builder, s: Structure, list: BondList, radius: number, layer: number, slotOf: (z: number) => number, drawOrders = false): void {
+function emitBonds(b: Builder, s: Structure, list: BondList, radius: number, layer: number, slotOf: (z: number) => number, drawOrders = false, ball: ((z: number) => number) | null = null): void {
   const { pairs, orders } = list;
   const neighbours = new Map<number, number[]>();
   if (drawOrders) {
@@ -343,6 +357,7 @@ function emitBonds(b: Builder, s: Structure, list: BondList, radius: number, lay
     }
     return null;
   };
+  const roomAt = (a: number): number => neckRoom((neighbours.get(a) ?? []).map((n) => vnormalize(vsub(atomXyz(s, n), atomXyz(s, a)))));
   for (let i = 0; i < pairs.length; i += 2) {
     const a = pairs[i]!;
     const c = pairs[i + 1]!;
@@ -352,7 +367,11 @@ function emitBonds(b: Builder, s: Structure, list: BondList, radius: number, lay
     const slotA = slotOf(s.z[a]!);
     const slotC = slotOf(s.z[c]!);
     if (order < 2 || order > 4) {
-      b.cylinder(pa, pc, radius, slotA, slotC, layer);
+      const f = ball && fillet(ball(s.z[a]!), ball(s.z[c]!), vdistance(pa, pc), SLIM * radius, roomAt(a), roomAt(c));
+      if (!f) b.cylinder(pa, pc, radius, slotA, slotC, layer);
+      for (const part of f ?? []) {
+        b.cylinder(vlerp(pa, pc, part.from), vlerp(pa, pc, part.to), SLIM * radius, part.end === 1 ? slotC : slotA, part.end === 0 ? slotA : slotC, layer, part.flare, part.at);
+      }
       continue;
     }
     const perp = inPlanePerpendicular(pa, pc, neighbourOf(a, c));
@@ -438,7 +457,7 @@ export function selectPocket(s: Structure, seeds: PocketSeeds, cutoff = POCKET_C
 }
 
 /** The pocket residues as thin ball-and-stick (heavy atoms only), neutral carbons and element-coloured heteroatoms. */
-export function buildPocket(s: Structure, residues: number[]): PartData {
+export function buildPocket(s: Structure, residues: number[], scale = 1): PartData {
   const b = new Builder();
   const atoms = atomsOf(s, residues, false);
   const perceived = perceiveBonds(s.xyz, s.z, atoms);
@@ -446,12 +465,13 @@ export function buildPocket(s: Structure, residues: number[]): PartData {
   const slotOf = (z: number) => (z === 6 ? SLOT.CARBON_RECEPTOR : elementSlot(z));
   for (const a of atoms) {
     const z = s.z[a]!;
-    const r = isMetal(z) ? METAL_RADIUS : STICK_RADIUS;
+    const r = (isMetal(z) ? METAL_RADIUS : STICK_RADIUS) * scale;
     b.sphere(s.xyz[3 * a]!, s.xyz[3 * a + 1]!, s.xyz[3 * a + 2]!, r, slotOf(z), LAYER.RECEPTOR);
-    b.pick(s.xyz[3 * a]!, s.xyz[3 * a + 1]!, s.xyz[3 * a + 2]!, Math.max(r, 0.4), a);
+    // The same atoms drawn thicker are an emphasis on the first ones, and are not picked a second time.
+    if (scale === 1) b.pick(s.xyz[3 * a]!, s.xyz[3 * a + 1]!, s.xyz[3 * a + 2]!, Math.max(r, 0.4), a);
   }
-  emitBonds(b, s, bonds, STICK_RADIUS, LAYER.RECEPTOR, slotOf);
-  return b.finish('pocket', (ref) => describeAtom(s, ref, null));
+  emitBonds(b, s, bonds, STICK_RADIUS * scale, LAYER.RECEPTOR, slotOf);
+  return b.finish(scale === 1 ? 'pocket' : 'spot', (ref) => describeAtom(s, ref, null));
 }
 
 /** Heavy-atom van der Waals envelope. Sphere hits and picks share the exact centres and element radii. */
@@ -494,24 +514,23 @@ const INDUCED_DASH = { drawn: 4, skipped: 2 };
 
 export const ballRadius = (z: number): number => (isHydrogen(z) ? 0.26 : Math.max(0.3, BALL_SCALE * vdwRadius(z)));
 
-/** A protein riding on a pose as a thin dashed trace (capsules only: it adds no sphere, so it never moves the pose's bounds). */
+/** A protein riding on a pose as a thin dashed trace (rods only: it adds no sphere, so it never moves the pose's bounds). */
 function emitInducedBackbone(b: Builder, s: Structure, polymer: PolymerTraces, layer: number): PoseBuild['induced'] {
   if (polymer.residues.size === 0) return null;
-  const total = [...polymer.traces.values()].reduce((n, t) => n + t.idx.length, 0);
-  const sub = SUBDIVISIONS.find((t) => total <= t.upTo)!.sub;
   let chains = 0;
   for (const [, trace] of polymer.traces) {
-    const xyz = new Float32Array(trace.idx.length * 3);
-    trace.idx.forEach((a, i) => xyz.set([s.xyz[3 * a]!, s.xyz[3 * a + 1]!, s.xyz[3 * a + 2]!], 3 * i));
+    const at = trace.idx.map((a) => atomXyz(s, a));
     let count = 0;
-    for (const { samples } of sampleTubes(xyz, trace.idx.length, trace.nucleic ? NUCLEIC_BREAK : PROTEIN_BREAK, sub)) {
-      const d = samples.data;
-      for (let i = 1; i < samples.count; i += 1) {
+    for (let from = 0; from < at.length; ) {
+      let to = from + 1;
+      while (to < at.length && vdistance(at[to - 1]!, at[to]!) <= (trace.nucleic ? NUCLEIC_BREAK : PROTEIN_BREAK)) to += 1;
+      const line = traceline(at.slice(from, to), 6);
+      for (let i = 1; i < line.length; i += 1) {
         const phase = count % (INDUCED_DASH.drawn + INDUCED_DASH.skipped);
         count += 1;
-        if (phase >= INDUCED_DASH.drawn) continue;
-        b.tubeSegment([d[4 * i - 4]!, d[4 * i - 3]!, d[4 * i - 2]!], [d[4 * i]!, d[4 * i + 1]!, d[4 * i + 2]!], INDUCED_RADIUS, SLOT.INDUCED, layer);
+        if (phase < INDUCED_DASH.drawn) b.cylinder(line[i - 1]!, line[i]!, INDUCED_RADIUS, SLOT.INDUCED, SLOT.INDUCED, layer);
       }
+      from = to;
     }
     chains += 1;
   }
@@ -554,7 +573,7 @@ export function buildPose(s: Structure, id: string, layer: number, carbonSlot: n
     keptPairs.push(p, q);
     keptOrders.push(bonds.orders[i / 2]!);
   }
-  emitBonds(b, s, { pairs: Int32Array.from(keptPairs), orders: Uint8Array.from(keptOrders) }, LIGAND_BOND_RADIUS, layer, slotOf, true);
+  emitBonds(b, s, { pairs: Int32Array.from(keptPairs), orders: Uint8Array.from(keptOrders) }, LIGAND_BOND_RADIUS, layer, slotOf, true, ballRadius);
   // The audit's roles go on top of the sticks, as shapes of their own. They are placed by position in the file's atom list, so
   // they are drawn only on the file they were made for (same number of atoms) and only on bonds that exist in it.
   let drawn: PoseBuild['roles'] = null;

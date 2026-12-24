@@ -57,6 +57,31 @@ export interface ViewerPoseOverlay {
   roles?: PoseRolesInput | null;
 }
 
+/**
+ * One pair of the server's `contacts` document: an atom of the receptor and an atom of the pose that lie within the cutoff of each other,
+ * and how far apart the server says they are. The viewer decides nothing about it: it shows where those two atoms are in the files it
+ * holds, and only when the coordinates of those files give that very distance.
+ */
+export interface ViewerContact {
+  /** The residue as the page keys it: `A:LEU399` (chain, name, number and insertion code), or without the chain when the file has none. */
+  residue: string;
+  /** The receptor atom's name in the file (`CD1`). */
+  atom: string;
+  /** The element of the pose's atom, and where the server counts it (the PDB form of the pose, which an SDF only matches by order). */
+  ligandElement: string;
+  ligandIndex: number;
+  /** In angstroms, as the server prints it (two decimals). */
+  distance: number;
+}
+
+/** The contacts of one pose, and the residue the page has in front of the person (a hover, or a pick in the table or the map). */
+export interface ViewerContacts {
+  /** The `id` of the `ViewerPoseOverlay` the pairs belong to. */
+  pose: string;
+  pairs: ViewerContact[];
+  spot?: string | null;
+}
+
 /** What the stage should draw. The shell derives it from the ViewerShell props on every render. */
 export interface StageInput {
   structureText: string | null;
@@ -76,6 +101,8 @@ export interface StageInput {
   showRoles: boolean;
   /** Colour the receptor's backbone by the file's B-factor column; null draws it in the chain tints. */
   colorBy?: ViewerColorBy | null;
+  /** The contacts of the pose on show: drawn as fine dashed lines between the two atoms of each pair. */
+  contacts?: ViewerContacts | null;
 }
 
 export type StageLifecycle = 'loading' | 'ready' | 'lost' | 'failed';
@@ -133,8 +160,9 @@ export interface PickInfo {
 
 export interface SurfaceProgress {
   state: 'idle' | 'working' | 'done' | 'unavailable';
-  /** Actual grid spacing in angstroms, only on a completed probe surface. */
+  /** Actual grid spacing in angstroms, only on a completed probe surface, and that of the finer grid around the pocket. */
   spacing?: number;
+  fine?: number;
   /** 0 to 1 while working. */
   fraction: number;
 }
@@ -151,6 +179,8 @@ export interface StageElements {
   triad: Record<'x' | 'y' | 'z', { line: SVGLineElement; label: SVGTextElement }>;
   hud: HTMLElement;
   tooltip: HTMLElement;
+  /** The label that rides on the contact of the residue in front: its atoms and its distance. */
+  contact?: HTMLElement;
 }
 
 export interface StageHooks {
@@ -166,6 +196,10 @@ export interface StageHooks {
   onAnnounce: (text: string) => void;
   /** What the browser says it draws with, once the context exists (and again if it is restored). */
   onRenderer?: (info: RendererInfo) => void;
+  /** The pointer is over an atom of a residue of the receptor (its key as the contacts name it), or over none. */
+  onResidueHover?: (residue: string | null) => void;
+  /** An atom of a residue of the receptor was picked, or the empty space was (null). */
+  onResidueClick?: (residue: string | null) => void;
 }
 
 export interface GlViewer {
@@ -175,6 +209,11 @@ export interface GlViewer {
   zoomBy: (factor: number) => void;
   /** A PNG of the view in the chosen variant, or null when the context is lost or the image cannot be made. */
   snapshot: (variant?: SnapshotVariant) => Promise<Blob | null>;
+  /**
+   * Turns the camera to the contact of a residue: its nearest pair, across the view, with as little in front of it as can be had
+   * for as little turning as can be had. False when the residue has no contact that is drawn.
+   */
+  look: (residue: string) => boolean;
   /** Clears the picked atoms and the keyboard cursor. Returns whether there was anything to clear. */
   clearSelection: () => boolean;
   /** Re-reads the theme (the custom properties the scene is coloured from). */

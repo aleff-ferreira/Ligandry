@@ -7,7 +7,7 @@ import { Link, useParams } from '@tanstack/react-router';
 import { useMemo, useState } from 'react';
 import licences from '../../generated/licenses.json';
 import { api, asAppError, keys, settingsQuery, systemQuery, unwrap, type SettingsDoc } from '../../shared/api';
-import { formatBytes, formatInteger } from '../../shared/lib';
+import { formatBytes, formatInteger, useGlide } from '../../shared/lib';
 import { copy } from '../../shared/messages';
 import { PoliciesEditor, useDefaults } from '../../shared/plan';
 import { DEFAULT_APPEARANCE, useAppearanceWriter, useBreadcrumb, useUiStore, type Appearance as AppearanceRecord } from '../../shared/shell';
@@ -743,6 +743,7 @@ export function SettingsPage() {
   useBreadcrumb([{ label: copy('ui.settings.title') }, { label: SECTION_LABEL[section]() }]);
   const { data, error, isPending, refetch } = useQuery(settingsQuery());
 
+  const here = useGlide('settings');
   const body = () => {
     if (section === 'appearance') return <Appearance />;
     if (isPending) return <Skeleton lines={5} label={copy('ui.state.loading')} />;
@@ -779,7 +780,7 @@ export function SettingsPage() {
     <div className="content-gutter mx-auto flex w-full max-w-[var(--layout-content-max)] flex-col gap-6 py-6 md:flex-row">
       <nav aria-label={copy('ui.settings.sections')} className="md:w-56 md:shrink-0">
         <h1 className="mb-3 page-title">{copy('ui.settings.title')}</h1>
-        <ul className="flex flex-wrap gap-1 md:flex-col">
+        <ul className="relative flex flex-wrap gap-1 md:flex-col" data-glide="">
           {SECTIONS.map((s) => (
             <li key={s}>
               <Link
@@ -787,10 +788,11 @@ export function SettingsPage() {
                 params={{ section: s }}
                 aria-current={s === section ? 'page' : undefined}
                 className={cn(
-                  'flex h-9 items-center rounded-2 px-3 text-sm no-underline',
-                  s === section ? 'bg-surface-2 font-[500] text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink',
+                  'relative isolate flex h-9 items-center rounded-2 px-3 text-sm no-underline',
+                  s === section ? 'font-[500] text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink',
                 )}
               >
+                {s === section ? <span ref={here} data-here="" className="absolute inset-0 -z-10 rounded-2 bg-surface-2" aria-hidden="true" /> : null}
                 {SECTION_LABEL[s]()}
               </Link>
             </li>

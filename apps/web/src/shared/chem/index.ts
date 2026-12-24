@@ -51,4 +51,5 @@ export {
   resolveSvgTokens,
   type PocketContact,
   type PocketDiagram2DProps,
+  type PocketGeometry,
 } from './PocketDiagram2D';

@@ -29,6 +29,7 @@ import {
   type Viewport,
 } from './camera';
 import { createCssReader, parseColor, type CssReader, type RGB } from './color';
+import { contactRadius, contactView, dashes, nearestOf, pairsToDraw, placeContacts, residueKey, type PlacedContact } from './contacts';
 import type { Spectrometer } from './gpu/spectrometer';
 import { readRendererInfo } from './gl/info';
 import { makeFrame, slabFeatherOf, slabNearOf } from './gl/frame';
@@ -46,13 +47,14 @@ import { POCKET_CUTOFF, STICK_RESIDUES } from './limits';
 import { buildEnvelope, buildPocket, buildPose, buildReceptor, CYLINDER_FLOATS, LAYER, LAYER_COUNT, pocketNames, POSE_LAYERS, selectPocket, type PartData, type PickSet, type PoseBuild, type ReceptorBuild } from './scene';
 import { parseStructure, type Structure } from './structure';
 import type { ProbeLayer } from './probe-layer';
+import type { ProbeInput } from './probe-surface';
 import type { ProbeResponse } from './probe.worker';
 import { createDotSurface } from './surface';
 import { engines as engineTokens, themeColors } from '../theme';
 import { engineKey } from '../ui';
 import { flipRows, matteOverWhiteAndBlack, publicationRatio, scaleBarBox, withFullAlpha, type SnapshotVariant } from './snapshot';
 import { CameraRig, Fade, CAMERA_OMEGA, smoothDamp } from './tween';
-import type { BoxHandleId, GlViewer, GlViewerOptions, MeasureMode, PickInfo, SceneInfo, StageInput, Vec3, ViewerBox, ViewerPoseOverlay } from './types';
+import type { BoxHandleId, GlViewer, GlViewerOptions, MeasureMode, PickInfo, SceneInfo, StageInput, Vec3, ViewerBox, ViewerContacts, ViewerPoseOverlay } from './types';
 
 /** A number as CSS or SVG wants it (no locale, one decimal); on-screen numbers go through shared/lib/format instead. */
 const r1 = (v: number): string => String(Math.round(v * 10) / 10);
@@ -68,6 +70,14 @@ const ORBIT_PER_PIXEL = 0.0085;
 const KEY_ORBIT = 0.13;
 const KEY_PAN = 28;
 const SELECTION_ALPHA = 0.5;
+/** The ball around the pocket whose surface is worked out again on a finer grid, in angstroms, and the grid that needs none. */
+const REGION_RADIUS = 16;
+const FINE_ENOUGH = 0.35;
+/** A contact line, and the one of the residue in front, as the radius of its dashes in angstroms. */
+const CONTACT_RADIUS = 0.035;
+const SPOT_RADIUS = 0.055;
+/** The residue in front is drawn again with sticks this much thicker. */
+const SPOT_SCALE = 1.5;
 
 interface PoseEntry {
   id: string;
@@ -207,7 +217,18 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
   let envelope: PartData | null = null;
   let probe: ProbeLayer | null = null;
   let probeWorker: Worker | null = null;
+  // The finer surface around the pocket: who works on it, and the middle of the ball last asked for.
+  let fineWorker: Worker | null = null;
+  let fineCentre: Vec3 | null = null;
   let surfaceDots: Float32Array[] = [];
+  // The contacts of the pose on show: where the server's pairs lie in the two files, the residue in front of the person, the label
+  // that rides on its nearest contact, and the residue the pointer was last reported to be over.
+  let placedContacts: PlacedContact[] = [];
+  let placedFrom: { pairs: ViewerContacts['pairs']; pose: Structure; receptor: Structure } | null = null;
+  let spotted: string | null = null;
+  let labelled: PlacedContact | null = null;
+  let hoverResidue: string | null = null;
+  let contactParts: { contacts: PartData | null; spot: PartData | null } = { contacts: null, spot: null };
 
   const layerAlpha = new Float32Array(LAYER_COUNT).fill(1);
   layerAlpha[LAYER.SELECTION] = SELECTION_ALPHA;
@@ -232,7 +253,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
 
   const sceneBounds = (): BoundingSphere => {
     const spheres: BoundingSphere[] = [];
-    if (receptor && receptor.part.sphereCount > 0) spheres.push({ center: receptor.part.center, radius: receptor.part.radius });
+    if (receptor && receptor.part.radius > 0) spheres.push({ center: receptor.part.center, radius: receptor.part.radius });
     for (const p of poses) if (p.part.sphereCount > 0) spheres.push({ center: p.part.center, radius: p.part.radius });
     if (boxShown) spheres.push({ center: boxShown.center, radius: vlength(boxShown.size) / 2 });
     if (spheres.length === 0) return { center: [0, 0, 0], radius: 20 };
@@ -333,7 +354,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
   const buildFrame = (width: number, height: number, ratio: number, pal: Palette, dragging: boolean): Frame =>
     makeFrame({ camera: rig.current, viewport, bounds: sceneBounds(), palette: pal, layerAlpha, focusRadius, section: section.opacity, width, height, ratio, box: boxShown, dragging });
 
-  const hiddenParts = () => envelope ? ['receptor', 'pocket'] : probe ? ['receptor'] : [];
+  const hiddenParts = () => envelope ? ['receptor', 'pocket', 'spot', 'contacts'] : probe ? ['receptor'] : [];
 
   let drawnScale = 1;
   function drawNow(refined = true): void {
@@ -507,6 +528,18 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
       lastHud = text;
       els.hud.textContent = text;
       els.hud.hidden = text === '';
+    }
+    // The label of the contact in front rides on the middle of its line.
+    const tag = els.contact;
+    if (tag && labelled) {
+      const at = toScreen(cam, viewport, [(labelled.a[0] + labelled.b[0]) / 2, (labelled.a[1] + labelled.b[1]) / 2, (labelled.a[2] + labelled.b[2]) / 2]);
+      const inside = at.front && at.x > 0 && at.x < viewport.width && at.y > 0 && at.y < viewport.height;
+      tag.hidden = !inside;
+      if (inside) {
+        const x = Math.min(Math.max(8, at.x + 8), Math.max(8, viewport.width - tag.offsetWidth - 8));
+        const y = Math.min(Math.max(8, at.y - 28), Math.max(8, viewport.height - tag.offsetHeight - 8));
+        tag.style.transform = `translate3d(${r0(x)}px, ${r0(y)}px, 0)`;
+      }
     }
     // The ring of the keyboard cursor stays on its atom while the camera moves, and so does its tooltip.
     if (cursor && !hover) syncTooltip();
@@ -692,14 +725,63 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
 
   function probeUnavailable() {
     cancelProbe();
+    // A finer surface that is still on its way is no use without the whole one, and would have no room to be put on show.
+    fineWorker?.terminate();
+    fineWorker = null;
+    fineCentre = null;
     probe = null;
     hooks.onSurface({ state: 'unavailable', fraction: 0 });
+  }
+
+  const hireWorker = () => new Worker(new URL('./probe.worker.ts', import.meta.url), { type: 'module' });
+
+  function showProbe(layer: ProbeLayer) {
+    renderer?.setProbe(layer);
+    probe = layer;
+    hooks.onSurface({ state: 'done', fraction: 1, spacing: layer.spacing, fine: layer.fine?.spacing });
+    request();
+  }
+
+  /** Asks for the surface around the pocket on a finer grid, once the whole one is on show. Without it the whole one stays as it is. */
+  function refineProbe() {
+    const s = receptorStructure, whole = probe, centre = pocketFocus ?? boxShown?.center;
+    if (!whole || !s || !centre || whole.spacing < FINE_ENOUGH || (fineCentre && vdistance(fineCentre, centre) < REGION_RADIUS / 2)) return;
+    fineWorker?.terminate();
+    let worker: Worker;
+    try {
+      worker = hireWorker();
+    } catch {
+      // No worker for the finer one: the whole surface stays as it is.
+      fineWorker = null;
+      fineCentre = null;
+      return;
+    }
+    fineCentre = centre;
+    fineWorker = worker;
+    worker.onmessage = async ({ data }: MessageEvent<ProbeResponse>) => {
+      if (worker !== fineWorker || 'fraction' in data) return;
+      worker.terminate();
+      if (!data.mesh) return;
+      const { prepareProbe } = await import('./probe-layer');
+      if (disposed || worker !== fineWorker) return;
+      try {
+        showProbe(prepareProbe(whole, data.mesh));
+      } catch {
+        // No room for the finer one: the whole surface goes back, and if even that has no room there is no surface.
+        try {
+          showProbe(prepareProbe(whole));
+        } catch {
+          probeUnavailable();
+        }
+      }
+    };
+    worker.postMessage({ xyz: s.xyz, z: s.z, region: { center: centre, radius: REGION_RADIUS } } satisfies ProbeInput);
   }
 
   function startProbe(xyz: Float32Array, z: Uint8Array) {
     hooks.onSurface({ state: 'working', fraction: 0 });
     try {
-      const worker = new Worker(new URL('./probe.worker.ts', import.meta.url), { type: 'module' });
+      const worker = hireWorker();
       probeWorker = worker;
       worker.onmessage = async ({ data }: MessageEvent<ProbeResponse>) => {
         if (disposed || worker !== probeWorker) return;
@@ -711,9 +793,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
         try {
           const { prepareProbe } = await import('./probe-layer');
           if (disposed || worker !== probeWorker) return;
-          const layer = prepareProbe(data.mesh);
-          renderer?.setProbe(layer);
-          probe = layer;
+          showProbe(prepareProbe(data.mesh));
         } catch {
           if (!disposed && worker === probeWorker) probeUnavailable();
           return;
@@ -723,8 +803,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
         cursorAt = -1;
         hover = null;
         syncTooltip();
-        hooks.onSurface({ state: 'done', fraction: 1, spacing: probe.spacing });
-        request();
+        refineProbe();
       };
       worker.onerror = worker.onmessageerror = () => {
         if (!disposed && worker === probeWorker) probeUnavailable();
@@ -759,6 +838,9 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
 
   function stopSurface(): void {
     cancelProbe();
+    fineWorker?.terminate();
+    fineWorker = null;
+    fineCentre = null;
     if (probe) renderer?.setProbe(null);
     probe = null;
     envelope = null;
@@ -799,7 +881,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     const cam = rig.current;
     const ray = pixelRay(cam, viewport, px, py);
     const minRadius = 5 / pixelsPerAngstrom(viewport, cam.distance);
-    // The receptor fades out in front of the focus plane (the slab); what cannot be seen cannot be picked.
+    // The protein is cut or tapered in front of the focus plane (the slab); what cannot be seen cannot be picked.
     const cosine = Math.max(0.2, vdot(ray.dir, basisOf(cam).forward));
     const slabbedT = Math.max(0, slabNear() - 0.5 * slabFeather()) / cosine;
     let best: { set: PickSet; index: number; t: number } | null = null;
@@ -812,7 +894,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
       const hit = pickNearest(ray, set.centers, set.radii, set.count, minRadius, minT);
       if (hit && (best === null || hit.t < best.t)) best = { set, index: hit.index, t: hit.t };
     }
-    if (!best || probe?.occludes(ray, slabNear() / cosine, best.t)) return null;
+    if (!best || probe?.occludes(ray, slabbedT, best.t)) return null;
     return { set: best.set, index: best.index, info: best.set.describe(best.index) };
   }
 
@@ -875,6 +957,86 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     canvas.style.cursor = hover ? 'pointer' : drag ? 'grabbing' : 'grab';
   }
 
+  // ---- the contacts of the pose on show ------------------------------------------------------------------------------
+  /** A part of cylinders and nothing else: nothing picks it and nothing casts a shadow from it. */
+  const linesPart = (cylinders: number[]): PartData => ({
+    id: 'contacts',
+    spheres: new Float32Array(0),
+    sphereCount: 0,
+    cylinders: Float32Array.from(cylinders),
+    cylinderCount: cylinders.length / CYLINDER_FLOATS,
+    ribbon: new Float32Array(0),
+    ribbonCount: 0,
+    picks: {
+      centers: new Float32Array(0),
+      radii: new Float32Array(0),
+      count: 0,
+      describe: () => {
+        throw new Error('viewer: the contact lines are not pickable');
+      },
+    },
+    center: [0, 0, 0],
+    radius: 0,
+  });
+
+  /** The residue a pick belongs to, as the contacts name it; null for the pose's atoms and for the backbone. */
+  const residueOf = (pick: Pick | null): string | null => {
+    const info = pick?.info;
+    if (!info || info.kind !== 'atom' || info.pose) return null;
+    return `${info.chain ? `${info.chain}:` : ''}${info.residue.replace(' ', '')}`;
+  };
+
+  function reportHover(): void {
+    const key = residueOf(hover);
+    if (key === hoverResidue) return;
+    hoverResidue = key;
+    hooks.onResidueHover?.(key);
+  }
+
+  /** The label on the nearest contact of the residue in front: which atoms, and how far apart the server says they are. */
+  function labelContact(): void {
+    const tag = els.contact;
+    if (!tag) return;
+    if (!labelled) {
+      if (!tag.hidden) tag.hidden = true;
+      return;
+    }
+    const pose = poses.find((p) => p.id === input?.contacts?.pose);
+    const text = copy('ui.viewer.contact_label', { residue: labelled.contact.residue, atom: labelled.contact.atom, ligand: pose?.structure.names[labelled.ligandAtom] ?? labelled.contact.ligandElement, distance: formatDecimal(labelled.contact.distance, 2) });
+    if (tag.textContent !== text) tag.textContent = text;
+  }
+
+  /** Puts the lines of the contacts and the residue in front into the renderer. Cheap: it runs again whenever the residue in front changes. */
+  function rebuildContacts(): void {
+    const wanted = input?.contacts ?? null;
+    const pose = wanted ? poses.find((p) => p.id === wanted.pose && !p.leaving) : undefined;
+    const s = receptorStructure;
+    spotted = wanted?.spot ?? null;
+    if (!wanted || !pose || !s) {
+      placedContacts = [];
+      placedFrom = null;
+      labelled = null;
+      contactParts = { contacts: null, spot: null };
+    } else {
+      if (!placedFrom || placedFrom.pairs !== wanted.pairs || placedFrom.pose !== pose.structure || placedFrom.receptor !== s) {
+        placedContacts = placeContacts(s, pose.structure, wanted.pairs);
+        placedFrom = { pairs: wanted.pairs, pose: pose.structure, receptor: s };
+      }
+      const cylinders: number[] = [];
+      for (const pair of pairsToDraw(placedContacts, spotted)) {
+        const front = pair.contact.residue === spotted;
+        cylinders.push(...dashes(pair, pose.structure, s, front ? SPOT_RADIUS : CONTACT_RADIUS, front ? SLOT.INK : SLOT.INK2, LAYER.BOX));
+      }
+      const at = spotted ? s.residues.findIndex((r) => residueKey(r.chain, r.name, r.seq, r.icode) === spotted) : -1;
+      contactParts = { contacts: cylinders.length > 0 ? linesPart(cylinders) : null, spot: at >= 0 ? buildPocket(s, [at], SPOT_SCALE) : null };
+      labelled = spotted ? nearestOf(placedContacts, spotted) : null;
+    }
+    renderer?.setPart('contacts', contactParts.contacts);
+    renderer?.setPart('spot', contactParts.spot);
+    labelContact();
+    request();
+  }
+
   const needed = (): number => MEASURE_ATOMS[measureMode];
   const livePoses = (): PoseEntry[] => poses.filter((p) => !p.leaving);
 
@@ -896,7 +1058,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     for (let i = 1; i < chosen.length; i += 1) {
       const a = chosen[i - 1]!.xyz;
       const b = chosen[i]!.xyz;
-      cylinders.push(a[0], a[1], a[2], b[0], b[1], b[2], 0.06, SLOT.SELECT, SLOT.SELECT, LAYER.BOX);
+      cylinders.push(a[0], a[1], a[2], b[0], b[1], b[2], 0.06, SLOT.SELECT, SLOT.SELECT, LAYER.BOX, 0, 0);
     }
     selectionPart = {
       id: 'selection',
@@ -904,8 +1066,8 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
       sphereCount: spheres.length / 6,
       cylinders: Float32Array.from(cylinders),
       cylinderCount: cylinders.length / CYLINDER_FLOATS,
-      tube: new Float32Array(0),
-      tubeCount: 0,
+      ribbon: new Float32Array(0),
+      ribbonCount: 0,
       picks: {
         centers: new Float32Array(0),
         radii: new Float32Array(0),
@@ -972,8 +1134,11 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     const hit = pickAt(px, py);
     if (!hit) {
       clearSelection();
+      hooks.onResidueClick?.(null);
       return;
     }
+    const residue = residueOf(hit);
+    if (residue) hooks.onResidueClick?.(residue);
     addChosen({ pick: hit, xyz: hit.info.xyz });
   }
 
@@ -1068,6 +1233,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
           hoverFrame = 0;
           if (!hoverAt || disposed) return;
           hover = pickAt(hoverAt[0], hoverAt[1]);
+          reportHover();
           syncTooltip();
         });
       }
@@ -1274,6 +1440,8 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
       }
     }
     if (selectionPart) renderer.setPart('selection', selectionPart);
+    if (contactParts.contacts) renderer.setPart('contacts', contactParts.contacts);
+    if (contactParts.spot) renderer.setPart('spot', contactParts.spot);
     for (const points of surfaceDots) renderer.appendDots(points);
   };
   const onContextLost = (e: Event): void => {
@@ -1354,6 +1522,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
   const onContextMenu = (e: Event): void => e.preventDefault();
   const onPointerLeave = (): void => {
     hover = null;
+    reportHover();
     syncTooltip();
   };
   canvas.addEventListener('contextmenu', onContextMenu);
@@ -1429,7 +1598,25 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
         if (surfaceWanted) startSurface();
         else stopSurface();
       }
+      refineProbe();
+      if (next.contacts !== (previous?.contacts ?? null) || sceneChanged) rebuildContacts();
       request();
+    },
+    look(residue) {
+      const pair = nearestOf(placedContacts, residue);
+      if (!pair) return false;
+      const near = pocket && !envelope ? pocket.picks : null;
+      const atoms = near ? { centers: near.centers, radii: near.radii, count: near.count } : { centers: new Float32Array(0), radii: new Float32Array(0), count: 0 };
+      // The person asked for this view: the camera stays on it until they ask for another, and what is looked at is the contact.
+      userMoved = true;
+      focusGoal = Math.max(4, contactRadius(vdistance(pair.a, pair.b)));
+      if (reducedMotion()) {
+        focusRadius = focusGoal;
+        focusSpeed = 0;
+      }
+      rig.setGoal(clampCamera(contactView(rig.goal, pair.a, pair.b, viewport, atoms, limits()), limits()), reducedMotion());
+      request();
+      return true;
     },
     resetView() {
       clearSelectionQuietly();
@@ -1451,6 +1638,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
       if (disposed) return;
       disposed = true;
       cancelProbe();
+      fineWorker?.terminate();
       if (raf) win.cancelAnimationFrame(raf);
       if (hoverFrame) win.cancelAnimationFrame(hoverFrame);
       if (holdTimer) win.clearTimeout(holdTimer);

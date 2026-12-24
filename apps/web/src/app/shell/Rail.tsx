@@ -3,6 +3,7 @@
 import { Link, useRouterState } from '@tanstack/react-router';
 import { Activity, Atom, Boxes, Cpu, FlaskConical, Home, Inbox, Layers, PanelLeftClose, PanelLeftOpen, Plus, Settings, ShieldCheck, Stethoscope, Waves } from 'lucide-react';
 import { useLayoutEffect, useRef } from 'react';
+import { useGlide } from '../../shared/lib';
 import { copy } from '../../shared/messages';
 import { useShellSlots, useUiStore } from '../../shared/shell';
 import { IconButton, cn } from '../../shared/ui';
@@ -31,6 +32,7 @@ export function Rail() {
   const toggle = useUiStore((s) => s.toggleRail);
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const rail = useRef<HTMLElement>(null);
+  const here = useGlide('rail');
   // A deep link can open beyond either edge of the narrow, horizontal rail.
   // Watch dimensions, not scroll events. A manual swipe stays where the
   // person left it until a route change, rotation or real layout change.
@@ -62,12 +64,16 @@ export function Rail() {
       aria-label={collapsed ? label : undefined}
       title={collapsed ? label : undefined}
       className={cn(
-        'relative flex h-10 items-center gap-3 rounded-2 px-3 text-sm font-[500] no-underline text-ink-2 transition-colors duration-[var(--dur-1)] hover:bg-hover hover:text-ink',
-        current && 'bg-surface-2 text-ink shadow-[inset_0_1px_0_var(--sheen)]',
+        'relative isolate flex h-10 items-center gap-3 rounded-2 px-3 text-sm font-[500] no-underline text-ink-2 transition-colors duration-[var(--dur-1)] hover:bg-hover hover:text-ink',
+        current && 'text-ink',
         collapsed && 'justify-center px-0',
       )}
     >
-      {current ? <span className="spectrum-v absolute bottom-1.5 left-0 top-1.5 max-md:bottom-0 max-md:left-2 max-md:right-2 max-md:top-auto max-md:h-0.5 max-md:w-auto max-md:[background-image:var(--spectrum)]" aria-hidden="true" /> : null}
+      {current ? (
+        <span ref={here} data-here="" className="absolute inset-0 -z-10 rounded-2 bg-surface-2" aria-hidden="true">
+          <span className="spectrum-v absolute bottom-1.5 left-0 top-1.5 max-md:bottom-0 max-md:left-2 max-md:right-2 max-md:top-auto max-md:h-0.5 max-md:w-auto max-md:[background-image:var(--spectrum)]" />
+        </span>
+      ) : null}
       <Icon size={18} aria-hidden="true" />
       {!collapsed ? <span>{label}</span> : null}
       {badge > 0 ? (
@@ -79,7 +85,7 @@ export function Rail() {
     </Link>
   );
   return (
-    <nav ref={rail} aria-label={copy('ui.rail.label')} className={cn('app-rail flex min-h-0 scroll-p-2 flex-col gap-1 overflow-y-auto border-r border-line bg-surface-1 p-2', collapsed ? 'w-[var(--layout-rail-collapsed)]' : 'w-[var(--layout-rail)]', 'max-md:w-full max-md:flex-row max-md:overflow-x-auto max-md:overflow-y-hidden max-md:whitespace-nowrap max-md:border-r-0 max-md:border-t')}>
+    <nav ref={rail} data-glide="" aria-label={copy('ui.rail.label')} className={cn('app-rail flex min-h-0 scroll-p-2 flex-col gap-1 overflow-y-auto border-r border-line bg-surface-1 p-2', collapsed ? 'w-[var(--layout-rail-collapsed)]' : 'w-[var(--layout-rail)]', 'max-md:w-full max-md:flex-row max-md:overflow-x-auto max-md:overflow-y-hidden max-md:whitespace-nowrap max-md:border-r-0 max-md:border-t')}>
       <Link
         to="/screens/new"
         aria-current={inWizard ? 'page' : undefined}

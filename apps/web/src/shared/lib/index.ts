@@ -5,6 +5,7 @@ export * from './keyboard';
 export * from './url-state';
 export * from './storage';
 export * from './motion';
+export { useGlide } from './glide';
 export { z } from './zod';
 export { HOSTED } from './hosted';
 export { quantile } from './stats';
