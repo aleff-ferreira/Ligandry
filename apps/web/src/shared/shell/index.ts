@@ -7,3 +7,4 @@ export { usePageShortcut, keyboardMap } from './shortcuts';
 export { useFixRunner, type FixResult } from './fixes';
 export { useAppearanceWriter } from './settings';
 export type { PersistedUi } from './store';
+export { applyEffects, effectsFromAddress, type Effects, type EffectsEnv } from './effects';

@@ -187,7 +187,7 @@
     }
     /* Whoever asks for less transparency gets none of the blur: the plain tint stays, as it is for .glass in base.css. */
     @media (prefers-reduced-transparency: no-preference) {
-      .bg-glass {
+      :root:not([data-effects="light"]) .bg-glass {
         backdrop-filter: blur(10px);
       }
     }
@@ -202,6 +202,17 @@
       }
     }
   }
+}
+
+/* A browser that paints in software draws every layer of every shadow with the CPU: a page of the bench took 1.9 times as long to paint as it did
+   before the lamp, and 0.6 times as long with the shadows left out (measured with no GPU; see shared/shell/effects.ts). There the surfaces stand
+   without cast shadow, cut shade or grain. The hairlines of light and shade that are drawn with --hair stay, and so does every colour. A GPU keeps the lamp. */
+:root[data-effects="light"] {
+  --grain: none !important;
+}
+:root[data-effects="light"] *, :root[data-effects="light"] *::before, :root[data-effects="light"] *::after {
+  --h: 0px !important;
+  --d: 0px !important;
 }
 
 @supports (animation-timeline: scroll()) {

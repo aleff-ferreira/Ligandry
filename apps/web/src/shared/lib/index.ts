@@ -8,5 +8,6 @@ export * from './motion';
 export { useGlide } from './glide';
 export { z } from './zod';
 export { HOSTED } from './hosted';
+export { isSoftwareRenderer, readRendererInfo, type RendererInfo, type RendererSource } from './renderer';
 export { quantile } from './stats';
 export { useDebouncedValue } from './debounce';

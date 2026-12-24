@@ -1,6 +1,6 @@
 // Reading the renderer string and calling it software only when its name says so.
 import { describe, expect, it } from 'vitest';
-import { isSoftwareRenderer, readRendererInfo } from './info';
+import { isSoftwareRenderer, readRendererInfo } from './renderer';
 
 const stub = (renderer: string | null, vendor = 'Google Inc.') => ({
   RENDERER: 0x1f01,
