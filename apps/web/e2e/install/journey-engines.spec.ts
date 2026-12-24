@@ -265,8 +265,9 @@ test.describe('DOCTOR', () => {
     await expect(page.getByRole('button', { name: 'Check everything', exact: true })).toHaveCount(1);
     await page.getByRole('button', { name: 'Check everything', exact: true }).click();
     await expect.poll(() => mock.find('POST', '/api/doctor').length).toBe(1);
-    // While a check runs Ctrl+Enter does nothing; once it finished the shortcut runs it again.
-    await expect(page.getByRole('button', { name: 'Check everything', exact: true })).toBeEnabled({ timeout: 10_000 });
+    // While a check runs Ctrl+Enter does nothing; once it finished the shortcut runs it again. The check draws the test scene of the 3D view in
+    // this browser, some eight frames, and a runner that draws in software can take more than a second for each.
+    await expect(page.getByRole('button', { name: 'Check everything', exact: true })).toBeEnabled({ timeout: 90_000 });
     await page.keyboard.press('Control+Enter');
     await expect.poll(() => mock.find('POST', '/api/doctor').length).toBe(2);
     // The end-to-end test screen is not in this version: its button says so and sends nothing (the Example runs from the Examples page).

@@ -701,7 +701,8 @@ test.describe('the Doctor: the 3D view in this browser', () => {
     const software = await drawsInSoftware(page);
     await expect(row).toHaveAttribute('data-status', software ? 'note' : /ok|note/);
     await expect(row).toContainText('3D view in this browser');
-    if (software) await expect(row).toContainText(/Works, but this browser draws in software \(about \d+ ms per frame\)\. Turn on hardware acceleration in the browser settings\./);
+    // The number is written with its thousands separator ("1,573 ms"): a runner that takes more than a second a frame says so.
+    if (software) await expect(row).toContainText(/Works, but this browser draws in software \(about [\d,]+ ms per frame\)\. Turn on hardware acceleration in the browser settings\./);
     else await expect(row).toContainText(/Works/);
     // Nothing left this machine for the check: every request of the page went to the page's own origin.
     expect(new Set(requests.filter((o) => o.startsWith('http'))).size).toBe(1);
