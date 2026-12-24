@@ -187,7 +187,7 @@
     }
     /* Whoever asks for less transparency gets none of the blur: the plain tint stays, as it is for .glass in base.css. */
     @media (prefers-reduced-transparency: no-preference) {
-      :root:not([data-effects="light"]) .bg-glass {
+      &:not([data-effects="light"]) .bg-glass {
         backdrop-filter: blur(10px);
       }
     }

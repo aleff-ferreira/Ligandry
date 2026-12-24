@@ -30,7 +30,7 @@ describe('the tier of the surfaces', () => {
     const detect = vi.fn(() => Promise.resolve(true));
     const s = setup({ search: '?effects=full', detect, kept: 'light' });
     applyEffects(s.env);
-    expect(s.root.getAttribute('data-effects')).toBe('full');
+    expect(s.root.getAttribute('data-effects')).toBeNull();
     await s.flush();
     expect(detect).not.toHaveBeenCalled();
     expect(s.store.get('ligandry.effects')).toBe('light');
@@ -39,7 +39,7 @@ describe('the tier of the surfaces', () => {
   it('starts full, finds software when the page is idle, keeps it, and draws the next visit light from the first picture', async () => {
     const first = setup({ detect: () => Promise.resolve(true) });
     applyEffects(first.env);
-    expect(first.root.getAttribute('data-effects')).toBe('full');
+    expect(first.root.getAttribute('data-effects')).toBeNull();
     await first.flush();
     expect(first.root.getAttribute('data-effects')).toBe('light');
     expect(first.store.get('ligandry.effects')).toBe('light');
@@ -54,8 +54,20 @@ describe('the tier of the surfaces', () => {
     applyEffects(s.env);
     expect(s.root.getAttribute('data-effects')).toBe('light');
     await s.flush();
-    expect(s.root.getAttribute('data-effects')).toBe('full');
+    expect(s.root.getAttribute('data-effects')).toBeNull();
     expect(s.store.get('ligandry.effects')).toBe('full');
+  });
+
+  it('writes the light tier on <html> and takes it off again for the full one: the full bench has no word of its own', async () => {
+    const s = setup({ kept: 'light', detect: () => Promise.resolve(false) });
+    s.root.setAttribute('data-effects', 'light');
+    applyEffects(s.env);
+    await s.flush();
+    expect(s.root.hasAttribute('data-effects')).toBe(false);
+    const asked = setup({ search: '?effects=full' });
+    asked.root.setAttribute('data-effects', 'light');
+    applyEffects(asked.env);
+    expect(asked.root.hasAttribute('data-effects')).toBe(false);
   });
 
   it('claims nothing from a browser that says nothing', async () => {
@@ -66,7 +78,7 @@ describe('the tier of the surfaces', () => {
     const none = setup({ detect: () => Promise.resolve(null) });
     applyEffects(none.env);
     await none.flush();
-    expect(none.root.getAttribute('data-effects')).toBe('full');
+    expect(none.root.getAttribute('data-effects')).toBeNull();
     expect(none.store.size).toBe(0);
   });
 
@@ -79,7 +91,7 @@ describe('the tier of the surfaces', () => {
     const nothing = setup({ storage: null, detect: () => Promise.reject(new Error('no chunk')) });
     applyEffects(nothing.env);
     await nothing.flush();
-    expect(nothing.root.getAttribute('data-effects')).toBe('full');
+    expect(nothing.root.getAttribute('data-effects')).toBeNull();
   });
 });
 

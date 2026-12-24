@@ -44,8 +44,9 @@ test.describe('the tier of the surfaces', () => {
   test('the address asks for the full tier, and the panel then throws the soft shadow of the lamp', async ({ page }) => {
     await signIn(page, ROUTE, { state: 'ready' });
     await page.goto(`${ROUTE}?effects=full`);
-    await expect(page.locator('html')).toHaveAttribute('data-effects', 'full');
+    // The full bench has no word of its own on <html>: it is the page as it was before the tiers.
     await expect(page.locator('.panel').first()).toBeVisible();
+    await expect(page.locator('html')).not.toHaveAttribute('data-effects', /.*/);
     // A panel stands 7 px over the bench: its last slice of shadow is blurred over 15 px.
     expect(await widestBlur(page, '.panel')).toBeGreaterThanOrEqual(10);
     // A visit that asked is not kept: without the question the tier is the one the browser's renderer gives.
@@ -61,5 +62,24 @@ test.describe('the tier of the surfaces', () => {
     await expect(page.locator('.panel').first()).toBeVisible();
     expect(await colours(page)).toEqual(full);
     expect(full.filter(Boolean).length).toBeGreaterThan(2);
+  });
+
+  test('the blurred backdrop of the viewer\'s panels belongs to the full tier', async ({ page }) => {
+    await signIn(page, ROUTE, { state: 'ready' });
+    const backdrop = () =>
+      page.evaluate(() => {
+        document.getElementById('zz-glass')?.remove();
+        const node = document.createElement('div');
+        node.id = 'zz-glass';
+        node.className = 'bg-glass';
+        document.body.append(node);
+        return getComputedStyle(node).backdropFilter;
+      });
+    await page.goto(`${ROUTE}?effects=full`);
+    await expect(page.locator('.panel').first()).toBeVisible();
+    expect(await backdrop()).toContain('blur(10px)');
+    await page.goto(`${ROUTE}?effects=light`);
+    await expect(page.locator('html')).toHaveAttribute('data-effects', 'light');
+    expect(await backdrop()).toBe('none');
   });
 });

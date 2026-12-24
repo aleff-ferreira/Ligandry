@@ -204,7 +204,7 @@
     backdrop-filter: none;
     background: var(--bg-2);
   }
-  /* The light tier (shared/shell/effects.ts) draws the plain tint too: a blur of what lies behind is a pass of the CPU where there is no GPU. */
+  /* The light tier (shared/shell/effects.ts) draws the plain tint too: a blurred copy of what lies behind is a pass of the CPU where there is no GPU. */
   :root[data-effects="light"] .glass {
     backdrop-filter: none;
     background: var(--bg-2);
