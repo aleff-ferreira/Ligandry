@@ -5,7 +5,23 @@ import type { Page } from '@playwright/test';
 
 export const NARROW = { width: 360, height: 740 };
 
+/**
+ * A panel is drawn out of its edge (UX_SPEC 8.8, `draw-out`): for a fifth of a second its controls are on the way in, outside
+ * the window. A person sees it where it rests, and so it is judged there: every animation that ends has ended.
+ */
+async function atRest(page: Page): Promise<void> {
+  await page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter((a) => Number.isFinite(a.effect?.getComputedTiming().endTime ?? Number.POSITIVE_INFINITY))
+        .map((a) => a.finished.catch(() => undefined)),
+    ),
+  );
+}
+
 export async function sidewaysTrouble(page: Page): Promise<string[]> {
+  await atRest(page);
   return page.evaluate(() => {
     const width = document.documentElement.clientWidth;
     const trouble: string[] = [];
